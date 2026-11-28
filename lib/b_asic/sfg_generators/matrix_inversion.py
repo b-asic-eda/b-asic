@@ -3,7 +3,8 @@ B-ASIC signal flow graph generators.
 
 This module contains a number of functions generating SFGs for matrix inversion.
 
-With ``data_type="complex"`` or ``data_type="split"``, the generators invert
+Except for the specialized Toeplitz and Vandermonde generators described below,
+with ``data_type="complex"`` or ``data_type="split"``, the generators invert
 Hermitian input matrices by default. The default ``data_type="real"`` uses
 symmetric matrices. :func:`schur_matrix_inverse` additionally supports general
 and complex symmetric matrices through its ``structure`` argument.
@@ -30,6 +31,9 @@ component at twice the packed address and its imaginary component at the next
 address, occupying :math:`N(N+1)` real locations. Block and tile algorithms use
 this same external layout regardless of their internal partitioning. Schur
 inversion with ``structure="general"`` instead uses full row-major interfaces.
+Toeplitz inversion takes the first column and, for general matrices, the
+remaining first-row entries. Vandermonde inversion takes the interpolation
+nodes. See their function documentation for input and output layouts.
 
 For example, generate a Hermitian inverse directly in real arithmetic with
 three real multiplications per general complex product using::
@@ -48,11 +52,263 @@ from b_asic.sfg_generators._matrix_arithmetic import _MatrixArithmetic
 from b_asic.sfg_generators.matrix_decomposition import (
     _cholesky_decomposition,
     _ldlt_decomposition,
+    _qr_addsub,
     _qr_factorization,
     _qr_mac,
     _qr_reciprocal,
     _validate_qr_arguments,
 )
+
+
+def toeplitz_matrix_inverse(
+    N: int,
+    name: str | None = None,
+    *,
+    method: Literal["levinson", "qr"] = "levinson",
+    structure: Literal["general", "symmetric", "hermitian"] = "general",
+    pe: Literal["addsub", "mads"] | None = None,
+    mem: bool = False,
+    data_type: Literal["real", "complex", "split"] = "real",
+    multiplication_method: Literal["four", "three", "threealt"] = "four",
+) -> SFG:
+    r"""
+    Generate an SFG for inversion of a Toeplitz matrix.
+
+    Parameters
+    ----------
+    N : int
+        Positive matrix dimension.
+    name : str, optional
+        Graph name, defaulting to "Toeplitz matrix-inversion".
+    method : {"levinson", "qr"}, default: "levinson"
+        Levinson recurrences compute the first and last inverse columns;
+        a displacement recurrence fills the inverse in O(N**2) operations.
+        All leading principal submatrices must be nonsingular. "qr" expands
+        the Toeplitz matrix and uses Householder QR, allowing zero leading
+        principal minors in a nonsingular matrix at greater arithmetic cost.
+    structure : {"general", "symmetric", "hermitian"}, default: "general"
+        General inputs are the first column c[0], ..., c[N-1], followed by
+        the first row r[1], ..., r[N-1] (the common diagonal is supplied once).
+        Symmetric and Hermitian inputs supply only the first column; the
+        first row follows by transpose or conjugate transpose, respectively.
+        A Hermitian diagonal is real. General outputs are the full inverse
+        in row-major order; structured outputs use packed lower row order.
+    pe : {"addsub", "mads", None}, optional
+        AddSub, multiply-add/subtract, or separate arithmetic operations.
+    mem : bool, default: False
+        Use MemoryRead/MemoryWrite interfaces, with consecutive addresses in
+        the orders above, starting at zero in the default unnamed memory.
+    data_type : {"real", "complex", "split"}, default: "real"
+        Scalar representation. Split interfaces interleave real and imaginary
+        components, including zero imaginary components of real diagonals.
+    multiplication_method : {"four", "three", "threealt"}, default: "four"
+        Complex multiplication implementation for split arithmetic.
+
+    Notes
+    -----
+    No dynamic pivoting is performed. Levinson inversion can be unstable for
+    indefinite or poorly conditioned matrices. Structure is an input assumption.
+    """
+    _validate_qr_arguments(N, "householder", pe)
+    if method not in ("levinson", "qr"):
+        raise ValueError('method must be "levinson" or "qr"')
+    if structure not in ("general", "symmetric", "hermitian"):
+        raise ValueError('structure must be "general", "symmetric", or "hermitian"')
+    a = _MatrixArithmetic(data_type, multiplication_method, pe)
+    real_diagonal = data_type == "real" or structure == "hermitian"
+    column = [
+        a.input(
+            i, 0, mem, name=f"c[{i}]", address=i, real_valued=real_diagonal and i == 0
+        )
+        for i in range(N)
+    ]
+    row = [column[0]] + [
+        a.input(0, j, mem, name=f"r[{j}]", address=N + j - 1, real_valued=False)
+        if structure == "general"
+        else a.conjugate(column[j])
+        if structure == "hermitian"
+        else column[j]
+        for j in range(1, N)
+    ]
+    if method == "qr":
+        matrix = [
+            [column[i - j] if i >= j else row[j - i] for j in range(N)]
+            for i in range(N)
+        ]
+        result = _qr_inverse(matrix, a, "householder", "eqs", lower_only=False)
+    else:
+        zero, one = a.constant(0), a.constant(1)
+        first = last = [_qr_reciprocal(a, column[0])]
+        for n in range(1, N):
+            # The padded columns [first, 0] and [0, last] have residuals
+            # e_0 + alpha*e_n and beta*e_0 + e_n in the larger system.
+            alpha = beta = None
+            for k in range(n):
+                alpha = _qr_mac(a, alpha, column[n - k], first[k])
+                beta = _qr_mac(a, beta, row[k + 1], last[k])
+            scale = _qr_reciprocal(a, _qr_mac(a, one, alpha, beta, False))
+            f, b = [*first, zero], [zero, *last]
+            first = [
+                _qr_mac(a, None, _qr_mac(a, f[k], alpha, b[k], False), scale)
+                for k in range(n + 1)
+            ]
+            last = [
+                _qr_mac(a, None, _qr_mac(a, b[k], beta, f[k], False), scale)
+                for k in range(n + 1)
+            ]
+        result = [[None] * N for _ in range(N)]
+        result[0] = list(reversed(last))
+        for i in range(N):
+            result[i][0] = first[i]
+        # Gohberg-Semencul displacement identity, accumulated along diagonals.
+        scale = _qr_reciprocal(a, first[0])
+        for i in range(1, N):
+            for j in range(1, N):
+                delta = _qr_mac(
+                    a,
+                    _qr_mac(a, None, first[i], last[N - 1 - j]),
+                    last[i - 1],
+                    first[N - j],
+                    False,
+                )
+                result[i][j] = _qr_mac(a, result[i - 1][j - 1], delta, scale)
+    outputs = []
+    for i in range(N):
+        for j in range(N if structure == "general" else i + 1):
+            value = result[i][j]
+            if real_diagonal and i == j:
+                value = a.real_part(value)
+            outputs.append(
+                a.output(
+                    i,
+                    j,
+                    value,
+                    mem,
+                    address=len(outputs),
+                    real_valued=real_diagonal and i == j,
+                )
+            )
+    return a.graph(outputs, name if name is not None else "Toeplitz matrix-inversion")
+
+
+def vandermonde_matrix_inverse(
+    N: int,
+    name: str | None = None,
+    *,
+    method: Literal["lagrange", "newton"] = "lagrange",
+    increasing: bool = True,
+    pe: Literal["addsub", "mads"] | None = None,
+    mem: bool = False,
+    data_type: Literal["real", "complex", "split"] = "real",
+    multiplication_method: Literal["four", "three", "threealt"] = "four",
+) -> SFG:
+    r"""
+    Generate an SFG inverting a Vandermonde matrix from its distinct nodes.
+
+    Parameters
+    ----------
+    N : int
+        Positive matrix dimension. Inputs are nodes x[0], ..., x[N-1].
+    name : str, optional
+        Graph name, defaulting to "Vandermonde matrix-inversion".
+    method : {"lagrange", "newton"}, default: "lagrange"
+        "lagrange" forms the node polynomial, uses synthetic division and
+        evaluates each quotient at its node to normalize the Lagrange basis
+        (O(N**2) operations). "newton" uses divided differences followed by
+        conversion from Newton to monomial coefficients for each unit
+        right-hand side (O(N**3) operations).
+    increasing : bool, default: True
+        Invert V[i,j] = x[i]**j. With False, invert
+        V[i,j] = x[i]**(N-1-j), matching numpy.vander's default convention.
+        Outputs are the full inverse in row-major order.
+    pe : {"addsub", "mads", None}, optional
+        AddSub, multiply-add/subtract, or separate arithmetic operations.
+    mem : bool, default: False
+        Use MemoryRead/MemoryWrite with consecutive node input and row-major
+        output addresses, starting at zero in the default unnamed memory.
+    data_type : {"real", "complex", "split"}, default: "real"
+        Node representation. Split interfaces interleave real and imaginary
+        components at twice each scalar address.
+    multiplication_method : {"four", "three", "threealt"}, default: "four"
+        Complex multiplication implementation for split arithmetic.
+
+    Notes
+    -----
+    Nodes must be pairwise distinct. No runtime checks or pivoting are used.
+    Vandermonde matrices can be severely ill-conditioned; polynomial expansion
+    and synthetic division can introduce cancellation.
+    """
+    _validate_qr_arguments(N, "householder", pe)
+    if method not in ("lagrange", "newton"):
+        raise ValueError('method must be "lagrange" or "newton"')
+    if not isinstance(increasing, bool):
+        raise ValueError("increasing must be a bool")
+    a = _MatrixArithmetic(data_type, multiplication_method, pe)
+    nodes = [
+        a.input(i, 0, mem, name=f"x[{i}]", address=i, real_valued=False)
+        for i in range(N)
+    ]
+    zero, one = a.constant(0), a.constant(1)
+    result = [[None] * N for _ in range(N)]
+    if method == "lagrange":
+        # Ascending coefficients of the monic node polynomial.
+        polynomial = [one]
+        for node in nodes:
+            polynomial = [
+                _qr_mac(a, polynomial[k - 1] if k else zero, node, polynomial[k], False)
+                for k in range(len(polynomial))
+            ] + [one]
+        for j, node in enumerate(nodes):
+            quotient = [None] * N
+            quotient[-1] = one
+            for k in range(N - 2, -1, -1):
+                quotient[k] = _qr_mac(a, polynomial[k + 1], node, quotient[k + 1])
+            denominator = quotient[-1]
+            for k in range(N - 2, -1, -1):
+                denominator = _qr_mac(a, quotient[k], node, denominator)
+            scale = _qr_reciprocal(a, denominator)
+            for i in range(N):
+                result[i][j] = _qr_mac(a, None, quotient[i], scale)
+    else:
+        differences = {
+            (i, k): _qr_reciprocal(a, _qr_addsub(a, nodes[i], nodes[i - k], False))
+            for k in range(1, N)
+            for i in range(k, N)
+        }
+        for j in range(N):
+            divided = [one if i == j else zero for i in range(N)]
+            for k in range(1, N):
+                for i in range(N - 1, k - 1, -1):
+                    divided[i] = _qr_mac(
+                        a,
+                        None,
+                        _qr_addsub(a, divided[i], divided[i - 1], False),
+                        differences[i, k],
+                    )
+            coefficients = [divided[-1]]
+            for k in range(N - 2, -1, -1):
+                coefficients = [
+                    _qr_mac(
+                        a,
+                        coefficients[i - 1] if i else divided[k],
+                        nodes[k],
+                        coefficients[i],
+                        False,
+                    )
+                    for i in range(len(coefficients))
+                ] + [coefficients[-1]]
+            for i in range(N):
+                result[i][j] = coefficients[i]
+    if not increasing:
+        result.reverse()
+    outputs = [
+        a.output(i, j, result[i][j], mem, address=i * N + j, real_valued=False)
+        for i in range(N)
+        for j in range(N)
+    ]
+    return a.graph(
+        outputs, name if name is not None else "Vandermonde matrix-inversion"
+    )
 
 
 def qr_matrix_inverse(
