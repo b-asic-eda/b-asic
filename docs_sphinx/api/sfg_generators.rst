@@ -115,6 +115,71 @@ runtime input validation is generated. Levinson recurrences may be unstable
 for indefinite matrices, and Vandermonde inversion may suffer severe
 ill-conditioning or cancellation in polynomial expansion.
 
+Hankel, tridiagonal, bidiagonal, and triangular inversion
+==========================================================
+
+These generators share ``pe``, ``mem``, ``data_type``, and
+``multiplication_method`` with the other inversion generators::
+
+    from b_asic.sfg_generators import (
+        hankel_matrix_inverse, tridiagonal_matrix_inverse,
+        bidiagonal_matrix_inverse, triangular_matrix_inverse,
+    )
+
+    hankel = hankel_matrix_inverse(4, method="levinson", pe="mads")
+    tridiagonal = tridiagonal_matrix_inverse(
+        4, structure="hermitian", data_type="split", pe="addsub",
+    )
+    bidiagonal = bidiagonal_matrix_inverse(4, lower=False, pe="mads")
+    triangular = triangular_matrix_inverse(4, lower=True, unit_diagonal=True)
+
+``hankel_matrix_inverse`` takes ``h[0], ..., h[2*N-2]``, where
+``H[i,j] = h[i+j]``. These are the first column followed by the remaining
+last-row entries. Reversing columns converts H into a Toeplitz matrix T;
+reversing rows of T inverse then gives H inverse. ``method="levinson"`` uses
+quadratic arithmetic and requires nonsingular leading principal submatrices
+of **T**, rather than H. ``method="qr"`` requires only nonsingularity of H.
+Hankel matrices and their inverses are symmetric, including for complex
+inputs: output is packed lower-triangular row order, and complex diagonal
+entries are preserved.
+
+``tridiagonal_matrix_inverse`` takes the main diagonal ``d[0:N]``, followed
+by the subdiagonal ``l[0:N-1]``, followed by the superdiagonal ``u[0:N-1]``.
+The convention is ``A[i+1,i] = l[i]`` and ``A[i,i+1] = u[i]``. The default
+``structure="general"`` returns the full dense inverse in row-major order.
+``structure="symmetric"`` and ``"hermitian"`` omit superdiagonal inputs and
+return packed lower-triangular inverse entries. Hermitian diagonals are real;
+complex symmetric diagonals may be complex. Leading and trailing determinant
+recurrences compute the inverse in quadratic arithmetic, inverting only the
+full determinant. Zero intermediate principal minors and zero off-diagonal
+entries are supported. The recurrences are unscaled, so large determinants
+may overflow or small ones may underflow.
+
+``bidiagonal_matrix_inverse`` takes the main diagonal followed by the adjacent
+diagonal, each ordered by increasing row. ``lower=True`` selects subdiagonal
+entries ``A[i+1,i]``; ``lower=False`` selects superdiagonal entries
+``A[i,i+1]``. Product recurrences compute the inverse in quadratic arithmetic.
+The inverse generally fills the selected triangle; output includes that whole
+triangle in packed row order.
+
+``triangular_matrix_inverse`` takes and returns the selected triangle in
+packed row order. ``lower=True`` selects lower triangular matrices and
+``lower=False`` selects upper triangular matrices. Substitution uses cubic
+arithmetic. For example, upper-triangular order for N=3 is
+``(0,0), (0,1), (0,2), (1,1), (1,2), (2,2)``.
+
+Both bidiagonal and triangular inversion accept ``unit_diagonal=True``:
+diagonals are assumed to be one, their inputs are omitted, and no reciprocals
+are generated. Outputs still include the diagonal ones. For N=1 the graph
+has no inputs and returns one. Otherwise, all main-diagonal entries must be
+nonzero; complex main diagonals are supported.
+
+For all four generators, memory addresses start at zero in the default unnamed
+memory and follow the documented input and output orders independently.
+Split arithmetic interleaves real and imaginary components, using addresses
+``2*k`` and ``2*k+1`` for scalar entry k. Unit-diagonal inputs occupy no memory
+locations. Input structure and nonsingularity are caller assumptions.
+
 API reference
 =============
 
