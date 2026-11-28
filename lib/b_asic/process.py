@@ -4,6 +4,7 @@ from typing import Any, Optional, cast
 
 from b_asic.operation import Operation
 from b_asic.port import InputPort, OutputPort
+from b_asic.signal_type import SignalType
 from b_asic.types import TypeName
 
 
@@ -161,6 +162,11 @@ class MemoryOutputPort:
         self.source_variable = source_variable
 
     @property
+    def signal_type(self) -> SignalType:
+        """Logical type of the upstream variable."""
+        return self.source_variable.signal_type
+
+    @property
     def name(self) -> str:
         return f"mem_out.{self.source_variable.name}"
 
@@ -178,6 +184,11 @@ class MemoryInputPort:
 
     def __init__(self, destination_variable: "MemoryVariable") -> None:
         self.destination_variable = destination_variable
+
+    @property
+    def signal_type(self) -> SignalType:
+        """Logical type of the downstream variable."""
+        return self.destination_variable.signal_type
 
     @property
     def name(self) -> str:
@@ -237,6 +248,20 @@ class MemoryProcess(Process):
     @property
     def write_port(self) -> Any:
         raise NotImplementedError("MemoryProcess should be derived from")
+
+    @property
+    def signal_type(self) -> SignalType:
+        """
+        Logical type of the producer, preserved through memory chains.
+
+        Plain memory variables without operation ports use the algorithm type.
+        """
+        if type(self) is MemoryProcess:
+            return SignalType.ALGORITHM
+        port = self.root_write_port
+        return (
+            port.signal_type if isinstance(port, OutputPort) else SignalType.ALGORITHM
+        )
 
     @property
     def root_write_port(self) -> "OutputPort":

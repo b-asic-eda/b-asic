@@ -17,6 +17,7 @@ from b_asic.data_type import NumRepresentation
 from b_asic.graph_component import Name, TypeName
 from b_asic.operation import AbstractOperation, _ComplexPair
 from b_asic.port import SignalSourceProvider
+from b_asic.signal_type import SignalType, _literal_signal_types
 from b_asic.types import Num, ShapeCoordinates
 from b_asic.utils import _fixed_point_bits, float_to_csd
 
@@ -150,6 +151,8 @@ class Constant(AbstractOperation):
         Operation name.
     """
 
+    _polymorphic_signal_types = frozenset(SignalType)
+
     __slots__ = ("_name", "_value")
     _value: Num
     _name: Name
@@ -157,7 +160,9 @@ class Constant(AbstractOperation):
     is_linear = True
     is_constant = True
 
-    def __init__(self, value: Num = 0, name: Name = "") -> None:
+    def __init__(
+        self, value: Num = 0, name: Name = "", signal_type: SignalType | None = None
+    ) -> None:
         """
         Construct a Constant operation with the given value.
         """
@@ -169,10 +174,20 @@ class Constant(AbstractOperation):
             execution_time=1,
         )
         self.set_param("value", value)
+        self.signal_type = signal_type
 
     @classmethod
     def type_name(cls) -> TypeName:
         return TypeName("c")
+
+    def _signal_type_constraints(self):
+        choices = _literal_signal_types(self.value)
+        return [
+            (
+                tuple(self.outputs),
+                choices if self.signal_type is None else choices & {self.signal_type},
+            )
+        ]
 
     def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
         return _lean_literal(self.value)
@@ -275,6 +290,8 @@ class Negation(AbstractOperation):
         reused).
     """
 
+    _polymorphic_signal_types = frozenset({SignalType.ALGORITHM, SignalType.INTEGER})
+
     __slots__ = ("_execution_time", "_in0", "_latency", "_latency_offsets", "_name")
     _in0: SignalSourceProvider | None
     _name: Name
@@ -292,6 +309,7 @@ class Negation(AbstractOperation):
         latency: int | None = None,
         latency_offsets: dict[str, int] | None = None,
         execution_time: int | None = None,
+        signal_type: SignalType | None = None,
     ) -> None:
         """
         Construct a Negation operation.
@@ -305,6 +323,7 @@ class Negation(AbstractOperation):
             latency_offsets=latency_offsets,
             execution_time=execution_time,
         )
+        self.signal_type = signal_type
 
     @classmethod
     def type_name(cls) -> TypeName:
@@ -390,6 +409,8 @@ class Addition(AbstractOperation):
     AddSub
     """
 
+    _polymorphic_signal_types = frozenset({SignalType.ALGORITHM, SignalType.INTEGER})
+
     __slots__ = (
         "_execution_time",
         "_in0",
@@ -427,6 +448,7 @@ class Addition(AbstractOperation):
         out0_scale: int = 0,
         in0_scale: int = 0,
         in1_scale: int = 0,
+        signal_type: SignalType | None = None,
     ) -> None:
         """
         Construct an Addition operation.
@@ -444,6 +466,7 @@ class Addition(AbstractOperation):
         self.in0_scale = in0_scale
         self.in1_scale = in1_scale
         self.out0_scale = out0_scale
+        self.signal_type = signal_type
 
     @classmethod
     def type_name(cls) -> TypeName:
@@ -672,6 +695,8 @@ class Subtraction(AbstractOperation):
     AddSub
     """
 
+    _polymorphic_signal_types = frozenset({SignalType.ALGORITHM, SignalType.INTEGER})
+
     is_linear = True
 
     __slots__ = (
@@ -709,6 +734,7 @@ class Subtraction(AbstractOperation):
         out0_scale: int = 0,
         in0_scale: int = 0,
         in1_scale: int = 0,
+        signal_type: SignalType | None = None,
     ) -> None:
         """
         Construct a Subtraction operation.
@@ -726,6 +752,7 @@ class Subtraction(AbstractOperation):
         self.in0_scale = in0_scale
         self.in1_scale = in1_scale
         self.out0_scale = out0_scale
+        self.signal_type = signal_type
 
     @classmethod
     def type_name(cls) -> TypeName:
@@ -2278,6 +2305,8 @@ class ConstantMultiplication(AbstractOperation):
     Multiplication
     """
 
+    _polymorphic_signal_types = frozenset({SignalType.ALGORITHM, SignalType.INTEGER})
+
     __slots__ = (
         "_execution_time",
         "_in0",
@@ -2303,6 +2332,7 @@ class ConstantMultiplication(AbstractOperation):
         latency: int | None = None,
         latency_offsets: dict[str, int] | None = None,
         execution_time: int | None = None,
+        signal_type: SignalType | None = None,
     ) -> None:
         """Construct a ConstantMultiplication operation with the given value."""
         super().__init__(
@@ -2315,6 +2345,7 @@ class ConstantMultiplication(AbstractOperation):
             execution_time=execution_time,
         )
         self.set_param("value", value)
+        self.signal_type = signal_type
 
     @classmethod
     def type_name(cls) -> TypeName:

@@ -15,3 +15,13 @@ Internal VHDL data type
 -----------------------
 
 .. autoclass:: b_asic.data_type._VhdlDataType
+
+Logical signal types
+---------------------
+
+Logical types identify independent algorithm, boolean, and integer data paths.
+They are separate from numeric representation settings. See
+:doc:`comparison_operations` for inference rules and a counter example.
+
+.. automodule:: b_asic.signal_type
+   :members:

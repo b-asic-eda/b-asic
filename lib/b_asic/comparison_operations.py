@@ -1,7 +1,9 @@
 """Comparison and conditional replacement operations for signal flow graphs."""
 
 import math
+import operator
 from collections.abc import Sequence
+from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from b_asic.core_operations import (
@@ -13,14 +15,275 @@ from b_asic.core_operations import (
     Subtraction,
     _RealValuedOperation,
 )
-from b_asic.operation import _ComplexPair
+from b_asic.operation import AbstractOperation, _ComplexPair
 from b_asic.port import SignalSourceProvider
+from b_asic.signal_type import SignalType
 from b_asic.types import Name, Num, TypeName
 
 if TYPE_CHECKING:
     from b_asic.utility_operations import Sink
 
-__all__ = ["ReplaceZero"]
+__all__ = [
+    "BooleanToInteger",
+    "Comparison",
+    "ComparisonType",
+    "Equal",
+    "GreaterThan",
+    "GreaterThanOrEqual",
+    "LessThan",
+    "LessThanOrEqual",
+    "NotEqual",
+    "ReplaceZero",
+    "Select",
+]
+
+
+class ComparisonType(StrEnum):
+    """The six comparison predicates accepted by :class:`Comparison`."""
+
+    LESS_THAN = "<"
+    LESS_THAN_OR_EQUAL = "<="
+    GREATER_THAN = ">"
+    GREATER_THAN_OR_EQUAL = ">="
+    EQUAL = "=="
+    NOT_EQUAL = "!="
+
+
+_PREDICATES = {
+    ComparisonType.LESS_THAN: operator.lt,
+    ComparisonType.LESS_THAN_OR_EQUAL: operator.le,
+    ComparisonType.GREATER_THAN: operator.gt,
+    ComparisonType.GREATER_THAN_OR_EQUAL: operator.ge,
+    ComparisonType.EQUAL: operator.eq,
+    ComparisonType.NOT_EQUAL: operator.ne,
+}
+
+
+class Comparison(AbstractOperation):
+    """
+    Compare two values of the same logical type and produce a boolean.
+
+    ``comparison_type`` accepts a :class:`ComparisonType` or its operator string
+    (``"<"``, ``"<="``, ``">"``, ``">="``, ``"=="``, ``"!="``). Ordered comparisons
+    require real algorithm data or integers. Equality also accepts booleans and
+    complex algorithm data. NaNs follow the underlying numeric comparison rules.
+
+    The optional input sources, name, latency, latency_offsets and execution_time
+    follow the conventions of the other binary operations. Numeric representation
+    settings never quantize the boolean output.
+    """
+
+    _polymorphic_signal_types = frozenset()
+
+    def __init__(
+        self,
+        comparison_type: ComparisonType | str,
+        in0: SignalSourceProvider | None = None,
+        in1: SignalSourceProvider | None = None,
+        name: Name = "",
+        latency: int | None = None,
+        latency_offsets: dict[str, int] | None = None,
+        execution_time: int | None = None,
+    ) -> None:
+        super().__init__(
+            2,
+            1,
+            name=name,
+            input_sources=[in0, in1],
+            latency=latency,
+            latency_offsets=latency_offsets,
+            execution_time=execution_time,
+        )
+        self.comparison_type = comparison_type
+
+    @classmethod
+    def type_name(cls) -> TypeName:
+        return TypeName("cmp")
+
+    @property
+    def comparison_type(self) -> ComparisonType:
+        """The comparison predicate."""
+        return self.param("comparison_type")
+
+    @comparison_type.setter
+    def comparison_type(self, value: ComparisonType | str) -> None:
+        self.set_param("comparison_type", ComparisonType(value))
+
+    @property
+    def is_swappable(self) -> bool:
+        return self.comparison_type in (ComparisonType.EQUAL, ComparisonType.NOT_EQUAL)
+
+    def _signal_type_constraints(self):
+        choices = set(SignalType)
+        if not self.is_swappable:
+            choices.remove(SignalType.BOOLEAN)
+        return [
+            (tuple(self.inputs), choices),
+            (tuple(self.outputs), {SignalType.BOOLEAN}),
+        ]
+
+    def evaluate(self, a, b, data_type=None) -> bool:
+        if not self.is_swappable:
+            # Native simulation represents even real inputs as complex doubles.
+            if a.imag != 0 or b.imag != 0:
+                raise ValueError("Ordered comparisons do not support complex values")
+            a, b = a.real, b.real
+        return bool(_PREDICATES[self.comparison_type](a, b))
+
+
+class _FixedComparison(Comparison):
+    """Base for named comparisons with an immutable predicate."""
+
+    _predicate: ComparisonType
+
+    def __init__(
+        self,
+        in0: SignalSourceProvider | None = None,
+        in1: SignalSourceProvider | None = None,
+        name: Name = "",
+        latency: int | None = None,
+        latency_offsets: dict[str, int] | None = None,
+        execution_time: int | None = None,
+    ) -> None:
+        super().__init__(
+            self._predicate, in0, in1, name, latency, latency_offsets, execution_time
+        )
+
+    @Comparison.comparison_type.setter
+    def comparison_type(self, value: ComparisonType | str) -> None:
+        if ComparisonType(value) != self._predicate:
+            raise ValueError(f"{type(self).__name__} has a fixed comparison predicate")
+        self.set_param("comparison_type", self._predicate)
+
+    @classmethod
+    def type_name(cls) -> TypeName:
+        return TypeName(
+            {
+                "<": "lt",
+                "<=": "le",
+                ">": "gt",
+                ">=": "ge",
+                "==": "eq",
+                "!=": "ne",
+            }[cls._predicate]
+        )
+
+
+class LessThan(_FixedComparison):
+    """Return whether the first input is less than the second."""
+
+    _predicate = ComparisonType.LESS_THAN
+
+
+class LessThanOrEqual(_FixedComparison):
+    """Return whether the first input is less than or equal to the second."""
+
+    _predicate = ComparisonType.LESS_THAN_OR_EQUAL
+
+
+class GreaterThan(_FixedComparison):
+    """Return whether the first input is greater than the second."""
+
+    _predicate = ComparisonType.GREATER_THAN
+
+
+class GreaterThanOrEqual(_FixedComparison):
+    """Return whether the first input is greater than or equal to the second."""
+
+    _predicate = ComparisonType.GREATER_THAN_OR_EQUAL
+
+
+class Equal(_FixedComparison):
+    """Return whether the inputs are equal, including complex values."""
+
+    _predicate = ComparisonType.EQUAL
+
+
+class NotEqual(_FixedComparison):
+    """Return whether the inputs differ, including complex values."""
+
+    _predicate = ComparisonType.NOT_EQUAL
+
+
+class Select(AbstractOperation):
+    """
+    Select ``in0`` when condition is true, otherwise ``in1``.
+
+    The condition is boolean; the two data inputs and output share one inferred
+    logical type. Both data branches are evaluated and statically scheduled.
+    """
+
+    _polymorphic_signal_types = frozenset()
+
+    def __init__(
+        self,
+        condition: SignalSourceProvider | None = None,
+        in0: SignalSourceProvider | None = None,
+        in1: SignalSourceProvider | None = None,
+        name: Name = "",
+        latency: int | None = None,
+        latency_offsets: dict[str, int] | None = None,
+        execution_time: int | None = None,
+    ) -> None:
+        super().__init__(
+            3,
+            1,
+            name=name,
+            input_sources=[condition, in0, in1],
+            latency=latency,
+            latency_offsets=latency_offsets,
+            execution_time=execution_time,
+        )
+
+    @classmethod
+    def type_name(cls) -> TypeName:
+        return TypeName("select")
+
+    def _signal_type_constraints(self):
+        return [
+            ((self.input(0),), {SignalType.BOOLEAN}),
+            ((self.input(1), self.input(2), self.output(0)), set(SignalType)),
+        ]
+
+    def evaluate(self, condition, a, b, data_type=None) -> Num:
+        return a if condition else b
+
+
+class BooleanToInteger(AbstractOperation):
+    """Convert false to integer zero and true to integer one."""
+
+    _polymorphic_signal_types = frozenset()
+
+    def __init__(
+        self,
+        in0: SignalSourceProvider | None = None,
+        name: Name = "",
+        latency: int | None = None,
+        latency_offsets: dict[str, int] | None = None,
+        execution_time: int | None = None,
+    ) -> None:
+        super().__init__(
+            1,
+            1,
+            name=name,
+            input_sources=[in0],
+            latency=latency,
+            latency_offsets=latency_offsets,
+            execution_time=execution_time,
+        )
+
+    @classmethod
+    def type_name(cls) -> TypeName:
+        return TypeName("booltoint")
+
+    def _signal_type_constraints(self):
+        return [
+            (tuple(self.inputs), {SignalType.BOOLEAN}),
+            (tuple(self.outputs), {SignalType.INTEGER}),
+        ]
+
+    def evaluate(self, a, data_type=None) -> int:
+        return int(bool(a))
 
 
 class ReplaceZero(_RealValuedOperation):

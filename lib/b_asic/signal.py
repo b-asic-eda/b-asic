@@ -8,6 +8,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Optional, Union
 
 from b_asic.graph_component import AbstractGraphComponent, GraphComponent
+from b_asic.signal_type import SignalType
 from b_asic.types import Name, TypeName
 
 if TYPE_CHECKING:
@@ -63,6 +64,16 @@ class Signal(AbstractGraphComponent):
     def neighbors(self) -> Iterable[GraphComponent]:
         """Return a list of the (up to) two operations connected to this signal."""
         return [p.operation for p in [self.source, self.destination] if p is not None]
+
+    @property
+    def signal_type(self) -> SignalType | None:
+        """
+        Logical type shared by the source and destination ports.
+
+        An entirely disconnected signal has no type and returns ``None``.
+        """
+        port = self.source if self.source is not None else self.destination
+        return None if port is None else port.signal_type
 
     @property
     def source(self) -> Optional["OutputPort"]:

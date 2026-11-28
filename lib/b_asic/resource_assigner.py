@@ -809,6 +809,13 @@ def _mux_problem(
         mem_slots = [writes[t] | reads[t] for t in writes.keys() | reads.keys()]
     else:
         mem_slots = [*writes.values(), *reads.values()]
+    mem_slots = [
+        *mem_slots,
+        *(
+            {("mem", first), ("mem", second)}
+            for first, second in mem_vars._signal_type_exclusion_graph().edges()
+        ),
+    ]
     families.append(([("mem", var) for var in mem_vars], mem_slots))
 
     families = [
@@ -1590,6 +1597,10 @@ def _ilp_min_mux(
             proc.operation._port_mapping_key[2]
             for group in op_groups.values()
             for proc in group
+        )
+        or any(
+            group._signal_type_exclusion_graph().number_of_edges()
+            for group in op_groups.values()
         )
     ):
         return _ilp_min_mux_multiport(

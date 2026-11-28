@@ -169,6 +169,17 @@ class VhdlPrinter(Printer):
                 Register the back-edge multiplexer select signal.
         """
         kwargs = self._control_options(kwargs)
+        from b_asic.signal_type import SignalType  # noqa: PLC0415
+
+        if any(
+            kind != SignalType.ALGORITHM
+            for pe in arch.processing_elements
+            for kinds in pe.processes[0].operation.port_types
+            for kind in kinds
+        ):
+            raise NotImplementedError(
+                "VHDL generation for boolean/integer data paths is not supported yet"
+            )
         self._stream_options(arch, kwargs)
         dir_path = Path(path)
         dir_path.mkdir(parents=True, exist_ok=True)
