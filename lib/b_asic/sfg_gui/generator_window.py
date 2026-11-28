@@ -2,9 +2,9 @@
 
 import ast
 import inspect
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from types import UnionType
-from typing import Any, Literal, Union, get_args, get_origin
+from typing import Any, Literal, TypeAliasType, Union, get_args, get_origin
 
 from qtpy.QtCore import Signal
 from qtpy.QtWidgets import (
@@ -44,6 +44,8 @@ def _literal_choices(annotation: Any) -> tuple[Any, ...] | None:
 
 def _matches_type(value: Any, annotation: Any) -> bool:
     """Validate the scalar and container annotations used by generators."""
+    if isinstance(annotation, TypeAliasType):
+        return _matches_type(value, annotation.__value__)
     if annotation in (Any, inspect.Parameter.empty):
         return True
     origin = get_origin(annotation)
@@ -70,8 +72,8 @@ def _matches_type(value: Any, annotation: Any) -> bool:
                 for item, item_type in zip(value, args, strict=True)
             )
         return not args or all(_matches_type(item, args[0]) for item in value)
-    if origin is dict:
-        return isinstance(value, dict) and (
+    if origin in (dict, Mapping):
+        return isinstance(value, Mapping) and (
             not args
             or all(
                 _matches_type(key, args[0]) and _matches_type(item, args[1])
@@ -91,8 +93,8 @@ def _parse_value(text: str, annotation: Any) -> Any:
     try:
         value = ast.literal_eval(text)
     except (ValueError, SyntaxError):
-        # Names may be entered without quotes, including str | Sequence[str].
-        if str in get_args(annotation):
+        # Accept unquoted text when permitted by str or a Literal in a union.
+        if _matches_type(text, annotation):
             value = text
         else:
             raise ValueError(

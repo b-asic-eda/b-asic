@@ -19,7 +19,14 @@ from b_asic.sfg_gui.sfg_generator import builtin_generators
 from b_asic.special_operations import Input, Output
 
 
-@pytest.mark.parametrize("name", sfg_generators.__all__)
+@pytest.mark.parametrize(
+    "name",
+    [
+        name
+        for name in sfg_generators.__all__
+        if inspect.isfunction(getattr(sfg_generators, name))
+    ],
+)
 def test_builtin_generator_configuration(qtbot, name):
     function = getattr(sfg_generators, name)
     config = SFGGenerator(function)
