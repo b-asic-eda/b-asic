@@ -37,6 +37,7 @@ from b_asic.data_type import DataType, _VhdlDataType
 from b_asic.operation import Operation
 from b_asic.port import InputPort, OutputPort
 from b_asic.process import (
+    MemoryInputPort,
     MemoryOutputPort,
     MemoryProcess,
     MemoryVariable,
@@ -48,6 +49,7 @@ from b_asic.resources import (
     _ForwardBackwardTable,
     _sanitize_port_option,
 )
+from b_asic.signal_type import SignalType, _resolve_signal_types
 from b_asic.special_operations import Input, Output
 from b_asic.utility_operations import DontCare, Sink
 from b_asic.utils import _fixed_point_bits
@@ -461,10 +463,17 @@ class Resource(HardwareBlock, ABC):
             # operation_type marks OperatorProcess associated operation.
             if not isinstance(proc.operation, self.operation_type):
                 raise TypeError(f"{proc} not of type {self.operation_type}")
+            if (
+                self.processes
+                and proc.operation.port_types != self.processes[0].operation.port_types
+            ):
+                raise TypeError("Incompatible signal types in processing element")
         else:
             # operation_type is MemoryVariable or PlainMemoryVariable
             if not isinstance(proc, self.operation_type):
                 raise TypeError(f"{proc} not of type {self.operation_type}")
+            if self.signal_type is not None and proc.signal_type != self.signal_type:
+                raise TypeError("Incompatible signal types in memory")
         self.collection.add_process(proc)
         if assign:
             self.assign()
@@ -559,9 +568,32 @@ class ProcessingElement(Resource):
     def validate_port_mapping(self) -> None:
         """Validate physical interface compatibility and scheduled port demands."""
         reference = self.processes[0].operation
+        resolved = _resolve_signal_types(p.operation for p in self.processes)
+        signature = tuple(
+            tuple(resolved[p] for p in ports)
+            for ports in (reference.inputs, reference.outputs)
+        )
         accesses = set()
         for process in self.processes:
             op = process.operation
+            if (
+                tuple(
+                    tuple(resolved[p] for p in ports)
+                    for ports in (op.inputs, op.outputs)
+                )
+                != signature
+            ):
+                raise TypeError("Incompatible signal types in processing element")
+            for ports, mapping in (
+                (op.inputs, op.input_port_mapping),
+                (op.outputs, op.output_port_mapping),
+            ):
+                physical_types = {}
+                for port, physical in zip(ports, mapping, strict=True):
+                    kind = resolved[port]
+                    if physical in physical_types and physical_types[physical] != kind:
+                        raise TypeError("Physical port has incompatible signal types")
+                    physical_types[physical] = kind
             if op._port_mapping_key != reference._port_mapping_key:
                 raise ValueError("Operations with incompatible port mappings or timing")
             if (
@@ -588,15 +620,27 @@ class ProcessingElement(Resource):
             return {}
         # Loop through all params and set these values
         control_table = {}
+        from b_asic.comparison_operations import ComparisonType  # noqa: PLC0415
+
+        def control_value(operation, parameter):
+            value = operation.params[parameter]
+            return (
+                list(ComparisonType).index(value)
+                if isinstance(value, ComparisonType)
+                else value
+            )
+
         params = cast(OperatorProcess, self.collection.collection[0]).operation.params
         for param_name in params:
+            if param_name == "signal_type":
+                continue
             int_bits = 0
             frac_bits = 0
             is_complex = False
             is_signed = True
 
             for pro in self.collection:
-                val = pro.operation.params[param_name]
+                val = control_value(pro.operation, param_name)
                 if isinstance(val, (complex, np.complexfloating)):
                     is_complex = True
                 # real part
@@ -616,7 +660,7 @@ class ProcessingElement(Resource):
             # Calculate values: dict[time, val]
             values = {}
             for pro in self.collection:
-                values[pro.start_time] = pro.operation.params[param_name]
+                values[pro.start_time] = control_value(pro.operation, param_name)
 
             if is_complex:
                 real_values = {time: val.real for time, val in values.items()}
@@ -856,6 +900,28 @@ class Memory(Resource):
         if not all(isinstance(proc, mem_proc_type) for proc in memory_processes):
             raise TypeError("Different MemoryProcess types in ProcessCollection")
         self._operation_type = mem_proc_type
+        self.validate_signal_types()
+
+    @property
+    def signal_type(self) -> SignalType | None:
+        """Logical type stored by this memory."""
+        process = next(iter(self._collection), None)
+        return None if process is None else process.signal_type
+
+    def validate_signal_types(self) -> None:
+        """Reject variables or read destinations of different logical types."""
+        kind = self.signal_type
+        for process in self._collection:
+            if process.signal_type != kind:
+                raise TypeError("Incompatible signal types in memory")
+            if type(process) is MemoryProcess:
+                continue
+            for port in process.read_ports:
+                if (
+                    isinstance(port, (InputPort, MemoryInputPort))
+                    and port.signal_type != kind
+                ):
+                    raise TypeError("Memory read has incompatible signal types")
 
     def __iter__(self) -> Iterator[MemoryVariable]:
         # Add information about the iterator type
@@ -1276,6 +1342,7 @@ of :class:`~b_asic.architecture.ProcessingElement`
         memory_read_ports = set()
         memory_write_ports = set()
         for memory in self.memories:
+            memory.validate_signal_types()
             for mv in memory:
                 # Always collect PE reads, but only record PE-sourced write_ports
                 if not isinstance(mv.write_port, MemoryOutputPort) and not isinstance(

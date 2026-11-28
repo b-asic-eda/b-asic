@@ -25,6 +25,7 @@ from b_asic.data_type import DataType, NumRepresentation
 from b_asic.graph_component import AbstractGraphComponent, GraphComponent, GraphID, Name
 from b_asic.port import InputPort, OutputPort, SignalSourceProvider
 from b_asic.signal import Signal
+from b_asic.signal_type import SignalType, _resolve_signal_types
 from b_asic.types import Num, ShapeCoordinates
 
 if TYPE_CHECKING:
@@ -59,6 +60,48 @@ class Operation(GraphComponent, SignalSourceProvider):
     """
 
     _port_mapping: dict[str, int]
+
+    _polymorphic_signal_types = frozenset({SignalType.ALGORITHM})
+
+    @property
+    def signal_type(self) -> SignalType | None:
+        """
+        Explicit homogeneous type constraint, or ``None`` for inference.
+
+        Set to a :class:`SignalType` to constrain homogeneous operations such as
+        constants, interfaces, arithmetic and delays. Read individual port types
+        for heterogeneous operations, such as comparisons and selectors.
+        """
+        return self.param("signal_type")
+
+    @signal_type.setter
+    def signal_type(self, value: SignalType | None) -> None:
+        kind = None if value is None else SignalType(value)
+        if kind is not None and kind not in self._polymorphic_signal_types:
+            raise ValueError(
+                f"{type(self).__name__} does not support {kind.value} signals"
+            )
+        if kind is None and self.param("signal_type") is None:
+            return
+        self.set_param("signal_type", kind)
+
+    def _signal_type_constraints(self):
+        ports = (*self.inputs, *self.outputs)
+        choices = (
+            self._polymorphic_signal_types
+            if self.signal_type is None
+            else {self.signal_type}
+        )
+        return [(ports, choices)]
+
+    @property
+    def port_types(self) -> tuple[tuple[SignalType, ...], tuple[SignalType, ...]]:
+        """Resolved input and output logical type signatures."""
+        resolved = _resolve_signal_types([self])
+        return (
+            tuple(resolved[p] for p in self.inputs),
+            tuple(resolved[p] for p in self.outputs),
+        )
 
     @property
     def _port_mapping_key(self) -> tuple:
@@ -606,9 +649,21 @@ class Operation(GraphComponent, SignalSourceProvider):
             outputs = cast(Operation, self.copy()).evaluate_outputs(values)
         except (ArithmeticError, TypeError, ValueError):
             return None
+        input_types, output_types = self.port_types
         return SFG(
-            [Input() for _ in self.inputs],
-            [Output(Constant(value)) for value in outputs],
+            [
+                Input(signal_type=kind if kind != SignalType.ALGORITHM else None)
+                for kind in input_types
+            ],
+            [
+                Output(
+                    Constant(
+                        value,
+                        signal_type=kind if kind != SignalType.ALGORITHM else None,
+                    )
+                )
+                for value, kind in zip(outputs, output_types, strict=True)
+            ],
         )
 
     def _negation_propagation(
@@ -731,6 +786,7 @@ class AbstractOperation(Operation, AbstractGraphComponent):
         self._input_ports = [InputPort(self, i) for i in range(input_count)]
         self._output_ports = [OutputPort(self, i) for i in range(output_count)]
         self._port_mapping = {}
+        self._signal_type_parent = None
 
         # Connect given input sources, if any.
         if input_sources is not None:

@@ -6,6 +6,7 @@ stored as files.
 """
 
 from datetime import datetime
+from enum import Enum
 from inspect import signature
 from keyword import iskeyword
 from pathlib import Path
@@ -71,11 +72,13 @@ def sfg_to_python(
             }
             params = {
                 attr: (
-                    getattr(comp, attr)
-                    if not isinstance(getattr(comp, attr), str)
-                    else repr(getattr(comp, attr))
+                    repr(value.value)
+                    if isinstance(value, Enum)
+                    else repr(value)
+                    if isinstance(value, str)
+                    else value
                 )
-                for attr in params_filtered
+                for attr, value in params_filtered.items()
             }
             params = {k: v for k, v in params.items() if v or v is False}
             if params.get("latency_offsets") is not None:
@@ -85,7 +88,12 @@ def sfg_to_python(
                 if not params["latency_offsets"]:
                     del params["latency_offsets"]
 
-        return ", ".join([f"{param}={value}" for param, value in params.items()])
+        return ", ".join(
+            f"{param}={value.value!r}"
+            if isinstance(value, Enum)
+            else f"{param}={value}"
+            for param, value in params.items()
+        )
 
     # No need to redefined I/Os
     io_ops = [*sfg.input_operations, *sfg.output_operations]
@@ -120,6 +128,13 @@ def sfg_to_python(
         )
 
     for operation in sfg.split():
+        if (
+            operation.signal_type is not None
+            and "signal_type" not in signature(operation.__init__).parameters
+        ):
+            result += (
+                f"{operation.graph_id}.signal_type = {operation.signal_type.value!r}\n"
+            )
         if operation._port_mapping_key[2]:
             result += (
                 f"{operation.graph_id}.set_port_mapping({operation.port_mapping!r})\n"

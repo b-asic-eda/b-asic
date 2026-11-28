@@ -15,6 +15,7 @@ from b_asic.operation import (
     _ComplexPair,
 )
 from b_asic.port import SignalSourceProvider
+from b_asic.signal_type import SignalType, _literal_signal_types
 from b_asic.types import Name, Num, ShapeCoordinates, TypeName
 
 if TYPE_CHECKING:
@@ -38,10 +39,17 @@ class Input(_RealValuedOperation):
         the imaginary input and uses a zero constant for its imaginary signal.
     """
 
+    _polymorphic_signal_types = frozenset(SignalType)
+
     is_linear = True
     is_constant = False
 
-    def __init__(self, name: Name = "", real_valued: bool | None = None) -> None:
+    def __init__(
+        self,
+        name: Name = "",
+        real_valued: bool | None = None,
+        signal_type: SignalType | None = None,
+    ) -> None:
         """Construct an Input operation."""
         super().__init__(
             input_count=0,
@@ -52,6 +60,7 @@ class Input(_RealValuedOperation):
         )
         self.real_valued = real_valued
         self._value = 0
+        self.signal_type = signal_type
 
     @classmethod
     def type_name(cls) -> TypeName:
@@ -125,6 +134,8 @@ class Output(_RealValuedOperation):
         the incoming imaginary signal at a Sink and emits an imaginary zero.
     """
 
+    _polymorphic_signal_types = frozenset(SignalType)
+
     is_linear = True
 
     def __init__(
@@ -132,6 +143,7 @@ class Output(_RealValuedOperation):
         in0: SignalSourceProvider | None = None,
         name: Name = Name(""),
         real_valued: bool | None = None,
+        signal_type: SignalType | None = None,
     ) -> None:
         """Construct an Output operation."""
         super().__init__(
@@ -143,6 +155,7 @@ class Output(_RealValuedOperation):
             execution_time=1,
         )
         self.real_valued = real_valued
+        self.signal_type = signal_type
 
     @classmethod
     def type_name(cls) -> TypeName:
@@ -320,6 +333,8 @@ class Delay(AbstractOperation):
         Name.
     """
 
+    _polymorphic_signal_types = frozenset(SignalType)
+
     is_linear = True
 
     def __init__(
@@ -327,6 +342,7 @@ class Delay(AbstractOperation):
         in0: SignalSourceProvider | None = None,
         initial_value: Num = 0,
         name: Name = Name(""),
+        signal_type: SignalType | None = None,
     ) -> None:
         """Construct a Delay operation."""
         super().__init__(
@@ -337,10 +353,20 @@ class Delay(AbstractOperation):
             latency=0,
         )
         self.initial_value = initial_value
+        self.signal_type = signal_type
 
     @classmethod
     def type_name(cls) -> TypeName:
         return TypeName("t")
+
+    def _signal_type_constraints(self):
+        choices = _literal_signal_types(self.initial_value)
+        return [
+            (
+                (*self.inputs, *self.outputs),
+                choices if self.signal_type is None else choices & {self.signal_type},
+            )
+        ]
 
     def _expr(self, recursive: bool = False) -> str:
         inputs = self._get_input_representations(recursive, wrap_expressions=False)

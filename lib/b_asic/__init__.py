@@ -36,6 +36,7 @@ from b_asic.scheduler import *
 from b_asic.sfg import *
 from b_asic.sfg_generators import *
 from b_asic.signal import *
+from b_asic.signal_type import *
 from b_asic.simulation import *
 from b_asic.special_operations import *
 from b_asic.state_space import *

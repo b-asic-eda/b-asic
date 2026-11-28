@@ -12,6 +12,7 @@ import sys
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from functools import reduce
+from itertools import combinations
 from pathlib import Path
 from random import Random
 from typing import TYPE_CHECKING, Literal, Union
@@ -46,6 +47,7 @@ from b_asic.process import (
     PlainMemoryVariable,
     Process,
 )
+from b_asic.signal_type import _resolve_signal_types
 from b_asic.types import TypeName
 
 if TYPE_CHECKING:
@@ -898,7 +900,7 @@ class ProcessCollection:
             )
 
         # Create new exclusion graph. Nodes are Processes
-        exclusion_graph = nx.Graph()
+        exclusion_graph = self._signal_type_exclusion_graph()
         exclusion_graph.add_nodes_from(self._collection)
         for node1 in exclusion_graph:
             node1_stop_times = {
@@ -982,7 +984,7 @@ class ProcessCollection:
 
     def _physical_port_exclusion_graph(self) -> nx.Graph:
         """Conflicts from mapped PE interfaces, timing, and physical port use."""
-        graph = nx.Graph()
+        graph = self._signal_type_exclusion_graph()
         operators = [p for p in self if isinstance(p, OperatorProcess)]
         if not any(p.operation._port_mapping_key[2] for p in operators):
             return graph
@@ -995,6 +997,30 @@ class ProcessCollection:
                     or accesses[first] & accesses[second]
                 ):
                     graph.add_edge(first, second)
+        return graph
+
+    def _signal_type_exclusion_graph(self) -> nx.Graph:
+        """Resources cannot share incompatible logical data paths."""
+        graph = nx.Graph()
+        keys = {}
+        operations = [
+            process.operation
+            for process in self
+            if isinstance(process, OperatorProcess)
+        ]
+        resolved = _resolve_signal_types(operations)
+        for process in self:
+            if isinstance(process, OperatorProcess):
+                operation = process.operation
+                keys[process] = (
+                    tuple(resolved[p] for p in operation.inputs),
+                    tuple(resolved[p] for p in operation.outputs),
+                )
+            elif isinstance(process, MemoryProcess):
+                keys[process] = process.signal_type
+        for first, second in combinations(keys, 2):
+            if keys[first] != keys[second]:
+                graph.add_edge(first, second)
         return graph
 
     def split_on_type_name(self) -> dict[TypeName, "ProcessCollection"]:
@@ -1536,6 +1562,13 @@ class ProcessCollection:
             for process in order:
                 reads, writes = accesses[process]
                 for index in range(len(usage)):
+                    if any(
+                        isinstance(process, MemoryProcess)
+                        and isinstance(other, MemoryProcess)
+                        and process.signal_type != other.signal_type
+                        for other in bins[index]
+                    ):
+                        continue
                     memory_reads, memory_writes = usage[index]
                     if self._port_accesses_fit(
                         reads,
@@ -1777,6 +1810,11 @@ class ProcessCollection:
         read_ports: int,
         total_ports: int,
     ) -> bool:
+        if isinstance(proc, MemoryProcess) and any(
+            isinstance(other, MemoryProcess) and proc.signal_type != other.signal_type
+            for other in collection
+        ):
+            return True
         reads, writes = self._process_port_accesses(proc)
         return not self._port_accesses_fit(
             reads,
@@ -2010,7 +2048,18 @@ class ProcessCollection:
             for kind, counts in enumerate((reads, writes, reads + writes)):
                 for time, count in counts.items():
                     rows[kind, time][process] = count
-        return [(counts, limits[kind]) for (kind, _time), counts in rows.items()]
+        result = [(counts, limits[kind]) for (kind, _time), counts in rows.items()]
+        types = {
+            process: process.signal_type
+            for process in accesses
+            if isinstance(process, MemoryProcess)
+        }
+        result.extend(
+            ({first: 1, second: 1}, 1)
+            for first, second in combinations(types, 2)
+            if types[first] != types[second]
+        )
+        return result
 
     def _split_ports_ilp_capacity(
         self,

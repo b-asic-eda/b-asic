@@ -2,6 +2,66 @@
 ``b_asic.comparison_operations``
 ********************************
 
+Comparisons and logical types
+=============================
+
+Signals have one of three logical types: ``SignalType.ALGORITHM``,
+``SignalType.BOOLEAN``, or ``SignalType.INTEGER``. These identify independent
+data paths; the algorithm's numeric representation is still selected separately
+using ``DataType``. Untyped graphs continue to default to algorithm data.
+
+``LessThan``, ``LessThanOrEqual``, ``GreaterThan``, ``GreaterThanOrEqual``,
+``Equal``, and ``NotEqual`` return boolean signals. ``Comparison`` accepts the
+predicate as its first argument, either a ``ComparisonType`` enum member or one
+of ``"<"``, ``"<="``, ``">"``, ``">="``, ``"=="``, and ``"!="``. Equality supports
+complex values; ordered comparisons require real values. These operations do
+not overload Python object equality or ordering.
+
+``Select(condition, in0, in1)`` returns ``in0`` when its boolean condition is
+true, otherwise ``in1``. Both data branches execute under the static schedule.
+The data inputs must have the same logical type, which is also the output type.
+
+For example, this graph selects positive input samples and counts them::
+
+    from b_asic import (
+        Addition, BooleanToInteger, Constant, Delay, GreaterThan,
+        Input, Output, Select, SFG, SignalType,
+    )
+
+    source = Input(signal_type=SignalType.ALGORITHM)
+    positive = GreaterThan(source, Constant(0))
+    state = Delay(initial_value=0)
+    count = Addition(state, BooleanToInteger(positive))
+    state <<= count
+    selected = Select(positive, source, Constant(0))
+    graph = SFG([source], [Output(selected), Output(count)])
+
+    assert graph.output(0).signal_type is SignalType.ALGORITHM
+    assert graph.output(1).signal_type is SignalType.INTEGER
+    graph.validate_signal_types()
+
+Interfaces, constants, delays, and selectors propagate constraints in both
+directions, including through feedback and nested graphs. Addition, subtraction,
+negation, and constant multiplication accept algorithm or integer data.
+``BooleanToInteger`` explicitly converts false/true to integer zero/one.
+Python integer constants remain algorithm data unless constrained by their
+connections or an explicit ``signal_type`` argument. Boolean constants and reset
+values must be zero or one; integer constants and reset values must be integral.
+
+Read ``port.signal_type`` or ``signal.signal_type`` for the resolved type, and
+``operation.port_types`` for the input/output signatures. On homogeneous
+operations, ``operation.signal_type`` is an optional explicit constraint; it is
+``None`` when inferred. SFG construction and ``validate_signal_types()`` reject
+incompatible connections. Type queries recompute constraints after graph edits.
+
+Resource assignment separates memories and processing elements by logical
+type/signature, even for nonoverlapping accesses. Consequently, architecture
+interconnect multiplexers connect compatible data paths. Integer width and
+overflow policies, exact integer storage in the native simulator, and VHDL
+generation for mixed types are deferred. Native simulation retains its existing
+complex-double storage; counts should remain below ``2**52``. Simulation with
+a global quantizing ``DataType`` has not been extended to mixed types.
+
 .. automodule:: b_asic.comparison_operations
    :members:
    :undoc-members:

@@ -35,6 +35,7 @@ _operations = {
     )
     for name, value in vars(module).items()
     if _isclass(value)
+    and not name.startswith("_")
     and value.__module__ == module.__name__
     and issubclass(value, _Operation)
 }

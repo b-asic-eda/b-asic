@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from b_asic.graph_component import Name, TypeName
 from b_asic.operation import AbstractOperation, _ComplexPair
 from b_asic.port import SignalSourceProvider
+from b_asic.signal_type import SignalType
 from b_asic.types import Num, ShapeCoordinates
 
 
@@ -125,12 +126,14 @@ class DontCare(AbstractOperation):
         Operation name.
     """
 
+    _polymorphic_signal_types = frozenset(SignalType)
+
     __slots__ = ("_name",)
     _name: Name
 
     is_linear = True
 
-    def __init__(self, name: Name = "") -> None:
+    def __init__(self, name: Name = "", signal_type: SignalType | None = None) -> None:
         """Construct a DontCare operation."""
         super().__init__(
             input_count=0,
@@ -139,6 +142,7 @@ class DontCare(AbstractOperation):
             latency_offsets={"out0": 0},
             execution_time=0,
         )
+        self.signal_type = signal_type
 
     @classmethod
     def type_name(cls) -> TypeName:
@@ -214,6 +218,8 @@ class Sink(AbstractOperation):
         Operation name.
     """
 
+    _polymorphic_signal_types = frozenset(SignalType)
+
     __slots__ = ("_name",)
     _name: Name
 
@@ -223,6 +229,7 @@ class Sink(AbstractOperation):
         self,
         in0: SignalSourceProvider | Name | None = None,
         name: Name = "",
+        signal_type: SignalType | None = None,
     ) -> None:
         """Construct a Sink operation."""
         if isinstance(in0, str):
@@ -235,6 +242,7 @@ class Sink(AbstractOperation):
             latency_offsets={"in0": 0},
             execution_time=0,
         )
+        self.signal_type = signal_type
 
     @classmethod
     def type_name(cls) -> TypeName:

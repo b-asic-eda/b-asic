@@ -44,6 +44,7 @@ from b_asic.operation import (
 )
 from b_asic.port import InputPort, OutputPort, Port, SignalSourceProvider
 from b_asic.signal import Signal
+from b_asic.signal_type import SignalType
 from b_asic.special_operations import Compression, Delay, Expansion, Input, Output
 from b_asic.state_space import StateSpace
 from b_asic.types import GraphID, GraphIDNumber, LoopElement, Name, Num, TypeName
@@ -329,6 +330,35 @@ class SFG(AbstractOperation):
             raise ValueError(
                 "At least one output operation is not connected!, Tips: Check for output ports that are connected to the same signal"
             )
+
+        for operation in self.operations:
+            operation._signal_type_parent = self
+        self.validate_signal_types()
+
+    def _signal_type_constraints(self):
+        constraints = []
+        for port, operation in zip(self.inputs, self.input_operations, strict=True):
+            constraints.append(((port, operation.output(0)), set(SignalType)))
+        for port, operation in zip(self.outputs, self.output_operations, strict=True):
+            constraints.append(((port, operation.input(0)), set(SignalType)))
+        # Also visit internal components disconnected from the external ports.
+        for operation in self.operations:
+            constraints.extend(
+                ((port,), set(SignalType))
+                for port in (*operation.inputs, *operation.outputs)
+            )
+        return constraints
+
+    def validate_signal_types(self) -> dict[Port, SignalType]:
+        """
+        Resolve logical port types; raise TypeError on incompatible connections.
+
+        Includes nested graph interfaces and feedback. Unconstrained data paths
+        default to the algorithm type. Returns a mapping of ports to types.
+        """
+        from b_asic.signal_type import _resolve_signal_types  # noqa: PLC0415
+
+        return _resolve_signal_types([self])
 
     @property
     def expression(self) -> str:

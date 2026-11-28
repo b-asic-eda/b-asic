@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Optional, Union
 
 from b_asic.graph_component import Name
 from b_asic.signal import Signal
+from b_asic.signal_type import SignalType
 from b_asic.types import Num
 
 if TYPE_CHECKING:
@@ -42,6 +43,13 @@ class Port(ABC):
     parent operation that "owns" it as well as the operation's port index at
     which the port resides.
     """
+
+    @property
+    def signal_type(self) -> SignalType:
+        """Resolved logical type, including constraints from connected ports."""
+        from b_asic.signal_type import _resolve_signal_types  # noqa: PLC0415
+
+        return _resolve_signal_types([self.operation])[self]
 
     @property
     @abstractmethod
