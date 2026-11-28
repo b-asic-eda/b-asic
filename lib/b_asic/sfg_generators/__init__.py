@@ -21,6 +21,8 @@ from .matrix_inversion import (
     qr_matrix_inverse,
     schur_matrix_inverse,
     tile_ldlt_matrix_inverse,
+    toeplitz_matrix_inverse,
+    vandermonde_matrix_inverse,
 )
 from .matrix_operations import matrix_multiplication, strassen_matrix_multiplication
 from .sorting import (
@@ -61,5 +63,7 @@ __all__ = [
     "shell_sort",
     "strassen_matrix_multiplication",
     "tile_ldlt_matrix_inverse",
+    "toeplitz_matrix_inverse",
+    "vandermonde_matrix_inverse",
     "wdf_allpass",
 ]

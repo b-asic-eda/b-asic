@@ -70,6 +70,51 @@ Native complex and split real arithmetic are supported. Split components are
 interleaved at each matrix-entry address. Scalar inversion and normalization
 use reciprocal and reciprocal-square-root operations.
 
+Toeplitz and Vandermonde inversion
+==================================
+
+The specialized generators use compact inputs rather than a full matrix::
+
+    from b_asic.sfg_generators import (
+        toeplitz_matrix_inverse, vandermonde_matrix_inverse,
+    )
+
+    toeplitz = toeplitz_matrix_inverse(4, pe="mads")
+    hermitian = toeplitz_matrix_inverse(
+        4, structure="hermitian", data_type="split", pe="addsub",
+    )
+    vandermonde = vandermonde_matrix_inverse(4, method="lagrange", pe="mads")
+
+``toeplitz_matrix_inverse`` defaults to general Toeplitz matrices. Supply the
+first column followed by the first row without its shared diagonal entry:
+``c[0], ..., c[N-1], r[1], ..., r[N-1]``. Outputs are the full inverse in
+row-major order. ``structure="symmetric"`` and ``structure="hermitian"`` take
+only the first column and output the inverse in packed lower-triangular row
+order. The Hermitian diagonal is real, while complex symmetric matrices may
+have complex diagonals. The default ``method="levinson"`` uses quadratic
+recurrences and requires every leading principal submatrix to be nonsingular.
+``method="qr"`` expands the Toeplitz matrix and applies Householder QR; it
+supports nonsingular matrices with zero leading principal minors.
+
+``vandermonde_matrix_inverse`` takes ``N`` pairwise distinct nodes and outputs
+the full inverse in row-major order. By default, the matrix is
+``V[i,j] = x[i]**j``; set ``increasing=False`` for descending powers, matching
+``numpy.vander``'s default. ``method="lagrange"`` uses a node polynomial,
+synthetic division, and Lagrange normalization in quadratic arithmetic.
+``method="newton"`` instead uses divided differences and converts each Newton
+basis solution to monomial coefficients, with cubic arithmetic.
+
+Both generators support ``pe=None``, ``"addsub"``, and ``"mads"``, native real
+or complex arithmetic, and split arithmetic with the existing multiplication
+methods. With ``mem=True``, input and output addresses start at zero in the
+default unnamed memory, in the orders above. Split components use consecutive
+real and imaginary addresses at twice each scalar address.
+
+Structure and nonsingularity are caller assumptions; no dynamic pivoting or
+runtime input validation is generated. Levinson recurrences may be unstable
+for indefinite matrices, and Vandermonde inversion may suffer severe
+ill-conditioning or cancellation in polynomial expansion.
+
 API reference
 =============
 
