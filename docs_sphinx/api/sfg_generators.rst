@@ -254,3 +254,32 @@ API reference
 
 .. automodule:: b_asic.sfg_generators
    :members:
+
+Transforms and correlations
+===========================
+
+The Walsh-Hadamard generator accepts power-of-two block lengths and uses natural
+(Sylvester/Hadamard) ordering. Set ``normalize=True`` for an orthonormal transform.
+The correlation generators process complete blocks, support real and complex
+samples, and return unnormalized full linear correlations in increasing lag order,
+matching ``numpy.correlate(..., mode="full")``.
+
+.. code-block:: python
+
+   from b_asic import (
+       auto_correlation,
+       cross_correlation,
+       walsh_hadamard_transform,
+   )
+
+   transform = walsh_hadamard_transform(4)
+   transform.evaluate_outputs([1, 2, 3, 4])  # [10, -2, -4, 0]
+
+   auto = auto_correlation(3)
+   auto.evaluate_outputs([1, 2, 3])  # [3, 8, 14, 8, 3], lags -2 through 2
+
+   cross = cross_correlation(3, 2)
+   # Inputs contain the first block followed by the second block.
+   cross.evaluate_outputs([1, 2, 3, 4, 5])  # [5, 14, 23, 12], lags -1 through 2
+
+All three generators accept ``mem=True`` to use memory read/write ports.
