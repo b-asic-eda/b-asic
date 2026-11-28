@@ -6,13 +6,45 @@ from b_asic import (
     Addition,
     AddSub,
     Constant,
+    Delay,
     FastSimulation,
     Input,
+    Negation,
     Output,
     R2Butterfly,
     Subtraction,
 )
 from b_asic.simulation import Simulation
+
+
+@pytest.mark.parametrize("depth", [2, 17])
+def test_nested_custom_operations(depth):
+    source = Input()
+    value = source
+    for _ in range(depth):
+        value = Negation(AddSub(in0=value, in1=Constant(1), in0_scale=1))
+    graph = SFG([source], [Output(value)])
+    inputs = [[0, 1, -3, 0.5]]
+    fast = FastSimulation(graph, inputs)
+    reference = Simulation(graph, inputs)
+
+    fast.run()
+    reference.run()
+
+    np.testing.assert_array_equal(fast.results["out0"], reference.results["out0"])
+
+
+def test_delays_discovered_while_compiling_delay_inputs():
+    source = Input()
+    value = source
+    for initial_value in [1, 2, 3, 4]:
+        value = Delay(value, initial_value=initial_value)
+    graph = SFG([source], [Output(value)])
+    fast = FastSimulation(graph, [[10, 20, 30, 40, 50, 60]])
+
+    fast.run()
+
+    np.testing.assert_array_equal(fast.results["out0"], [4, 3, 2, 1, 10, 20])
 
 
 @pytest.mark.parametrize(("quantize", "expected"), [(True, 2), (False, 18)])

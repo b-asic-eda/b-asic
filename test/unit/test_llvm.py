@@ -1,5 +1,7 @@
 """LLVM importer validation and C/C++ compiler integration tests."""
 
+import math
+import operator
 import shutil
 import subprocess
 import warnings
@@ -7,8 +9,14 @@ import warnings
 import pytest
 
 from b_asic import (
+    Comparison,
     Constant,
+    Delay,
+    LLVMArray,
     LLVMImportWarning,
+    Select,
+    SignalType,
+    Simulation,
     UnsupportedLLVMError,
     c_to_sfg,
     cpp_to_sfg,
@@ -77,8 +85,7 @@ def test_undefined_values_are_rejected(value):
     [
         "%v = frem float %x, 2.0",
         "%v = fptosi float %x to i32",
-        "%v = fcmp ogt float %x, 0.0",
-        "%v = select i1 true, float %x, float 0.0",
+        "%v = freeze float %x",
         "%v = fpext float %x to double",
     ],
 )
@@ -120,9 +127,8 @@ def test_unsupported_signature(signature, body):
         llvm_to_sfg(f"define float @bad({signature}) {{ {body} }}")
 
 
-def test_control_flow_rejected():
-    with pytest.warns(LLVMImportWarning), pytest.raises(UnsupportedLLVMError):
-        llvm_to_sfg("""
+def test_conditional_returns():
+    graph = llvm_to_sfg("""
 define float @branch(float %x, float %y) {
 entry:
   %c = fcmp ogt float %x, %y
@@ -131,6 +137,279 @@ yes:
   ret float %x
 no:
   ret float %y
+}
+""")
+    assert graph.evaluate(3.0, 2.0) == 3.0
+    assert graph.evaluate(1.0, 2.0) == 2.0
+    assert graph.find_by_type(Comparison)
+    assert graph.find_by_type(Select)
+
+
+@pytest.mark.parametrize(
+    "predicate",
+    [
+        "false",
+        "oeq",
+        "ogt",
+        "oge",
+        "olt",
+        "ole",
+        "one",
+        "ord",
+        "ueq",
+        "ugt",
+        "uge",
+        "ult",
+        "ule",
+        "une",
+        "uno",
+        "true",
+    ],
+)
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        (1.0, 2.0),
+        (2.0, 1.0),
+        (2.0, 2.0),
+        (-0.0, 0.0),
+        (float("inf"), float("inf")),
+        (float("nan"), 1.0),
+        (1.0, float("nan")),
+        (float("nan"), float("nan")),
+    ],
+)
+def test_floating_point_predicates(predicate, a, b):
+    graph = llvm_to_sfg(f"""
+define i1 @compare(double %a, double %b) {{
+  %c = fcmp {predicate} double %a, %b
+  ret i1 %c
+}}
+""")
+    ordered = not (math.isnan(a) or math.isnan(b))
+    if predicate in {"true", "false", "ord", "uno"}:
+        expected = {"true": True, "false": False, "ord": ordered, "uno": not ordered}[
+            predicate
+        ]
+    else:
+        comparison = {
+            "eq": operator.eq,
+            "ne": operator.ne,
+            "lt": operator.lt,
+            "le": operator.le,
+            "gt": operator.gt,
+            "ge": operator.ge,
+        }[predicate[1:]](a, b)
+        expected = (
+            (not ordered or comparison)
+            if predicate[0] == "u"
+            else (ordered and comparison)
+        )
+    assert bool(graph.evaluate(a, b)) is expected
+    assert graph.output(0).signal_type is SignalType.BOOLEAN
+
+
+@pytest.mark.parametrize(
+    ("opcode", "expected"),
+    [
+        ("and", [False, False, False, True]),
+        ("or", [False, True, True, True]),
+        ("xor", [False, True, True, False]),
+    ],
+)
+def test_boolean_conditions(opcode, expected):
+    graph = llvm_to_sfg(f"""
+define i1 @logical(i1 %a, i1 %b) {{
+  %c = {opcode} i1 %a, %b
+  %r = select i1 %c, i1 true, i1 false
+  ret i1 %r
+}}
+""")
+    assert [
+        bool(graph.evaluate(a, b))
+        for a, b in [(False, False), (False, True), (True, False), (True, True)]
+    ] == expected
+    assert all(port.signal_type is SignalType.BOOLEAN for port in graph.inputs)
+
+
+def test_diamond_phi_and_non_topological_block_order():
+    graph = llvm_to_sfg("""
+define float @branch(float %x) {
+entry:
+  %c = fcmp ogt float %x, 0.0
+  br i1 %c, label %yes, label %no
+merge:
+  %v = phi float [ %positive, %yes ], [ %negative, %no ]
+  %result = fadd float %v, 1.0
+  ret float %result
+no:
+  %negative = fsub float 0.0, %x
+  br label %merge
+yes:
+  %positive = fmul float %x, 2.0
+  br label %merge
+}
+""")
+    assert graph.evaluate(3.0) == 7.0
+    assert graph.evaluate(-3.0) == 4.0
+    assert graph.evaluate(0.0) == 1.0
+
+
+def test_nested_branches_and_multiple_returns():
+    graph = llvm_to_sfg("""
+define float @nested(float %x, float %y) {
+entry:
+  %a = fcmp ogt float %x, 0.0
+  br i1 %a, label %positive, label %negative
+positive:
+  %b = fcmp ogt float %y, 0.0
+  br i1 %b, label %both, label %one
+both:
+  %product = fmul float %x, %y
+  ret float %product
+one:
+  %difference = fsub float %x, %y
+  ret float %difference
+negative:
+  %sum = fadd float %x, %y
+  ret float %sum
+}
+""")
+    for x, y in [(2.0, 3.0), (2.0, -3.0), (-2.0, 3.0), (-2.0, -3.0)]:
+        expected = (x * y if y > 0 else x - y) if x > 0 else x + y
+        assert graph.evaluate(x, y) == expected
+
+
+def test_conditional_global_state_retains_previous_value():
+    graph = llvm_to_sfg(
+        """
+@history = global float 1.5
+define float @accumulate(float %x) {
+entry:
+  %c = fcmp ogt float %x, 0.0
+  br i1 %c, label %update, label %merge
+update:
+  %old = load float, ptr @history
+  %next = fadd float %old, %x
+  store float %next, ptr @history
+  br label %merge
+merge:
+  %result = load float, ptr @history
+  ret float %result
+}
+""",
+        arrays={"@history": LLVMArray("state", 1, initial_values=[1.5])},
+    )
+    simulation = Simulation(graph, [[2.0, -1.0, 3.0, 0.0]])
+    simulation.run()
+    assert list(simulation.results["out0"]) == [3.5, 3.5, 6.5, 6.5]
+    assert len(graph.find_by_type(Delay)) == 1
+    assert graph.find_by_type(Select)
+
+
+def test_successive_conditions_merge_state_in_program_order():
+    graph = llvm_to_sfg(
+        """
+@s = global float 1.0
+define float @update(float %x, float %y) {
+entry:
+  %a = fcmp ogt float %x, 0.0
+  br i1 %a, label %add, label %next
+add:
+  %old = load float, ptr @s
+  %sum = fadd float %old, %x
+  store float %sum, ptr @s
+  br label %next
+next:
+  %b = fcmp ogt float %y, 0.0
+  br i1 %b, label %multiply, label %end
+multiply:
+  %current = load float, ptr @s
+  %product = fmul float %current, %y
+  store float %product, ptr @s
+  br label %end
+end:
+  %result = load float, ptr @s
+  ret float %result
+}
+""",
+        arrays={"@s": LLVMArray("state", 1, initial_values=[1.0])},
+    )
+    simulation = Simulation(graph, [[2.0, -1.0, 1.0], [3.0, 4.0, -1.0]])
+    assert [simulation.step()[0] for _ in range(3)] == [9.0, 36.0, 37.0]
+
+
+def test_early_returns_merge_state_updates():
+    graph = llvm_to_sfg(
+        """
+@s = global float 1.0
+define float @update(float %x) {
+entry:
+  %c = fcmp ogt float %x, 0.0
+  br i1 %c, label %yes, label %no
+yes:
+  store float %x, ptr @s
+  ret float %x
+no:
+  %old = load float, ptr @s
+  ret float %old
+}
+""",
+        arrays={"@s": LLVMArray("state", 1, initial_values=[1.0])},
+    )
+    simulation = Simulation(graph, [[2.0, -1.0, 3.0]])
+    assert [simulation.step()[0] for _ in range(3)] == [2.0, 2.0, 3.0]
+
+
+@pytest.mark.parametrize("value", ["undef", "poison"])
+def test_undefined_select_condition_rejected(value):
+    with (
+        pytest.warns(LLVMImportWarning, match="Unsupported operand"),
+        pytest.raises(UnsupportedLLVMError),
+    ):
+        llvm_to_sfg(
+            f"define float @bad(float %x) {{ %r = select i1 {value}, float %x, float 0.0\n ret float %r }}"
+        )
+
+
+def test_conditional_external_store_rejected():
+    with (
+        pytest.warns(LLVMImportWarning, match="persistent state"),
+        pytest.raises(UnsupportedLLVMError),
+    ):
+        llvm_to_sfg(
+            """
+define void @bad(float %x, ptr %dst) {
+entry:
+  %c = fcmp ogt float %x, 0.0
+  br i1 %c, label %write, label %end
+write:
+  store float %x, ptr %dst
+  br label %end
+end:
+  ret void
+}
+""",
+            arrays={"dst": LLVMArray("output", 1)},
+        )
+
+
+def test_phi_feedback_loop_rejected():
+    with (
+        pytest.warns(LLVMImportWarning, match="Cyclic control flow"),
+        pytest.raises(UnsupportedLLVMError),
+    ):
+        llvm_to_sfg("""
+define float @loop(float %x) {
+entry:
+  br label %body
+body:
+  %v = phi float [ %x, %entry ], [ %next, %body ]
+  %next = fmul float %v, 0.5
+  %c = fcmp ogt float %next, 1.0
+  br i1 %c, label %body, label %end
+end:
+  ret float %next
 }
 """)
 
@@ -195,6 +474,62 @@ float kernel(float x, float y) {
     )
     sfg = c_to_sfg(path, "kernel", clang=clang)
     assert sfg.evaluate(2.0, 3.0) == 26.0
+
+
+@pytest.mark.parametrize("predicate", ["<", "<=", ">", ">=", "==", "!="])
+def test_c_runtime_if(tmp_path, clang, predicate):
+    path = tmp_path / "conditional.c"
+    path.write_text(
+        f"""
+float kernel(float x, float y) {{
+    float result = x + 1.0f;
+    if (x {predicate} y) result = x * 2.0f;
+    return result;
+}}
+""",
+        encoding="utf-8",
+    )
+    graph = c_to_sfg(path, clang=clang)
+    compare = {
+        "<": operator.lt,
+        "<=": operator.le,
+        ">": operator.gt,
+        ">=": operator.ge,
+        "==": operator.eq,
+        "!=": operator.ne,
+    }[predicate]
+    for x, y in [(1.0, 2.0), (2.0, 1.0), (2.0, 2.0), (1.0, float("nan"))]:
+        assert graph.evaluate(x, y) == (2 * x if compare(x, y) else x + 1)
+    assert graph.find_by_type(Comparison)
+    assert graph.find_by_type(Select)
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_c_conditional_static_or_global_delay(tmp_path, clang, local):
+    path = tmp_path / "conditional_state.c"
+    declaration = "static float history = 1.5f;" if local else ""
+    global_declaration = "" if local else "float history = 1.5f;"
+    path.write_text(
+        f"""
+{global_declaration}
+float kernel(float x) {{
+    {declaration}
+    if (x > 0.0f) history += x;
+    return history;
+}}
+""",
+        encoding="utf-8",
+    )
+    state_name = "@kernel.history" if local else "@history"
+    graph = c_to_sfg(
+        path,
+        clang=clang,
+        arrays={state_name: LLVMArray("state", 1, initial_values=[1.5])},
+    )
+    simulation = Simulation(graph, [[2.0, -1.0, 3.0, 0.0]])
+    simulation.run()
+    assert list(simulation.results["out0"]) == [3.5, 3.5, 6.5, 6.5]
+    assert len(graph.find_by_type(Delay)) == 1
 
 
 def test_cpp_constexpr_template_and_if_constexpr(tmp_path, clang):

@@ -332,15 +332,26 @@ def test_output_cannot_be_read_before_write():
         )
 
 
-def test_state_and_external_array_combination_rejected():
-    with (
-        pytest.warns(LLVMImportWarning, match="Combining state"),
-        pytest.raises(UnsupportedLLVMError),
-    ):
-        llvm_to_sfg(
-            "define float @bad(ptr %a, ptr %s) { ret float 0.0 }",
-            arrays={"a": LLVMArray("input", 1), "s": LLVMArray("state", 1)},
-        )
+def test_state_and_external_arrays():
+    graph = llvm_to_sfg(
+        """
+define void @accumulate(ptr %a, ptr %s, ptr %dst) {
+  %x = load float, ptr %a
+  %old = load float, ptr %s
+  %next = fadd float %old, %x
+  store float %next, ptr %s
+  store float %next, ptr %dst
+  ret void
+}
+""",
+        arrays={
+            "a": LLVMArray("input", 1),
+            "s": LLVMArray("state", 1),
+            "dst": LLVMArray("output", 1),
+        },
+    )
+    simulation = Simulation(graph, [2.0])
+    assert [simulation.step()[0] for _ in range(3)] == [2.0, 4.0, 6.0]
 
 
 def test_global_state_requires_explicit_reset():

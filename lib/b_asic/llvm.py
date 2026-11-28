@@ -1,5 +1,5 @@
 """
-Import static floating-point LLVM functions as signal flow graphs.
+Import static scalar LLVM functions as signal flow graphs.
 
 The optional ``llvm`` extra supplies llvmlite. Compiling C or C++ additionally
 requires a separately installed Clang; its LLVM version must be compatible with
@@ -10,12 +10,15 @@ import os
 import re
 import subprocess
 import warnings
+from collections import deque
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
+from b_asic._llvm_inference import _infer_arrays
 from b_asic._llvm_memory import LLVMArray, _ArrayContext, _UnsupportedMemory
+from b_asic.comparison_operations import Comparison, Select
 from b_asic.core_operations import (
     Absolute,
     Addition,
@@ -27,6 +30,7 @@ from b_asic.core_operations import (
     Subtraction,
 )
 from b_asic.sfg import SFG
+from b_asic.signal_type import SignalType
 from b_asic.special_operations import Output
 
 if TYPE_CHECKING:
@@ -57,6 +61,75 @@ _INTRINSICS = {
     "llvm.fabs.f64": Absolute,
 }
 _FLOAT_TYPES = {"float", "double"}
+_VALUE_TYPES = {*_FLOAT_TYPES, "i1"}
+_FCMP = {
+    "oeq": "==",
+    "one": "!=",
+    "olt": "<",
+    "ole": "<=",
+    "ogt": ">",
+    "oge": ">=",
+    "ueq": "==",
+    "une": "!=",
+    "ult": "<",
+    "ule": "<=",
+    "ugt": ">",
+    "uge": ">=",
+}
+
+
+def _comparison_predicate(inst: "ValueRef") -> str:
+    """Read the predicate after any LLVM floating-point fast-math flags."""
+    match = re.search(
+        r"\bfcmp\s+(?:(?:fast|reassoc|nnan|ninf|nsz|arcp|contract|afn)\s+)*(\w+)",
+        str(inst),
+    )
+    return match[1] if match else ""
+
+
+def _successors(block: "ValueRef") -> list["ValueRef"]:
+    terminator = list(block.instructions)[-1]
+    if terminator.opcode != "br":
+        return []
+    operands = list(terminator.operands)
+    # LLVM exposes conditional branch operands as condition, false, true.
+    return operands if len(operands) == 1 else [operands[2], operands[1]]
+
+
+def _ordered_blocks(function: "ValueRef", issues: list[str]) -> list["ValueRef"]:
+    """Topologically order the CFG, rejecting loops and unreachable blocks."""
+    blocks = list(function.blocks)
+    canonical = {block: block for block in blocks}
+    successors = {
+        block: list(dict.fromkeys(canonical[target] for target in _successors(block)))
+        for block in blocks
+    }
+    predecessors = {block: set() for block in blocks}
+    for block in blocks:
+        for successor in successors[block]:
+            predecessors[successor].add(block)
+    remaining = {block: len(preds) for block, preds in predecessors.items()}
+    ready = deque(block for block in blocks if not remaining[block])
+    ordered = []
+    reachable = set()
+    pending = [blocks[0]]
+    while pending:
+        block = pending.pop()
+        if block not in reachable:
+            reachable.add(block)
+            pending.extend(successors[block])
+    while ready:
+        block = ready.popleft()
+        ordered.append(block)
+        for successor in successors[block]:
+            remaining[successor] -= 1
+            if not remaining[successor]:
+                ready.append(successor)
+    if len(ordered) != len(blocks):
+        issues.append("Cyclic control flow is unsupported: fully unroll runtime loops.")
+    if any(block not in reachable for block in blocks):
+        issues.append("Unreachable basic blocks are unsupported.")
+    return ordered if len(ordered) == len(blocks) else blocks
 
 
 class LLVMImportWarning(UserWarning):
@@ -83,6 +156,7 @@ def llvm_to_sfg(
     function_name: str | None = None,
     *,
     arrays: Mapping[str, LLVMArray] | None = None,
+    infer_arrays: bool = False,
 ) -> SFG:
     """
     Convert textual LLVM IR to an SFG using llvmlite.
@@ -90,14 +164,17 @@ def llvm_to_sfg(
     Parameters
     ----------
     ir : str
-        LLVM assembly text, already optimized to scalar straight-line code.
+        LLVM assembly text containing scalar code and acyclic conditionals.
     function_name : str, optional
         Exact LLVM symbol to import. Required if several definitions exist.
     arrays : mapping of str to LLVMArray, optional
         Interpret pointer arguments by name and globals by ``@name``. Input
         and output arrays can use memory or ordinary stream ports. State
-        arrays use delays and cannot be combined with input/output arrays.
+        arrays use delays.
         Different configured names denote disjoint storage.
+    infer_arrays : bool, default: False
+        Infer unconfigured pointer I/O from constant accesses and defined globals
+        as state using their LLVM initializers. Explicit arrays override defaults.
 
     Returns
     -------
@@ -119,12 +196,16 @@ def llvm_to_sfg(
 
     Notes
     -----
-    Supports scalar ``float``/``double`` arguments, return values and constants,
+    Supports scalar ``float``/``double`` and boolean ``i1`` interfaces,
     ``fadd``, ``fsub``, ``fmul``, ``fdiv``, ``fneg``, and ``llvm.sqrt``/``llvm.fabs``.
+    Floating-point comparisons, boolean logic, selects, and acyclic branches/phi
+    nodes become comparisons and selectors. Both arithmetic branches execute;
+    selectors do not provide short-circuit evaluation or guard invalid arithmetic.
     Configured arrays support constant-address GEPs, scalar loads and stores,
-    and void returns. Runtime control flow, dynamic addressing, vectors,
-    integer data, conversions, and other calls are rejected, including unused
-    instructions. Other functions are not imported or inspected.
+    and void returns. Branched functions may store only to persistent state;
+    an unwritten branch retains the previous value. Cyclic control flow, dynamic
+    addressing, vectors, other integer data, conversions, and other calls are
+    rejected, including unused instructions. Other functions are not inspected.
     """
     binding = _binding()
     try:
@@ -150,41 +231,49 @@ def llvm_to_sfg(
                 raise ValueError(
                     f"No LLVM function definition named {function_name!r}."
                 )
-        return _function_to_sfg(function, list(module.global_variables), arrays or {})
+        return _function_to_sfg(
+            function, list(module.global_variables), arrays or {}, infer_arrays
+        )
 
 
 def _function_to_sfg(
     function: "ValueRef",
     globals_: Sequence["ValueRef"],
     arrays: Mapping[str, LLVMArray],
+    infer_arrays: bool = False,
 ) -> SFG:
     """Validate the entire function before constructing any graph."""
     issues = []
     signature = function.global_value_type
     if signature.is_function_vararg:
         issues.append("Variadic functions are unsupported.")
-    if str(signature.get_function_return()) not in {*_FLOAT_TYPES, "void"}:
-        issues.append("The function must return a scalar float/double or void.")
+    if str(signature.get_function_return()) not in {*_VALUE_TYPES, "void"}:
+        issues.append("The function must return a scalar float/double, i1, or void.")
     arguments = list(function.arguments)
+    blocks = _ordered_blocks(function, issues)
+    instructions = [inst for block in blocks for inst in block.instructions]
+    if infer_arrays:
+        arrays = _infer_arrays(function, globals_, instructions, arrays, issues)
     memory = _ArrayContext(function, globals_, arrays, issues)
     issues.extend(
-        f"Unsupported argument {argument}: expected float/double or a configured array pointer."
+        f"Unsupported argument {argument}: expected float/double, i1, or a configured array pointer."
         for argument in arguments
-        if str(argument.type) not in _FLOAT_TYPES and argument not in memory.pointers
+        if str(argument.type) not in _VALUE_TYPES and argument not in memory.pointers
     )
-    blocks = list(function.blocks)
-    if len(blocks) != 1:
-        issues.append(
-            "Control flow is unsupported: expected a single basic block. "
-            "Fully unroll loops and resolve branches at compile time."
-        )
-    instructions = [inst for block in blocks for inst in block.instructions]
     for inst in instructions:
         operands = list(inst.operands)
         opcode = inst.opcode
         if opcode in {"getelementptr", "load", "store"}:
             try:
                 memory.plan(inst)
+                if (
+                    len(blocks) > 1
+                    and opcode == "store"
+                    and memory.arrays[memory.accesses[inst][0]].role != "state"
+                ):
+                    issues.append(
+                        "Branched functions may store only to persistent state; use single-block selects for output arrays."
+                    )
             except _UnsupportedMemory as exc:
                 issues.append(f"{exc} Instruction: {str(inst).strip()}")
             continue
@@ -196,24 +285,61 @@ def _function_to_sfg(
             )
             data_operands = operands[:-1]
         else:
-            supported = opcode in {*_BINARY, "fneg", "ret"}
+            supported = opcode in {
+                *_BINARY,
+                "fneg",
+                "ret",
+                "fcmp",
+                "select",
+                "phi",
+                "br",
+                "and",
+                "or",
+                "xor",
+            }
             data_operands = operands
+            if opcode == "br":
+                data_operands = operands[:1] if len(operands) == 3 else []
         if not supported:
             issues.append(f"Unsupported LLVM instruction: {str(inst).strip()}")
             continue
-        if opcode != "ret" and str(inst.type) not in _FLOAT_TYPES:
+        result_types = _FLOAT_TYPES
+        if opcode in {"fcmp", "and", "or", "xor"}:
+            result_types = {"i1"}
+        elif opcode in {"select", "phi"}:
+            result_types = _VALUE_TYPES
+        if opcode not in {"ret", "br"} and str(inst.type) not in result_types:
             issues.append(f"Unsupported result type: {str(inst).strip()}")
+        operand_types = _FLOAT_TYPES
+        if opcode in {"select", "phi", "ret"}:
+            operand_types = _VALUE_TYPES
+        elif opcode in {"br", "and", "or", "xor"}:
+            operand_types = {"i1"}
         issues.extend(
             f"Unsupported operand {operand} in {str(inst).strip()}"
             for operand in data_operands
-            if str(operand.type) not in _FLOAT_TYPES
-            or operand.value_kind.name
-            not in {
-                "argument",
-                "instruction",
-                "constant_fp",
-            }
+            if str(operand.type) not in operand_types
+            or (
+                operand.value_kind.name
+                not in {
+                    "argument",
+                    "instruction",
+                    "constant_fp",
+                }
+                and not (
+                    str(operand.type) == "i1"
+                    and operand.value_kind.name == "constant_int"
+                )
+            )
         )
+        if opcode == "fcmp" and _comparison_predicate(inst) not in {
+            *_FCMP,
+            "ord",
+            "uno",
+            "true",
+            "false",
+        }:
+            issues.append(f"Unsupported floating-point comparison: {str(inst).strip()}")
         # Operand bundles could otherwise be mistaken for ordinary call arguments.
         if opcode == "call" and re.search(r"\]\s*(?:,\s*!.*)?$", str(inst)):
             issues.append(f"Call operand bundles are unsupported: {str(inst).strip()}")
@@ -225,42 +351,173 @@ def _function_to_sfg(
         )
 
     inputs, values = memory.create_inputs()
+    for argument in arguments:
+        if str(argument.type) == "i1":
+            values[argument].source.operation.signal_type = SignalType.BOOLEAN
 
     def source(value: "ValueRef") -> "SignalSourceProvider":
         if value not in values:
-            values[value] = Constant(float(value.get_constant_value()))
+            values[value] = (
+                Constant(
+                    bool(value.get_constant_value()), signal_type=SignalType.BOOLEAN
+                )
+                if str(value.type) == "i1"
+                else Constant(float(value.get_constant_value()))
+            )
         return values[value]
 
-    for inst in instructions:
-        operands = list(inst.operands)
-        if inst.opcode == "ret":
-            outputs = (
-                [Output(source(operands[0]), real_valued=True)] if operands else []
+    true = Constant(True, signal_type=SignalType.BOOLEAN)
+    false = Constant(False, signal_type=SignalType.BOOLEAN)
+
+    def choose(condition, yes, no, name=""):
+        if condition is true or yes is no:
+            return yes
+        if condition is false:
+            return no
+        return Select(condition, yes, no, name=name)
+
+    def compare(inst, a, b):
+        predicate = _comparison_predicate(inst)
+        if predicate in {"true", "false"}:
+            return true if predicate == "true" else false
+        if predicate in {"oeq", "une", "olt", "ole", "ogt", "oge"}:
+            return Comparison(_FCMP[predicate], a, b, name=inst.name)
+        ordered = choose(Comparison("==", a, a), Comparison("==", b, b), false)
+        if predicate == "ord":
+            return ordered
+        if predicate == "uno":
+            return choose(ordered, false, true, inst.name)
+        result = Comparison(_FCMP[predicate], a, b)
+        return choose(
+            ordered, result, true if predicate.startswith("u") else false, inst.name
+        )
+
+    def merge(incoming):
+        # Incoming edge predicates are mutually exclusive. The fallback is
+        # observed only when its block is reached; enclosing merges guard it.
+        result = incoming[-1][1]
+        for condition, value in reversed(incoming[:-1]):
+            result = choose(condition, value, result)
+        return result
+
+    edges = {}
+    states = {}
+    returns = []
+
+    def initial(address):
+        return (
+            memory._delay(address)
+            if memory.arrays[address[0]].role == "state"
+            else memory.array_inputs[address]
+        )
+
+    def merged_state(incoming):
+        # State missing from one predecessor holds its iteration-start value.
+        addresses = set().union(*(state.keys() for _, state in incoming))
+        return {
+            address: merge(
+                [
+                    (
+                        condition,
+                        state[address] if address in state else initial(address),
+                    )
+                    for condition, state in incoming
+                ]
             )
-            outputs.extend(memory.outputs())
-            return SFG(
-                inputs,
-                outputs,
-                name=function.name,
+            for address in sorted(addresses)
+        }
+
+    for block in blocks:
+        incoming = [
+            (pred, condition)
+            for (pred, target), condition in edges.items()
+            if target == block
+        ]
+        path = true if not incoming else false
+        for _, condition in incoming:
+            path = choose(condition, true, path)
+        memory.current = (
+            merged_state([(condition, states[pred]) for pred, condition in incoming])
+            if incoming
+            else {}
+        )
+        for inst in block.instructions:
+            operands = list(inst.operands)
+            opcode = inst.opcode
+            if opcode == "ret":
+                returns.append(
+                    (
+                        path,
+                        source(operands[0]) if operands else None,
+                        memory.current.copy(),
+                    )
+                )
+            elif opcode == "br":
+                targets = _successors(block)
+                conditions = (
+                    [path]
+                    if len(operands) == 1
+                    else [
+                        choose(path, source(operands[0]), false),
+                        choose(path, choose(source(operands[0]), false, true), false),
+                    ]
+                )
+                for target, condition in zip(targets, conditions, strict=True):
+                    key = (block, target)
+                    edges[key] = (
+                        choose(condition, true, edges[key])
+                        if key in edges
+                        else condition
+                    )
+            elif opcode == "phi":
+                values[inst] = merge(
+                    [
+                        (edges[pred, block], source(value))
+                        for pred, value in zip(
+                            inst.incoming_blocks, operands, strict=True
+                        )
+                    ]
+                )
+            elif opcode == "fcmp":
+                values[inst] = compare(inst, *(source(arg) for arg in operands))
+            elif opcode == "select":
+                values[inst] = Select(
+                    *(source(arg) for arg in operands), name=inst.name
+                )
+            elif opcode in {"and", "or", "xor"}:
+                a, b = (source(arg) for arg in operands)
+                if opcode == "and":
+                    values[inst] = choose(a, b, false, inst.name)
+                elif opcode == "or":
+                    values[inst] = choose(a, true, b, inst.name)
+                else:
+                    values[inst] = choose(a, choose(b, false, true), b, inst.name)
+            elif opcode == "load":
+                values[inst] = memory.load(inst)
+            elif opcode == "store":
+                memory.store(inst, source(operands[0]))
+            elif opcode != "getelementptr":
+                if opcode == "call":
+                    operation = _INTRINSICS[operands[-1].name]
+                elif opcode == "fneg":
+                    operation = Negation
+                else:
+                    operation = _BINARY[opcode]
+                args = operands[:-1] if opcode == "call" else operands
+                values[inst] = operation(*(source(arg) for arg in args), name=inst.name)
+        states[block] = memory.current.copy()
+    memory.current = merged_state([(path, state) for path, _, state in returns])
+    outputs = (
+        []
+        if str(signature.get_function_return()) == "void"
+        else [
+            Output(
+                merge([(path, value) for path, value, _ in returns]), real_valued=True
             )
-        if inst.opcode == "getelementptr":
-            continue
-        if inst.opcode == "load":
-            values[inst] = memory.load(inst)
-            continue
-        if inst.opcode == "store":
-            memory.store(inst, source(operands[0]))
-            continue
-        if inst.opcode == "call":
-            operation = _INTRINSICS[operands[-1].name]
-            operands = operands[:-1]
-        elif inst.opcode == "fneg":
-            operation = Negation
-        else:
-            operation = _BINARY[inst.opcode]
-        values[inst] = operation(*(source(arg) for arg in operands), name=inst.name)
-    # Verified LLVM requires a terminator; validation excludes every other kind.
-    raise UnsupportedLLVMError("The function has no scalar return.")
+        ]
+    )
+    outputs.extend(memory.outputs())
+    return SFG(inputs, outputs, name=function.name)
 
 
 def llvm_file_to_sfg(
@@ -268,10 +525,14 @@ def llvm_file_to_sfg(
     function_name: str | None = None,
     *,
     arrays: Mapping[str, LLVMArray] | None = None,
+    infer_arrays: bool = False,
 ) -> SFG:
     """Read a textual LLVM IR file and import it with :func:`llvm_to_sfg`."""
     return llvm_to_sfg(
-        Path(path).read_text(encoding="utf-8"), function_name, arrays=arrays
+        Path(path).read_text(encoding="utf-8"),
+        function_name,
+        arrays=arrays,
+        infer_arrays=infer_arrays,
     )
 
 
@@ -283,6 +544,7 @@ def c_to_sfg(
     language: str | None = None,
     extra_args: Sequence[str] = (),
     arrays: Mapping[str, LLVMArray] | None = None,
+    infer_arrays: bool = False,
 ) -> SFG:
     """
     Compile a C or C++ file to optimized LLVM IR, then attempt SFG import.
@@ -303,6 +565,8 @@ def c_to_sfg(
         Passed as individual arguments without a shell.
     arrays : mapping of str to LLVMArray, optional
         Array roles and interfaces, as for :func:`llvm_to_sfg`.
+    infer_arrays : bool, default: False
+        Infer unconfigured array I/O and global/static state, as for :func:`llvm_to_sfg`.
 
     Returns
     -------
@@ -363,7 +627,9 @@ def c_to_sfg(
             )
         if result.stderr.strip():
             warnings.warn(result.stderr.strip(), LLVMImportWarning, stacklevel=2)
-        return llvm_file_to_sfg(output, function_name, arrays=arrays)
+        return llvm_file_to_sfg(
+            output, function_name, arrays=arrays, infer_arrays=infer_arrays
+        )
 
 
 def cpp_to_sfg(
@@ -373,6 +639,7 @@ def cpp_to_sfg(
     clang: str | os.PathLike[str] = "clang",
     extra_args: Sequence[str] = (),
     arrays: Mapping[str, LLVMArray] | None = None,
+    infer_arrays: bool = False,
 ) -> SFG:
     """Compile C++ (including constexpr) using :func:`c_to_sfg` in C++ mode."""
     return c_to_sfg(
@@ -382,4 +649,5 @@ def cpp_to_sfg(
         language="c++",
         extra_args=extra_args,
         arrays=arrays,
+        infer_arrays=infer_arrays,
     )
