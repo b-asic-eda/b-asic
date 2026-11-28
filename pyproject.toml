@@ -185,4 +185,4 @@ ignore = [
 known-first-party = ["b_asic"]
 
 [tool.codespell]
-ignore-words-list = ["inout", "Ot", "dout", "bu"]
+ignore-words-list = ["inout", "Ot", "dout", "bu", "olt", "statics"]

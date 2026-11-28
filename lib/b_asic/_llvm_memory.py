@@ -25,7 +25,6 @@ class LLVMArray:
         Input arrays are supplied anew each iteration. Output arrays expose
         final stored values. Inout arrays do both without persisting internally.
         State arrays persist between iterations as delays.
-        Combining state with input/output arrays is currently unsupported.
     size : int
         Number of scalar elements. Addresses are zero-based element indices,
         with nested LLVM arrays flattened in row-major order.
@@ -36,7 +35,8 @@ class LLVMArray:
         State always uses Delay operations, independent of this setting.
     initial_values : sequence of float, optional
         Reset values for state, one per element. Pointer state defaults to zero.
-        Globals require explicit values; C/LLVM initializers are not inferred.
+        Globals require explicit values unless ``infer_arrays=True`` reads their
+        supported LLVM initializers.
     element_type : {"float", "double"}, default: "float"
         LLVM scalar element type, used to reject reinterpretation and mixed
         access widths. SFG constants and reset values are Python floats.
@@ -117,11 +117,6 @@ class _ArrayContext:
                 )
             if not isinstance(array, LLVMArray):
                 raise TypeError(f"Array {name!r} must be an LLVMArray.")
-        roles = {array.role for array in arrays.values()}
-        if "state" in roles and roles & {"input", "output", "inout"}:
-            issues.append(
-                "Combining state arrays with input/output arrays is unsupported."
-            )
         self.pointers: dict[ValueRef, tuple[str, int]] = {}
         self.global_tokens: dict[str, str] = {}
         for arg, name in self.argument_names.items():

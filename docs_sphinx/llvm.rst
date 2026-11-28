@@ -56,6 +56,45 @@ Inputs follow the original argument order, including arguments optimized out
 by Clang. The return value becomes the graph's single output. LLVM value names
 are used as operation names where available.
 
+Runtime if/else and conditional expressions
+------------------------------------------
+
+Simple runtime conditions can select between values. For example:
+
+.. code-block:: c
+
+    float gate(float x, float threshold) {
+        if (x > threshold)
+            return 2.0f * x;
+        else
+            return x + 1.0f;
+    }
+
+.. code-block:: python
+
+    from b_asic import Comparison, Select, c_to_sfg
+
+    sfg = c_to_sfg("gate.c", "gate")
+    assert sfg.evaluate(3.0, 2.0) == 6.0
+    assert sfg.evaluate(1.0, 2.0) == 2.0
+    assert sfg.find_by_type(Comparison)
+    assert sfg.find_by_type(Select)
+
+All six C comparisons (``<``, ``<=``, ``>``, ``>=``, ``==``, ``!=``), boolean
+conditions, and the ternary operator are supported. Optimized LLVM ``select``
+instructions map directly to :class:`~b_asic.comparison_operations.Select`.
+Acyclic branches and phi nodes are converted to a fixed dataflow graph using
+path predicates and selectors. This includes if-without-else, nested and
+successive conditionals, and multiple return statements. Floating-point
+predicates retain their ordered/unordered NaN comparison behavior.
+
+Both arithmetic branches execute in the resulting SFG; selection chooses their
+result. Conditions do not guard invalid arithmetic or provide short-circuit
+evaluation. For example, ``x != 0 ? 1 / x : 0`` can still raise division by zero
+in Python simulation. Runtime loops, switches, exceptions, and other side
+effects remain unsupported. Branched functions may write persistent state;
+external output-array writes must reduce to single-block select expressions.
+
 C++ and constexpr
 -----------------
 
@@ -104,6 +143,40 @@ exceptions, virtual dispatch, and remaining library calls is unsupported.
 
 Array interfaces: memory or streams
 -----------------------------------
+
+Automatic defaults
+~~~~~~~~~~~~~~~~~~
+
+Pass ``infer_arrays=True`` to ``c_to_sfg``, ``cpp_to_sfg``, ``llvm_to_sfg``, or
+``llvm_file_to_sfg`` to infer state and array I/O without naming each variable:
+
+.. code-block:: python
+
+    sfg = c_to_sfg("accumulate.c", "accumulate", infer_arrays=True)
+
+Scalar arguments and return values always become ordinary SFG I/O. With this
+option, floating-point globals/statics with definitions become persistent state,
+and their supported LLVM initializers supply delay reset values. Pointer
+arguments and externally declared globals become input, output, or inout arrays
+according to their loads and stores, using the default ``"memory"`` interface.
+State and external array I/O can be used together.
+
+LLVM erases C pointer lengths. The inferred pointer extent covers the observed
+constant element accesses, including holes; it does not recover unused trailing
+elements of the original declaration. Read/write pointer arrays default to
+inout, so their contents are supplied anew each iteration. They do not become
+persistent state automatically. Different pointers/globals are assumed disjoint,
+as with explicit array mappings.
+
+An ``arrays`` entry overrides inference for that variable. Use it to select
+``interface="stream"``, supply a larger extent, override reset values, or mark a
+pointer argument as persistent state. Unused pointers, dynamic addresses,
+unsupported initializers, and ambiguous element types still require explicit
+configuration or are rejected. Inference is opt-in to preserve the explicit
+mapping behavior of existing code.
+
+Explicit interfaces
+~~~~~~~~~~~~~~~~~~~
 
 Pointer syntax does not specify whether an algorithm's arrays belong in a
 memory or on ordinary SFG ports. For example, the same FFT can use either
@@ -229,18 +302,48 @@ later loads in the same invocation, while delay updates take effect together
 at the iteration boundary. Use :class:`~b_asic.simulation.Simulation` to retain
 state across iterations; standalone ``sfg.evaluate`` starts from reset values.
 
+Global and static variables use the same state mapping. Conditional
+assignments retain the previous value on paths without a write:
+
+.. code-block:: c
+
+    // accumulate.c
+    float accumulate(float x) {
+        static float history = 1.5f;
+        if (x > 0.0f)
+            history += x;
+        return history;
+    }
+
+.. code-block:: python
+
+    state_sfg = c_to_sfg(
+        "accumulate.c", "accumulate",
+        arrays={"@accumulate.history": LLVMArray("state", 1, initial_values=[1.5])},
+    )
+    simulation = Simulation(state_sfg, [[2.0, -1.0, 3.0]])
+    assert [simulation.step()[0] for _ in range(3)] == [3.5, 3.5, 6.5]
+
+For a global ``float history``, use ``"@history"`` instead. The importer merges
+state from branch paths through selectors and connects the resulting next value
+to the delay. Alternatively, ``c_to_sfg("accumulate.c", "accumulate",
+infer_arrays=True)`` infers the static variable and its 1.5 reset value without
+an explicit mapping.
+
 Pointer state defaults to zero initialization. ``initial_values`` can specify
-one reset value per element. A mapped C global or static variable requires
-explicit reset values, since LLVM initializers are not inferred. For example,
+one reset value per element. Without inference, a mapped C global or static
+variable requires explicit reset values. For example,
 Clang may emit a local static named ``@kernel.history``; configure it with
 ``arrays={"@kernel.history": LLVMArray("state", 1, initial_values=[1.5])}``.
 Use the exact emitted LLVM symbol, including any C++ name mangling. The supplied
 reset values define the SFG initialization independently of the C initializer.
+With inference enabled, supported scalar, explicit floating-point array, and
+all-zero LLVM initializers supply these values automatically. Unknown or partial
+initializers are never silently treated as zero.
 
-State arrays and external input/output/inout arrays cannot currently be combined
-in one imported function. Scalar arguments and scalar returns may accompany
-either mode. Unknown or unconfigured pointer accesses produce warnings and are
-rejected rather than guessed to be state.
+State arrays and external input/output/inout arrays can be combined in one
+imported function. Without inference, unknown or unconfigured pointer accesses
+produce warnings and are rejected rather than guessed to be state.
 
 The :doc:`array gallery example <examples/creating_and_transforming_sfgs/c_arrays_to_sfg>`
 shows the same butterfly with memory and ordinary ports, plus a separate
@@ -256,11 +359,12 @@ Writing code that becomes a static SFG
   Clang. Integer loop counters are fine if optimization removes them. A
   constant bound alone does not guarantee successful unrolling. Nested loops
   can produce very large graphs.
-* ``if``, ``switch``, and the conditional operator are fine in source code when
-  their conditions resolve at compile time. Runtime comparisons, branches,
-  selects, and phi nodes are rejected, even if they could be represented by a
-  more general hardware implementation.
-* Configure pointer arguments and globals with ``LLVMArray``. Keep their
+* ``if``/``else`` and the conditional operator may use runtime comparisons.
+  Acyclic branches, phi nodes, and selectors become static dataflow. Both
+  arithmetic branches execute, and loops must still be fully unrolled.
+  Switches must resolve at compile time or lower to supported branches.
+* Configure pointer arguments and globals with ``LLVMArray`` or enable
+  ``infer_arrays=True``. Keep their
   addresses constant after loop unrolling, and distinguish input/output buffers
   from persistent state. Local temporary arrays are useful when optimization
   can eliminate their allocations and accesses.
@@ -282,15 +386,17 @@ the importer always checks the final result.
 Supported LLVM and diagnostics
 ------------------------------
 
-The selected function must have exactly one basic block, scalar
-``float``/``double`` arguments or configured pointers, and a scalar
-floating-point or ``void`` return. Supported arithmetic
+The selected function must have an acyclic control-flow graph, scalar
+``float``/``double`` or boolean ``i1`` arguments or configured pointers, and a scalar
+floating-point, boolean, or ``void`` return. Supported arithmetic
 instructions are ``fadd``, ``fsub``, ``fmul``, ``fdiv``, ``fneg``, and calls to
 ``llvm.sqrt.f32``, ``llvm.sqrt.f64``, ``llvm.fabs.f32``, or ``llvm.fabs.f64``.
+All scalar ``fcmp`` predicates, ``select``, ``br``, ``phi``, and boolean ``i1``
+``and``/``or``/``xor`` are supported. Unreachable blocks are rejected.
 Constant-address ``getelementptr``, scalar ``load``, and scalar ``store`` are
 also supported for configured arrays. Floating-point constants become Python
-``float`` constants. Integer signal data,
-casts, vectors, aggregates, undefined/poison values, runtime control
+``float`` constants. Other integer signal data,
+casts, vectors, aggregates, undefined/poison values, cyclic control
 flow, and other calls (including fused multiply-add) are unsupported.
 
 Each unsupported construct in the selected function produces an
@@ -303,9 +409,10 @@ text. Malformed or unverifiable LLVM raises ``ValueError``.
 
 The graph represents arithmetic using B-ASIC operations and its generic data
 type. LLVM widths, rounding at individual instructions, fast-math assumptions,
-NaN/poison semantics, and C exception/``errno`` behavior are not reproduced as a
+poison semantics, and C exception/``errno`` behavior are not reproduced as a
 bit-exact model. Select a B-ASIC simulation data type later as appropriate.
-Array roles and interfaces are explicit; the frontend does not infer a hardware
+Array roles and interfaces follow explicit mappings or the opt-in inference
+defaults; the frontend does not infer a hardware
 bus protocol, memory arbitration, or serialization schedule.
 
 Importing LLVM directly

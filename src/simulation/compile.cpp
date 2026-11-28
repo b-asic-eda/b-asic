@@ -91,7 +91,7 @@ private:
 		while (!deferred_delays.empty()) {
 			auto new_deferred_delays = delay_queue{};
 			for (auto const& [delay_index, op, prefix, sfg_stack] : deferred_delays) {
-				this->add_source(op, 0, prefix, sfg_stack, deferred_delays);
+				this->add_source(op, 0, prefix, sfg_stack, new_deferred_delays);
 				this->add_instruction(instruction_type::update_delay, no_result_index, -1).index = delay_index;
 			}
 			deferred_delays = new_deferred_delays;
@@ -282,15 +282,16 @@ private:
 				this->add_instruction(instruction_type::forward_value, *result_index, 0);
 			} else {
 				auto const custom_operation_index = this->try_add_custom_operation(op);
-				auto const& custom_operation = m_code.custom_operations[custom_operation_index];
-				for (auto const i : range(custom_operation.input_count)) {
+				// Compiling sources can append custom operations and reallocate the vector.
+				auto const input_count = m_code.custom_operations[custom_operation_index].input_count;
+				for (auto const i : range(input_count)) {
 					this->add_source(op, i, prefix, sfg_stack, deferred_delays);
 				}
 				auto const custom_source_index = m_code.custom_sources.size();
 				auto& custom_source = m_code.custom_sources.emplace_back();
 				custom_source.custom_operation_index = custom_operation_index;
 				custom_source.output_index = output_index;
-				auto const stack_diff = std::ptrdiff_t{1} - static_cast<std::ptrdiff_t>(custom_operation.input_count);
+				auto const stack_diff = std::ptrdiff_t{1} - static_cast<std::ptrdiff_t>(input_count);
 				this->add_instruction(instruction_type::custom, *result_index, stack_diff).index = custom_source_index;
 			}
 			this->end_operation_output(op, output_index);
