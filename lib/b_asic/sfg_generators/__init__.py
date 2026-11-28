@@ -5,6 +5,7 @@ This module contains a number of functions generating SFGs for specific function
 """
 
 from .adaptive_filters import adaptive_fir
+from .correlation import auto_correlation, cross_correlation
 from .digital_filters import cic, direct_form_1_iir, direct_form_2_iir, fir
 from .fft import radix_2_dif_fft
 from .matrix_decomposition import (
@@ -40,12 +41,14 @@ from .sorting import (
     pairwise_sort,
     shell_sort,
 )
+from .transforms import walsh_hadamard_transform
 from .wave_digital_filters import lattice_wdf, richards, wdf_allpass
 
 __all__ = [
     "Leaf",
     "adaptive_fir",
     "analytical_block_matrix_inverse",
+    "auto_correlation",
     "bidiagonal_matrix_inverse",
     "bitonic_sort",
     "block_cholesky_matrix_inverse",
@@ -56,6 +59,7 @@ __all__ = [
     "cholesky_decomposition",
     "cholesky_matrix_inverse",
     "cic",
+    "cross_correlation",
     "direct_form_1_iir",
     "direct_form_2_iir",
     "fir",
@@ -79,5 +83,6 @@ __all__ = [
     "triangular_matrix_inverse",
     "tridiagonal_matrix_inverse",
     "vandermonde_matrix_inverse",
+    "walsh_hadamard_transform",
     "wdf_allpass",
 ]
