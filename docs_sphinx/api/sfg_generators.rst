@@ -180,6 +180,75 @@ Split arithmetic interleaves real and imaginary components, using addresses
 ``2*k`` and ``2*k+1`` for scalar entry k. Unit-diagonal inputs occupy no memory
 locations. Input structure and nonsingularity are caller assumptions.
 
+Block Toeplitz and block tridiagonal inversion
+============================================================
+
+``block_toeplitz_matrix_inverse`` uses ordered block Levinson recurrences;
+``block_tridiagonal_matrix_inverse`` uses block Thomas elimination followed
+by backward inverse recurrences. Both compute dense inverse entries in
+``O(M**2 * B**3)`` arithmetic for M blocks of size B, preserving matrix
+multiplication order for noncommuting blocks::
+
+    from b_asic.sfg_generators import (
+        block_toeplitz_matrix_inverse, block_tridiagonal_matrix_inverse,
+    )
+
+    # N is the total scalar dimension: three 2x2 blocks per block row.
+    toeplitz = block_toeplitz_matrix_inverse(
+        6, block_size=2, leaf_method="analytical", pe="mads",
+    )
+    tridiagonal = block_tridiagonal_matrix_inverse(
+        6, block_size=2, structure="hermitian", data_type="split",
+        leaf_method="cholesky", leaf_options={"mode": "mult"}, pe="addsub",
+    )
+
+``N`` must be a positive multiple of ``block_size`` (default 2). With B=1,
+the algorithms reduce to scalar Toeplitz/block-elimination recurrences.
+With M=1, they invert a single dense block using the selected leaf method.
+
+For block Toeplitz input, supply first-column blocks
+``C[0], ..., C[M-1]``, then, for general matrices, first-row blocks
+``R[1], ..., R[M-1]``. The block at (i,j) is C[i-j] for i >= j and
+R[j-i] otherwise. For block tridiagonal input, supply main-diagonal blocks
+``D[0], ..., D[M-1]``, then lower blocks ``L[0], ..., L[M-2]``, then,
+for general matrices, upper blocks ``U[0], ..., U[M-2]``. L[i] is block
+(i+1,i), and U[i] is block (i,i+1).
+
+Each input block uses scalar row-major order. For ``structure="symmetric"``
+or ``"hermitian"``, diagonal blocks (C[0] or every D[i]) instead use packed
+lower-triangular row order, and upper off-diagonal blocks are inferred by
+transpose or conjugate transpose. **Off-diagonal blocks remain full:** they
+have no internal symmetry requirement, and their internal diagonal entries
+may be complex even for Hermitian matrices.
+
+Outputs use full scalar row-major order for ``structure="general"`` and
+the scalar packed lower triangle for symmetric/Hermitian matrices, following
+the existing dense inverse convention. Output is not ordered block by block.
+Both inverses are generally dense and are not assumed to retain the input
+block Toeplitz or block tridiagonal pattern.
+
+``leaf_method`` selects the small block inverses: ``"qr"`` (default),
+``"analytical"`` (block sizes 1 or 2), ``"ldlt"``, or ``"cholesky"``.
+``leaf_options`` follows ``schur_matrix_inverse``: QR accepts ``method`` and
+``mode``; LDLT/Cholesky accept ``mode``; analytical accepts no options.
+LDLT requires symmetric or Hermitian structure, while Cholesky requires real
+symmetric or Hermitian positive definite matrices. These algorithms share
+the leaf implementations with Schur inversion. Block pivots and all inner
+operations inherit ``pe``, ``data_type``, and ``multiplication_method``.
+
+Every leading block principal submatrix must be nonsingular. There is no
+dynamic block pivoting: a QR leaf can handle zero scalar pivots inside a
+nonsingular block, but cannot repair a singular block Schur pivot. LDLT
+additionally requires nonzero scalar pivots. Block Levinson recurrences
+can be numerically unstable for indefinite or poorly conditioned matrices.
+
+With ``mem=True``, addresses start at zero independently for the compact
+input sequence and the inverse output sequence, in the default unnamed
+memory. Split real/imaginary components are interleaved at addresses 2*k and
+2*k+1. Hermitian scalar diagonal inputs have unused imaginary components and
+their inverse diagonal imaginary outputs are zero. Complex symmetric scalar
+diagonals are preserved.
+
 API reference
 =============
 

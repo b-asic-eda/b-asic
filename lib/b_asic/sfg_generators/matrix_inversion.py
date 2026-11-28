@@ -37,7 +37,9 @@ inversion takes the first column and, for general matrices, the remaining
 first-row entries; Hankel inversion takes the anti-diagonal values.
 Vandermonde inversion takes the interpolation nodes. Tridiagonal and bidiagonal
 inversion take the nonzero diagonals. Triangular inversion takes the selected
-packed triangle. See their function documentation for input and output layouts.
+packed triangle. Their block Toeplitz and block tridiagonal counterparts take
+the corresponding dense generating blocks, with packed diagonal blocks for
+symmetric or Hermitian matrices. See each function's input and output layouts.
 
 For example, generate a Hermitian inverse directly in real arithmetic with
 three real multiplications per general complex product using::
@@ -403,6 +405,476 @@ def tridiagonal_matrix_inverse(
     return a.graph(
         outputs, name if name is not None else "Tridiagonal matrix-inversion"
     )
+
+
+def block_toeplitz_matrix_inverse(
+    N: int,
+    name: str | None = None,
+    *,
+    block_size: int = 2,
+    structure: Literal["general", "symmetric", "hermitian"] = "general",
+    leaf_method: Literal["analytical", "ldlt", "cholesky", "qr"] = "qr",
+    leaf_options: Mapping[str, str] | None = None,
+    pe: Literal["addsub", "mads"] | None = None,
+    mem: bool = False,
+    data_type: Literal["real", "complex", "split"] = "real",
+    multiplication_method: Literal["four", "three", "threealt"] = "four",
+) -> SFG:
+    r"""
+    Generate a block Toeplitz inverse using block Levinson recurrences.
+
+    Parameters
+    ----------
+    N : int
+        Total scalar matrix dimension, a positive multiple of block_size.
+    name : str, optional
+        Graph name, defaulting to "Block Toeplitz matrix-inversion".
+    block_size : int, default: 2
+        Positive dimension of each square block. Write M = N // block_size.
+    structure : {"general", "symmetric", "hermitian"}, default: "general"
+        Supply first-column blocks C[0], ..., C[M-1], followed, for general
+        matrices, by first-row blocks R[1], ..., R[M-1]. Block (i,j) is
+        C[i-j] for i >= j and R[j-i] otherwise. Each block uses scalar row
+        order. For symmetric or Hermitian matrices, only C[0]'s lower triangle
+        is supplied, and R[k] = C[k].T or C[k].H is inferred. Other C blocks
+        remain full, with no internal symmetry assumption. General outputs
+        use full scalar row-major order; structured outputs use the scalar
+        packed lower triangle, rather than block-by-block order.
+    leaf_method : {"analytical", "ldlt", "cholesky", "qr"}, default: "qr"
+        Method for block Schur inverses. Analytical supports block sizes 1
+        and 2. QR supports every structure. LDLT requires symmetric or
+        Hermitian structure; Cholesky requires real symmetric or Hermitian
+        positive definite matrices.
+    leaf_options : mapping, optional
+        Block inverse options, as for schur_matrix_inverse: QR accepts method
+        and mode; LDLT and Cholesky accept mode. Analytical accepts no options.
+    pe : {"addsub", "mads", None}, optional
+        Arithmetic selection, propagated to all block operations and inverses.
+    mem : bool, default: False
+        Use MemoryRead/MemoryWrite in the default unnamed memory. Addresses
+        start at zero independently for the input and output orders above.
+    data_type : {"real", "complex", "split"}, default: "real"
+        Scalar representation. Only Hermitian scalar diagonals are forced
+        real for complex data. Split components are interleaved per entry.
+    multiplication_method : {"four", "three", "threealt"}, default: "four"
+        Split complex multiplication implementation, including block inverses.
+
+    Notes
+    -----
+    Ordered block Levinson recurrences compute the first and last block rows
+    and columns. A block displacement identity fills the inverse. For M blocks
+    of size B, arithmetic costs O(M**2 * B**3). No block commutativity is
+    assumed. Every leading block principal submatrix must be nonsingular;
+    there is no dynamic block pivoting. Leaf methods impose their additional
+    pivot assumptions. Levinson recurrences can be numerically unstable.
+    """
+    ops = _BlockInverse(
+        N,
+        block_size,
+        structure,
+        leaf_method,
+        leaf_options,
+        pe,
+        mem,
+        data_type,
+        multiplication_method,
+    )
+    m = N // block_size
+    column = [ops.read(f"C[{k}]", diagonal=k == 0) for k in range(m)]
+    row = [column[0]] + [
+        ops.read(f"R[{k}]") if structure == "general" else ops.transpose(column[k])
+        for k in range(1, m)
+    ]
+    front = back = column[0]
+    first = last = first_row = last_row = [ops.inverse(front)]
+    for n in range(1, m):
+        alpha = beta = gamma = delta = None
+        for k in range(n):
+            alpha = ops.product(column[n - k], first[k], alpha)
+            beta = ops.product(row[k + 1], last[k], beta)
+            if structure == "general":
+                gamma = ops.product(first_row[k], row[n - k], gamma)
+                delta = ops.product(last_row[k], column[k + 1], delta)
+        # These are true block Schur pivots, retaining input symmetry. The
+        # normalization matrices I-beta*alpha themselves need not be Hermitian.
+        new_front = ops.product(
+            beta, ops.product(alpha, front), front, is_add=False, diagonal=True
+        )
+        new_back = ops.product(
+            alpha, ops.product(beta, back), back, is_add=False, diagonal=True
+        )
+        front_inverse, back_inverse = ops.inverse(new_front), ops.inverse(new_back)
+        right_front = ops.product(front, front_inverse)
+        right_back = ops.product(back, back_inverse)
+        new_first = [front_inverse] + [
+            ops.product(
+                ops.product(
+                    last[k - 1], alpha, first[k] if k < n else None, is_add=False
+                ),
+                right_front,
+            )
+            for k in range(1, n + 1)
+        ]
+        new_last = [
+            ops.product(
+                ops.product(first[k], beta, last[k - 1] if k else None, is_add=False),
+                right_back,
+            )
+            for k in range(n)
+        ] + [back_inverse]
+        if structure == "general":
+            left_front = ops.product(front_inverse, front)
+            left_back = ops.product(back_inverse, back)
+            # Both row updates use the previous inverse's boundary rows.
+            old_first_row, old_last_row = first_row, last_row
+            first_row = [front_inverse] + [
+                ops.product(
+                    left_front,
+                    ops.product(
+                        gamma,
+                        old_last_row[k - 1],
+                        old_first_row[k] if k < n else None,
+                        is_add=False,
+                    ),
+                )
+                for k in range(1, n + 1)
+            ]
+            last_row = [
+                ops.product(
+                    left_back,
+                    ops.product(
+                        delta,
+                        old_first_row[k],
+                        old_last_row[k - 1] if k else None,
+                        is_add=False,
+                    ),
+                )
+                for k in range(n)
+            ] + [back_inverse]
+        else:
+            first_row = [ops.transpose(value) for value in new_first]
+            last_row = [ops.transpose(value) for value in new_last]
+        first, last = new_first, new_last
+        front, back = new_front, new_back
+    result = [[None] * m for _ in range(m)]
+    for i in range(m):
+        result[i][0], result[0][i] = first[i], first_row[i]
+    # Block displacement identity: X[i,j] - X[i-1,j-1] equals
+    # first[i]*front*first_row[j] - last[i-1]*back*last_row[j-1].
+    forward = [ops.product(first[i], front) for i in range(1, m)]
+    backward = [ops.product(last[i], back) for i in range(m - 1)]
+    for i in range(1, m):
+        for j in range(1, m if structure == "general" else i + 1):
+            value = ops.product(forward[i - 1], first_row[j], result[i - 1][j - 1])
+            result[i][j] = ops.product(
+                backward[i - 1], last_row[j - 1], value, is_add=False, diagonal=i == j
+            )
+            if structure != "general" and i != j:
+                result[j][i] = ops.transpose(result[i][j])
+    return ops.graph(
+        result, name if name is not None else "Block Toeplitz matrix-inversion"
+    )
+
+
+def block_tridiagonal_matrix_inverse(
+    N: int,
+    name: str | None = None,
+    *,
+    block_size: int = 2,
+    structure: Literal["general", "symmetric", "hermitian"] = "general",
+    leaf_method: Literal["analytical", "ldlt", "cholesky", "qr"] = "qr",
+    leaf_options: Mapping[str, str] | None = None,
+    pe: Literal["addsub", "mads"] | None = None,
+    mem: bool = False,
+    data_type: Literal["real", "complex", "split"] = "real",
+    multiplication_method: Literal["four", "three", "threealt"] = "four",
+) -> SFG:
+    r"""
+    Generate a block tridiagonal inverse by block Thomas elimination.
+
+    Parameters
+    ----------
+    N : int
+        Total scalar matrix dimension, a positive multiple of block_size.
+    name : str, optional
+        Graph name, defaulting to "Block tridiagonal matrix-inversion".
+    block_size : int, default: 2
+        Positive dimension of square blocks. Write M = N // block_size.
+    structure : {"general", "symmetric", "hermitian"}, default: "general"
+        Supply main-diagonal blocks D[0:M], subdiagonal blocks L[0:M-1], and,
+        for general matrices, superdiagonal blocks U[0:M-1]. Block (i+1,i)
+        is L[i] and block (i,i+1) is U[i]. Each block uses scalar row order.
+        For symmetric or Hermitian matrices, supply only the lower triangle
+        within each D block, and infer U[i] = L[i].T or L[i].H. L blocks remain
+        full, including their internal upper triangles. General outputs use
+        full scalar row-major order; structured outputs use scalar packed
+        lower-triangular row order. The inverse is generally dense.
+    leaf_method : {"analytical", "ldlt", "cholesky", "qr"}, default: "qr"
+        Block Schur inverse method, as for block_toeplitz_matrix_inverse.
+        Analytical supports block sizes 1 and 2; QR supports every structure.
+        LDLT requires symmetric or Hermitian matrices; Cholesky requires
+        real symmetric or Hermitian positive definite matrices.
+    leaf_options : mapping, optional
+        Block inverse options, as for schur_matrix_inverse. QR accepts method
+        and mode, LDLT/Cholesky accept mode, and analytical accepts no options.
+    pe : {"addsub", "mads", None}, optional
+        Arithmetic selection, propagated to all block operations and inverses.
+    mem : bool, default: False
+        Use MemoryRead/MemoryWrite in the default unnamed memory. Input and
+        output addresses start at zero in their respective interface orders.
+    data_type : {"real", "complex", "split"}, default: "real"
+        Scalar representation. Hermitian scalar diagonals are real. Split
+        interfaces interleave real and imaginary components per scalar entry.
+    multiplication_method : {"four", "three", "threealt"}, default: "four"
+        Split complex product implementation, including block inverses.
+
+    Notes
+    -----
+    Block Thomas factorization computes S[0] = D[0] and
+    S[i+1] = D[i+1] - L[i]*inv(S[i])*U[i]. Backward inverse recurrences
+    generate all requested entries in O(M**2 * B**3) arithmetic. Each S block
+    must be nonsingular; no dynamic block pivoting is performed. QR or
+    analytical block inverses allow zero scalar pivots inside nonsingular
+    blocks. Leaf methods impose their own numerical assumptions.
+    """
+    ops = _BlockInverse(
+        N,
+        block_size,
+        structure,
+        leaf_method,
+        leaf_options,
+        pe,
+        mem,
+        data_type,
+        multiplication_method,
+    )
+    m = N // block_size
+    diagonal = [ops.read(f"D[{i}]", diagonal=True) for i in range(m)]
+    lower = [ops.read(f"L[{i}]") for i in range(m - 1)]
+    upper = [
+        ops.read(f"U[{i}]") if structure == "general" else ops.transpose(lower[i])
+        for i in range(m - 1)
+    ]
+    pivots = [ops.inverse(diagonal[0])]
+    below, above = [], []
+    for i in range(m - 1):
+        below.append(ops.product(lower[i], pivots[i]))
+        above.append(
+            ops.product(pivots[i], upper[i])
+            if structure == "general"
+            else ops.transpose(below[-1])
+        )
+        schur = ops.product(
+            below[-1], upper[i], diagonal[i + 1], is_add=False, diagonal=True
+        )
+        pivots.append(ops.inverse(schur))
+    result = [[None] * m for _ in range(m)]
+    result[-1][-1] = pivots[-1]
+    for i in range(m - 2, -1, -1):
+        for j in range(i + 1, m):
+            result[j][i] = ops.product(result[j][i + 1], below[i], is_add=False)
+            result[i][j] = (
+                ops.product(above[i], result[i + 1][j], is_add=False)
+                if structure == "general"
+                else ops.transpose(result[j][i])
+            )
+        result[i][i] = ops.product(
+            above[i], result[i + 1][i], pivots[i], is_add=False, diagonal=True
+        )
+    return ops.graph(
+        result, name if name is not None else "Block tridiagonal matrix-inversion"
+    )
+
+
+def _complete_inverse_matrix(matrix, arithmetic, structure):
+    """Complete a principal block using scalar transpose or Hermitian symmetry."""
+    if structure == "general":
+        return matrix
+    return [
+        [
+            arithmetic.real_part(matrix[i][j])
+            if i == j and (arithmetic.data_type == "real" or structure == "hermitian")
+            else matrix[i][j]
+            if i >= j
+            else arithmetic.conjugate(matrix[j][i])
+            if structure == "hermitian"
+            else matrix[j][i]
+            for j in range(len(matrix))
+        ]
+        for i in range(len(matrix))
+    ]
+
+
+def _matrix_inverse_leaf(matrix, arithmetic, leaf, structure):
+    """Apply a validated dense leaf algorithm without creating interfaces."""
+
+    def complete(value):
+        return _complete_inverse_matrix(value, arithmetic, structure)
+
+    structured = structure != "general"
+    real_diagonal = arithmetic.data_type == "real" or structure == "hermitian"
+    if leaf.method == "analytical":
+
+        def reciprocal(value):
+            return (
+                arithmetic.reciprocal(value, real_valued=True)
+                if real_diagonal
+                else _qr_reciprocal(arithmetic, value)
+            )
+
+        if len(matrix) == 1:
+            return [[reciprocal(matrix[0][0])]]
+        a, b = matrix[0]
+        c, d = matrix[1]
+        det = _qr_mac(
+            arithmetic,
+            _qr_mac(arithmetic, None, a, d),
+            b,
+            c,
+            False,
+            real_valued=real_diagonal and structured,
+        )
+        inv_det = reciprocal(det)
+        result = [
+            [_qr_mac(arithmetic, None, d, inv_det), None],
+            [
+                _qr_mac(arithmetic, None, c, inv_det, False),
+                _qr_mac(arithmetic, None, a, inv_det),
+            ],
+        ]
+        if not structured:
+            result[0][1] = _qr_mac(arithmetic, None, b, inv_det, False)
+        return complete(result)
+    if leaf.method == "qr":
+        return complete(
+            _qr_inverse(
+                matrix,
+                arithmetic,
+                leaf.options["method"],
+                leaf.options["mode"],
+                lower_only=structured,
+            )
+        )
+    if leaf.method == "ldlt":
+        return complete(
+            _ldlt_inverse(
+                matrix,
+                arithmetic,
+                leaf.options["mode"],
+                hermitian=structure == "hermitian",
+            )
+        )
+    return complete(_cholesky_inverse(matrix, arithmetic, leaf.options["mode"]))
+
+
+class _BlockInverse:
+    """Small dense-block arithmetic with one compact outer interface."""
+
+    def __init__(
+        self,
+        N,
+        block_size,
+        structure,
+        leaf_method,
+        leaf_options,
+        pe,
+        mem,
+        data_type,
+        multiplication_method,
+    ):
+        _validate_qr_arguments(N, "householder", pe)
+        if structure not in ("general", "symmetric", "hermitian"):
+            raise ValueError('structure must be "general", "symmetric", or "hermitian"')
+        if (
+            isinstance(block_size, bool)
+            or not isinstance(block_size, int)
+            or block_size < 1
+            or N % block_size
+        ):
+            raise ValueError("block_size must be a positive integer dividing N")
+        self.a = _MatrixArithmetic(data_type, multiplication_method, pe)
+        self.leaf = _schur_partition(
+            block_size,
+            block_size,
+            block_size,
+            leaf_method,
+            leaf_options,
+            structure,
+            data_type,
+        )
+        self.N, self.b, self.structure, self.mem = N, block_size, structure, mem
+        self.real_diagonal = data_type == "real" or structure == "hermitian"
+        self.address = 0
+
+    def complete(self, matrix):
+        return _complete_inverse_matrix(matrix, self.a, self.structure)
+
+    def transpose(self, matrix):
+        return [
+            [
+                self.a.conjugate(matrix[j][i])
+                if self.structure == "hermitian"
+                else matrix[j][i]
+                for j in range(self.b)
+            ]
+            for i in range(self.b)
+        ]
+
+    def read(self, name, *, diagonal=False):
+        structured = diagonal and self.structure != "general"
+        matrix = [[None] * self.b for _ in range(self.b)]
+        for i in range(self.b):
+            for j in range(i + 1 if structured else self.b):
+                matrix[i][j] = self.a.input(
+                    i,
+                    j,
+                    self.mem,
+                    address=self.address,
+                    name=f"{name}[{i},{j}]",
+                    real_valued=diagonal and self.real_diagonal and i == j,
+                )
+                self.address += 1
+        return self.complete(matrix) if structured else matrix
+
+    def product(self, left, right, accumulator=None, *, is_add=True, diagonal=False):
+        structured = diagonal and self.structure != "general"
+        matrix = [[None] * self.b for _ in range(self.b)]
+        for i in range(self.b):
+            for j in range(i + 1 if structured else self.b):
+                value = None if accumulator is None else accumulator[i][j]
+                for k in range(self.b):
+                    value = _qr_mac(
+                        self.a,
+                        value,
+                        left[i][k],
+                        right[k][j],
+                        is_add,
+                        real_valued=structured and self.real_diagonal and i == j,
+                    )
+                matrix[i][j] = value
+        return self.complete(matrix) if structured else matrix
+
+    def inverse(self, matrix):
+        return _matrix_inverse_leaf(matrix, self.a, self.leaf, self.structure)
+
+    def graph(self, blocks, name):
+        outputs = []
+        for i in range(self.N):
+            for j in range(self.N if self.structure == "general" else i + 1):
+                value = blocks[i // self.b][j // self.b][i % self.b][j % self.b]
+                if self.real_diagonal and i == j:
+                    value = self.a.real_part(value)
+                outputs.append(
+                    self.a.output(
+                        i,
+                        j,
+                        value,
+                        self.mem,
+                        address=len(outputs),
+                        real_valued=self.real_diagonal and i == j,
+                    )
+                )
+        return self.a.graph(outputs, name)
 
 
 def triangular_matrix_inverse(
@@ -2999,19 +3471,7 @@ def schur_matrix_inverse(
         return arithmetic.conjugate(value) if structure == "hermitian" else value
 
     def complete(matrix):
-        if not structured:
-            return matrix
-        return [
-            [
-                arithmetic.real_part(matrix[i][j])
-                if i == j and real_diagonal
-                else matrix[i][j]
-                if i >= j
-                else transpose_value(matrix[j][i])
-                for j in range(len(matrix))
-            ]
-            for i in range(len(matrix))
-        ]
+        return _complete_inverse_matrix(matrix, arithmetic, structure)
 
     def product(left, right, accumulator=None, *, is_add=True, lower=False):
         result = [[None] * len(right[0]) for _ in left]
@@ -3030,59 +3490,8 @@ def schur_matrix_inverse(
                 result[i][j] = value
         return complete(result) if lower else result
 
-    def reciprocal(value):
-        return (
-            arithmetic.reciprocal(value, real_valued=True)
-            if real_diagonal
-            else _qr_reciprocal(arithmetic, value)
-        )
-
     def invert_leaf(matrix, leaf):
-        options = leaf.options
-        if leaf.method == "analytical":
-            if len(matrix) == 1:
-                return [[reciprocal(matrix[0][0])]]
-            a, b = matrix[0]
-            c, d = matrix[1]
-            det = _qr_mac(
-                arithmetic,
-                _qr_mac(arithmetic, None, a, d),
-                b,
-                c,
-                False,
-                real_valued=real_diagonal and structured,
-            )
-            inv_det = reciprocal(det)
-            result = [
-                [_qr_mac(arithmetic, None, d, inv_det), None],
-                [
-                    _qr_mac(arithmetic, None, c, inv_det, False),
-                    _qr_mac(arithmetic, None, a, inv_det),
-                ],
-            ]
-            if not structured:
-                result[0][1] = _qr_mac(arithmetic, None, b, inv_det, False)
-            return complete(result)
-        if leaf.method == "qr":
-            return complete(
-                _qr_inverse(
-                    matrix,
-                    arithmetic,
-                    options["method"],
-                    options["mode"],
-                    lower_only=structured,
-                )
-            )
-        if leaf.method == "ldlt":
-            return complete(
-                _ldlt_inverse(
-                    matrix,
-                    arithmetic,
-                    options["mode"],
-                    hermitian=structure == "hermitian",
-                )
-            )
-        return complete(_cholesky_inverse(matrix, arithmetic, options["mode"]))
+        return _matrix_inverse_leaf(matrix, arithmetic, leaf, structure)
 
     def size(plan):
         return plan.size if isinstance(plan, Leaf) else size(plan[0]) + size(plan[1])
