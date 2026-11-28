@@ -8,6 +8,14 @@ from .adaptive_filters import adaptive_fir
 from .correlation import auto_correlation, cross_correlation
 from .digital_filters import cic, direct_form_1_iir, direct_form_2_iir, fir
 from .fft import radix_2_dif_fft
+from .kalman import (
+    extended_kalman_filter,
+    information_filter,
+    kalman_filter,
+    rts_smoother,
+    sequential_kalman_filter,
+    steady_state_kalman_filter,
+)
 from .matrix_decomposition import (
     cholesky_decomposition,
     ldlt_decomposition,
@@ -62,9 +70,12 @@ __all__ = [
     "cross_correlation",
     "direct_form_1_iir",
     "direct_form_2_iir",
+    "extended_kalman_filter",
     "fir",
     "hankel_matrix_inverse",
+    "information_filter",
     "insertion_sort",
+    "kalman_filter",
     "lattice_wdf",
     "ldlt_decomposition",
     "ldlt_matrix_inverse",
@@ -75,8 +86,11 @@ __all__ = [
     "qr_matrix_inverse",
     "radix_2_dif_fft",
     "richards",
+    "rts_smoother",
     "schur_matrix_inverse",
+    "sequential_kalman_filter",
     "shell_sort",
+    "steady_state_kalman_filter",
     "strassen_matrix_multiplication",
     "tile_ldlt_matrix_inverse",
     "toeplitz_matrix_inverse",
