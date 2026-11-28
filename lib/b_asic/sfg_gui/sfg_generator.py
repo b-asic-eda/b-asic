@@ -77,7 +77,9 @@ class SFGGenerator:
 
 
 def builtin_generators() -> tuple[SFGGenerator, ...]:
-    """Return configurations for every public built-in SFG generator."""
+    """Return public built-in generator functions, excluding helper classes."""
     return tuple(
-        SFGGenerator(getattr(sfg_generators, name)) for name in sfg_generators.__all__
+        SFGGenerator(function)
+        for name in sfg_generators.__all__
+        if inspect.isfunction(function := getattr(sfg_generators, name))
     )
