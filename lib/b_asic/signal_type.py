@@ -33,7 +33,7 @@ def _literal_signal_types(value) -> set[SignalType]:
     try:
         if value.imag == 0 and value.real == int(value.real):
             choices.add(SignalType.INTEGER)
-    except (ValueError, OverflowError):
+    except (ValueError, OverflowError, TypeError):
         pass
     return choices
 
