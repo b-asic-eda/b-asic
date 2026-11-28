@@ -40,6 +40,10 @@ For example, this graph selects positive input samples and counts them::
     assert graph.output(1).signal_type is SignalType.INTEGER
     graph.validate_signal_types()
 
+For a complete example with a schedule, shared processing elements, separate
+typed memories, and interconnect multiplexers, see
+:doc:`../examples/architecture/comparison_select_architecture`.
+
 Interfaces, constants, delays, and selectors propagate constraints in both
 directions, including through feedback and nested graphs. Addition, subtraction,
 negation, and constant multiplication accept algorithm or integer data.
