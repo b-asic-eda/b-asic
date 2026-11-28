@@ -14,14 +14,18 @@ from .matrix_decomposition import (
 from .matrix_inversion import (
     Leaf,
     analytical_block_matrix_inverse,
+    bidiagonal_matrix_inverse,
     block_cholesky_matrix_inverse,
     block_ldlt_matrix_inverse,
     cholesky_matrix_inverse,
+    hankel_matrix_inverse,
     ldlt_matrix_inverse,
     qr_matrix_inverse,
     schur_matrix_inverse,
     tile_ldlt_matrix_inverse,
     toeplitz_matrix_inverse,
+    triangular_matrix_inverse,
+    tridiagonal_matrix_inverse,
     vandermonde_matrix_inverse,
 )
 from .matrix_operations import matrix_multiplication, strassen_matrix_multiplication
@@ -38,6 +42,7 @@ from .wave_digital_filters import lattice_wdf, richards, wdf_allpass
 __all__ = [
     "Leaf",
     "analytical_block_matrix_inverse",
+    "bidiagonal_matrix_inverse",
     "bitonic_sort",
     "block_cholesky_matrix_inverse",
     "block_ldlt_matrix_inverse",
@@ -48,6 +53,7 @@ __all__ = [
     "direct_form_1_iir",
     "direct_form_2_iir",
     "fir",
+    "hankel_matrix_inverse",
     "insertion_sort",
     "lattice_wdf",
     "ldlt_decomposition",
@@ -64,6 +70,8 @@ __all__ = [
     "strassen_matrix_multiplication",
     "tile_ldlt_matrix_inverse",
     "toeplitz_matrix_inverse",
+    "triangular_matrix_inverse",
+    "tridiagonal_matrix_inverse",
     "vandermonde_matrix_inverse",
     "wdf_allpass",
 ]

@@ -3,10 +3,10 @@ B-ASIC signal flow graph generators.
 
 This module contains a number of functions generating SFGs for matrix inversion.
 
-Except for the specialized Toeplitz and Vandermonde generators described below,
-with ``data_type="complex"`` or ``data_type="split"``, the generators invert
-Hermitian input matrices by default. The default ``data_type="real"`` uses
-symmetric matrices. :func:`schur_matrix_inverse` additionally supports general
+With ``data_type="complex"`` or ``data_type="split"``, the dense factorization
+generators invert Hermitian input matrices by default. Their default
+``data_type="real"`` uses symmetric matrices.
+:func:`schur_matrix_inverse` additionally supports general
 and complex symmetric matrices through its ``structure`` argument.
 Cholesky algorithms require positive definite input matrices.
 The QR generator supports symmetric or Hermitian nonsingular matrices, with
@@ -20,8 +20,9 @@ When only the real part of a product is needed, including diagonal inverse
 updates, it is generated directly in split mode regardless of the selected
 complex multiplication method.
 
-When ``mem=True``, the input matrix and its inverse use the same packed
-lower-triangular layout in the default unnamed memory. For zero-based row and
+When ``mem=True``, dense symmetric and Hermitian input matrices and their
+inverses use the same packed lower-triangular layout in the default unnamed
+memory. For zero-based row and
 column indices :math:`i \ge j`, the address is :math:`\frac{i(i+1)}{2} + j`. Thus addresses
 0, 1, 2, 3, 4, 5 correspond to entries (0, 0), (1, 0), (1, 1), (2, 0), (2, 1),
 (2, 2), respectively. Each matrix occupies :math:`\frac{N(N+1)}{2}` locations;
@@ -31,9 +32,12 @@ component at twice the packed address and its imaginary component at the next
 address, occupying :math:`N(N+1)` real locations. Block and tile algorithms use
 this same external layout regardless of their internal partitioning. Schur
 inversion with ``structure="general"`` instead uses full row-major interfaces.
-Toeplitz inversion takes the first column and, for general matrices, the
-remaining first-row entries. Vandermonde inversion takes the interpolation
-nodes. See their function documentation for input and output layouts.
+The specialized structured generators have compact interfaces. Toeplitz
+inversion takes the first column and, for general matrices, the remaining
+first-row entries; Hankel inversion takes the anti-diagonal values.
+Vandermonde inversion takes the interpolation nodes. Tridiagonal and bidiagonal
+inversion take the nonzero diagonals. Triangular inversion takes the selected
+packed triangle. See their function documentation for input and output layouts.
 
 For example, generate a Hermitian inverse directly in real arithmetic with
 three real multiplications per general complex product using::
@@ -130,48 +134,7 @@ def toeplitz_matrix_inverse(
         else column[j]
         for j in range(1, N)
     ]
-    if method == "qr":
-        matrix = [
-            [column[i - j] if i >= j else row[j - i] for j in range(N)]
-            for i in range(N)
-        ]
-        result = _qr_inverse(matrix, a, "householder", "eqs", lower_only=False)
-    else:
-        zero, one = a.constant(0), a.constant(1)
-        first = last = [_qr_reciprocal(a, column[0])]
-        for n in range(1, N):
-            # The padded columns [first, 0] and [0, last] have residuals
-            # e_0 + alpha*e_n and beta*e_0 + e_n in the larger system.
-            alpha = beta = None
-            for k in range(n):
-                alpha = _qr_mac(a, alpha, column[n - k], first[k])
-                beta = _qr_mac(a, beta, row[k + 1], last[k])
-            scale = _qr_reciprocal(a, _qr_mac(a, one, alpha, beta, False))
-            f, b = [*first, zero], [zero, *last]
-            first = [
-                _qr_mac(a, None, _qr_mac(a, f[k], alpha, b[k], False), scale)
-                for k in range(n + 1)
-            ]
-            last = [
-                _qr_mac(a, None, _qr_mac(a, b[k], beta, f[k], False), scale)
-                for k in range(n + 1)
-            ]
-        result = [[None] * N for _ in range(N)]
-        result[0] = list(reversed(last))
-        for i in range(N):
-            result[i][0] = first[i]
-        # Gohberg-Semencul displacement identity, accumulated along diagonals.
-        scale = _qr_reciprocal(a, first[0])
-        for i in range(1, N):
-            for j in range(1, N):
-                delta = _qr_mac(
-                    a,
-                    _qr_mac(a, None, first[i], last[N - 1 - j]),
-                    last[i - 1],
-                    first[N - j],
-                    False,
-                )
-                result[i][j] = _qr_mac(a, result[i - 1][j - 1], delta, scale)
+    result = _toeplitz_inverse(column, row, a, method)
     outputs = []
     for i in range(N):
         for j in range(N if structure == "general" else i + 1):
@@ -189,6 +152,446 @@ def toeplitz_matrix_inverse(
                 )
             )
     return a.graph(outputs, name if name is not None else "Toeplitz matrix-inversion")
+
+
+def _toeplitz_inverse(column, row, a, method):
+    """Invert Toeplitz entries without creating input or output interfaces."""
+    N = len(column)
+    if method == "qr":
+        matrix = [
+            [column[i - j] if i >= j else row[j - i] for j in range(N)]
+            for i in range(N)
+        ]
+        return _qr_inverse(matrix, a, "householder", "eqs", lower_only=False)
+    zero, one = a.constant(0), a.constant(1)
+    first = last = [_qr_reciprocal(a, column[0])]
+    for n in range(1, N):
+        # The padded columns [first, 0] and [0, last] have residuals
+        # e_0 + alpha*e_n and beta*e_0 + e_n in the larger system.
+        alpha = beta = None
+        for k in range(n):
+            alpha = _qr_mac(a, alpha, column[n - k], first[k])
+            beta = _qr_mac(a, beta, row[k + 1], last[k])
+        scale = _qr_reciprocal(a, _qr_mac(a, one, alpha, beta, False))
+        f, b = [*first, zero], [zero, *last]
+        first = [
+            _qr_mac(a, None, _qr_mac(a, f[k], alpha, b[k], False), scale)
+            for k in range(n + 1)
+        ]
+        last = [
+            _qr_mac(a, None, _qr_mac(a, b[k], beta, f[k], False), scale)
+            for k in range(n + 1)
+        ]
+    result = [[None] * N for _ in range(N)]
+    result[0] = list(reversed(last))
+    for i in range(N):
+        result[i][0] = first[i]
+    # Gohberg-Semencul displacement identity, accumulated along diagonals.
+    scale = _qr_reciprocal(a, first[0])
+    for i in range(1, N):
+        for j in range(1, N):
+            delta = _qr_mac(
+                a,
+                _qr_mac(a, None, first[i], last[N - 1 - j]),
+                last[i - 1],
+                first[N - j],
+                False,
+            )
+            result[i][j] = _qr_mac(a, result[i - 1][j - 1], delta, scale)
+    return result
+
+
+def hankel_matrix_inverse(
+    N: int,
+    name: str | None = None,
+    *,
+    method: Literal["levinson", "qr"] = "levinson",
+    pe: Literal["addsub", "mads"] | None = None,
+    mem: bool = False,
+    data_type: Literal["real", "complex", "split"] = "real",
+    multiplication_method: Literal["four", "three", "threealt"] = "four",
+) -> SFG:
+    r"""
+    Generate an SFG inverting a Hankel matrix by reduction to Toeplitz form.
+
+    Parameters
+    ----------
+    N : int
+        Positive matrix dimension. Supply 2*N-1 inputs h[k], with
+        H[i,j] = h[i+j]. These are the first column followed by the remaining
+        last-row entries. The inverse is symmetric, including for complex
+        inputs, and outputs use packed lower-triangular row order.
+    name : str, optional
+        Graph name, defaulting to "Hankel matrix-inversion".
+    method : {"levinson", "qr"}, default: "levinson"
+        Reverse columns to obtain the Toeplitz matrix T = H*J. Use quadratic
+        Levinson inversion, or Householder QR. Levinson requires every leading
+        principal submatrix of T to be nonsingular, which is a condition on
+        the reversed matrix, not H. QR requires only nonsingularity of H.
+        Reverse rows of T inverse to obtain H inverse.
+    pe : {"addsub", "mads", None}, optional
+        AddSub, multiply-add/subtract, or separate arithmetic operations.
+    mem : bool, default: False
+        Use MemoryRead/MemoryWrite with consecutive input and packed output
+        addresses starting at zero in the default unnamed memory.
+    data_type : {"real", "complex", "split"}, default: "real"
+        Scalar representation. Complex diagonals are permitted. Split
+        interfaces interleave real and imaginary components per scalar entry.
+    multiplication_method : {"four", "three", "threealt"}, default: "four"
+        Complex multiplication implementation for split arithmetic.
+
+    Notes
+    -----
+    No dynamic pivoting is generated. Levinson inversion can be unstable for
+    indefinite or poorly conditioned matrices.
+    """
+    _validate_qr_arguments(N, "householder", pe)
+    if method not in ("levinson", "qr"):
+        raise ValueError('method must be "levinson" or "qr"')
+    a = _MatrixArithmetic(data_type, multiplication_method, pe)
+    entries = [
+        a.input(0, k, mem, name=f"h[{k}]", address=k, real_valued=False)
+        for k in range(2 * N - 1)
+    ]
+    inverse = _toeplitz_inverse(entries[N - 1 :], entries[N - 1 :: -1], a, method)
+    outputs = [
+        a.output(i, j, inverse[N - 1 - i][j], mem, real_valued=False)
+        for i in range(N)
+        for j in range(i + 1)
+    ]
+    return a.graph(outputs, name if name is not None else "Hankel matrix-inversion")
+
+
+def tridiagonal_matrix_inverse(
+    N: int,
+    name: str | None = None,
+    *,
+    structure: Literal["general", "symmetric", "hermitian"] = "general",
+    pe: Literal["addsub", "mads"] | None = None,
+    mem: bool = False,
+    data_type: Literal["real", "complex", "split"] = "real",
+    multiplication_method: Literal["four", "three", "threealt"] = "four",
+) -> SFG:
+    r"""
+    Generate an SFG using continuant recurrences for tridiagonal inversion.
+
+    Parameters
+    ----------
+    N : int
+        Positive matrix dimension.
+    name : str, optional
+        Graph name, defaulting to "Tridiagonal matrix-inversion".
+    structure : {"general", "symmetric", "hermitian"}, default: "general"
+        Inputs are the main diagonal d[0:N], subdiagonal l[0:N-1], and,
+        for general matrices, superdiagonal u[0:N-1], in that order.
+        A[i+1,i] = l[i] and A[i,i+1] = u[i]. For symmetric or Hermitian
+        matrices, infer u from l by identity or conjugation. Hermitian main
+        diagonals are real. General outputs are the full, generally dense
+        inverse in row-major order; structured outputs use packed lower
+        row order. Complex symmetric diagonals may be complex.
+    pe : {"addsub", "mads", None}, optional
+        AddSub, multiply-add/subtract, or separate arithmetic operations.
+    mem : bool, default: False
+        Use MemoryRead/MemoryWrite with consecutive input and output addresses
+        in the orders above, starting at zero in the default unnamed memory.
+    data_type : {"real", "complex", "split"}, default: "real"
+        Scalar representation. Split interfaces interleave real and imaginary
+        components, including zero imaginary parts of Hermitian diagonals.
+    multiplication_method : {"four", "three", "threealt"}, default: "four"
+        Complex multiplication implementation for split arithmetic.
+
+    Notes
+    -----
+    Leading and trailing principal determinants (continuants) and products of
+    off-diagonal entries give the inverse in O(N**2) arithmetic. Only the full
+    determinant is inverted, so zero intermediate principal minors and zero
+    off-diagonal entries are supported. The matrix must be nonsingular.
+    Determinant recurrences are unscaled and can overflow or underflow.
+    """
+    _validate_qr_arguments(N, "householder", pe)
+    if structure not in ("general", "symmetric", "hermitian"):
+        raise ValueError('structure must be "general", "symmetric", or "hermitian"')
+    a = _MatrixArithmetic(data_type, multiplication_method, pe)
+    real_diagonal = data_type == "real" or structure == "hermitian"
+    diagonal = [
+        a.input(i, i, mem, name=f"d[{i}]", address=i, real_valued=real_diagonal)
+        for i in range(N)
+    ]
+    lower = [
+        a.input(i + 1, i, mem, name=f"l[{i}]", address=N + i, real_valued=False)
+        for i in range(N - 1)
+    ]
+    upper = [
+        a.input(i, i + 1, mem, name=f"u[{i}]", address=2 * N - 1 + i, real_valued=False)
+        if structure == "general"
+        else a.conjugate(lower[i])
+        if structure == "hermitian"
+        else lower[i]
+        for i in range(N - 1)
+    ]
+    products = [
+        _qr_mac(
+            a,
+            None,
+            lower[i],
+            upper[i],
+            real_valued=real_diagonal and structure != "general",
+        )
+        for i in range(N - 1)
+    ]
+    one = a.constant(1)
+    # leading[k] = det(A[:k, :k]); trailing[k] = det(A[k:, k:]).
+    leading = [one, diagonal[0]]
+    trailing = [None] * N + [one]
+    trailing[N - 1] = diagonal[-1]
+    for i in range(1, N):
+        leading.append(
+            _qr_mac(
+                a,
+                _qr_mac(a, None, diagonal[i], leading[-1]),
+                products[i - 1],
+                leading[-2],
+                False,
+            )
+        )
+    for i in range(N - 2, -1, -1):
+        trailing[i] = _qr_mac(
+            a,
+            _qr_mac(a, None, diagonal[i], trailing[i + 1]),
+            products[i],
+            trailing[i + 2],
+            False,
+        )
+    # Hermitian continuants are real; do not generate complex scalar inverses.
+    inverse_det = (
+        a.reciprocal(a.real_part(leading[N]), real_valued=True)
+        if real_diagonal
+        else _qr_reciprocal(a, leading[N])
+    )
+    left = [_qr_mac(a, None, leading[i], inverse_det) for i in range(N)]
+    result = [[None] * N for _ in range(N)]
+    for i in range(N):
+        result[i][i] = _qr_mac(a, None, left[i], trailing[i + 1])
+        # Maintain signed off-diagonal products without dividing by entries.
+        below = above = a.constant(1)
+        for j in range(i + 1, N):
+            below = _qr_mac(a, None, below, lower[j - 1], False)
+            result[j][i] = _qr_mac(
+                a, None, _qr_mac(a, None, left[i], below), trailing[j + 1]
+            )
+            if structure == "general":
+                above = _qr_mac(a, None, above, upper[j - 1], False)
+                result[i][j] = _qr_mac(
+                    a, None, _qr_mac(a, None, left[i], above), trailing[j + 1]
+                )
+    outputs = []
+    for i in range(N):
+        for j in range(N if structure == "general" else i + 1):
+            value = result[i][j]
+            if real_diagonal and i == j:
+                value = a.real_part(value)
+            outputs.append(
+                a.output(
+                    i,
+                    j,
+                    value,
+                    mem,
+                    address=len(outputs),
+                    real_valued=real_diagonal and i == j,
+                )
+            )
+    return a.graph(
+        outputs, name if name is not None else "Tridiagonal matrix-inversion"
+    )
+
+
+def triangular_matrix_inverse(
+    N: int,
+    name: str | None = None,
+    *,
+    lower: bool = True,
+    unit_diagonal: bool = False,
+    pe: Literal["addsub", "mads"] | None = None,
+    mem: bool = False,
+    data_type: Literal["real", "complex", "split"] = "real",
+    multiplication_method: Literal["four", "three", "threealt"] = "four",
+) -> SFG:
+    r"""
+    Generate an SFG inverting a triangular matrix by substitution.
+
+    Parameters
+    ----------
+    N : int
+        Positive matrix dimension.
+    name : str, optional
+        Graph name, defaulting to "Triangular matrix-inversion".
+    lower : bool, default: True
+        Invert a lower triangular matrix; False selects upper triangular.
+        Input and output entries are packed in row order within the selected
+        triangle. The inverse has the same triangular orientation.
+    unit_diagonal : bool, default: False
+        Assume all diagonal entries are one and omit them from the inputs.
+        Outputs still include the diagonal ones. No reciprocals are needed.
+        For N=1 this gives a constant graph with no inputs.
+    pe : {"addsub", "mads", None}, optional
+        AddSub, multiply-add/subtract, or separate arithmetic operations.
+    mem : bool, default: False
+        Use MemoryRead/MemoryWrite with consecutive packed input and output
+        addresses starting at zero in the default unnamed memory.
+    data_type : {"real", "complex", "split"}, default: "real"
+        Scalar representation. Diagonals may be complex. Split interfaces
+        interleave real and imaginary components at each scalar address.
+    multiplication_method : {"four", "three", "threealt"}, default: "four"
+        Complex multiplication implementation for split arithmetic.
+
+    Notes
+    -----
+    All diagonal entries must be nonzero unless unit_diagonal is True.
+    Substitution uses O(N**3) arithmetic and one scalar inverse per diagonal.
+    """
+    return _triangular_matrix_inverse(
+        N,
+        name,
+        lower=lower,
+        unit_diagonal=unit_diagonal,
+        bidiagonal=False,
+        pe=pe,
+        mem=mem,
+        data_type=data_type,
+        multiplication_method=multiplication_method,
+    )
+
+
+def bidiagonal_matrix_inverse(
+    N: int,
+    name: str | None = None,
+    *,
+    lower: bool = True,
+    unit_diagonal: bool = False,
+    pe: Literal["addsub", "mads"] | None = None,
+    mem: bool = False,
+    data_type: Literal["real", "complex", "split"] = "real",
+    multiplication_method: Literal["four", "three", "threealt"] = "four",
+) -> SFG:
+    r"""
+    Generate an SFG inverting a bidiagonal matrix by product recurrences.
+
+    Parameters
+    ----------
+    N : int
+        Positive matrix dimension.
+    name : str, optional
+        Graph name, defaulting to "Bidiagonal matrix-inversion".
+    lower : bool, default: True
+        Select the lower bidiagonal form; False selects upper bidiagonal.
+        Inputs are the main diagonal d[0:N] followed by the selected adjacent
+        diagonal e[0:N-1], ordered by increasing row. Thus e[i] is A[i+1,i]
+        for lower and A[i,i+1] for upper bidiagonal matrices. Outputs are the
+        generally full selected triangle, packed in row order.
+    unit_diagonal : bool, default: False
+        Assume a unit main diagonal and omit its inputs. Outputs still include
+        the diagonal ones. For N=1 this gives a constant graph with no inputs.
+    pe : {"addsub", "mads", None}, optional
+        AddSub, multiply-add/subtract, or separate arithmetic operations.
+    mem : bool, default: False
+        Use MemoryRead/MemoryWrite with consecutive input and packed output
+        addresses starting at zero in the default unnamed memory.
+    data_type : {"real", "complex", "split"}, default: "real"
+        Scalar representation. Diagonals may be complex. Split interfaces
+        interleave real and imaginary components at each scalar address.
+    multiplication_method : {"four", "three", "threealt"}, default: "four"
+        Complex multiplication implementation for split arithmetic.
+
+    Notes
+    -----
+    All main-diagonal entries must be nonzero unless unit_diagonal is True.
+    Off-diagonal zeros are supported. Product recurrences use O(N**2)
+    arithmetic and one scalar inverse per non-unit main-diagonal entry.
+    """
+    return _triangular_matrix_inverse(
+        N,
+        name,
+        lower=lower,
+        unit_diagonal=unit_diagonal,
+        bidiagonal=True,
+        pe=pe,
+        mem=mem,
+        data_type=data_type,
+        multiplication_method=multiplication_method,
+    )
+
+
+def _triangular_matrix_inverse(
+    N,
+    name,
+    *,
+    lower,
+    unit_diagonal,
+    bidiagonal,
+    pe,
+    mem,
+    data_type,
+    multiplication_method,
+):
+    """Build lower-oriented recurrences, transposing upper interfaces."""
+    _validate_qr_arguments(N, "householder", pe)
+    if not isinstance(lower, bool):
+        raise ValueError("lower must be a bool")
+    if not isinstance(unit_diagonal, bool):
+        raise ValueError("unit_diagonal must be a bool")
+    a = _MatrixArithmetic(data_type, multiplication_method, pe)
+    indices = [
+        (i, j) for i in range(N) for j in (range(i + 1) if lower else range(i, N))
+    ]
+    inputs = (
+        [(i, i) for i in range(N) if not unit_diagonal]
+        + [(i + 1, i) if lower else (i, i + 1) for i in range(N - 1)]
+        if bidiagonal
+        else [(i, j) for i, j in indices if i != j or not unit_diagonal]
+    )
+    matrix = {}
+    for address, (i, j) in enumerate(inputs):
+        value = a.input(i, j, mem, address=address, real_valued=False)
+        matrix[(i, j) if lower else (j, i)] = value
+    one = a.constant(1)
+    inverse = {}
+    for i in range(N):
+        inverse[i, i] = one if unit_diagonal else _qr_reciprocal(a, matrix[i, i])
+        if bidiagonal and i:
+            factor = (
+                -matrix[i, i - 1]
+                if unit_diagonal
+                else _qr_mac(a, None, inverse[i, i], matrix[i, i - 1], False)
+            )
+        for j in range(i):
+            if bidiagonal:
+                inverse[i, j] = _qr_mac(a, None, factor, inverse[i - 1, j])
+            else:
+                accumulator = None
+                for k in range(j, i):
+                    accumulator = _qr_mac(
+                        a, accumulator, matrix[i, k], inverse[k, j], False
+                    )
+                inverse[i, j] = (
+                    accumulator
+                    if unit_diagonal
+                    else _qr_mac(a, None, accumulator, inverse[i, i])
+                )
+    outputs = [
+        a.output(
+            i,
+            j,
+            inverse[i, j] if lower else inverse[j, i],
+            mem,
+            address=address,
+            real_valued=unit_diagonal and i == j,
+        )
+        for address, (i, j) in enumerate(indices)
+    ]
+    default_name = (
+        "Bidiagonal matrix-inversion" if bidiagonal else "Triangular matrix-inversion"
+    )
+    return a.graph(outputs, name if name is not None else default_name)
 
 
 def vandermonde_matrix_inverse(
