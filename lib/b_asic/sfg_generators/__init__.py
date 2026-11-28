@@ -5,6 +5,14 @@ This module contains a number of functions generating SFGs for specific function
 """
 
 from .adaptive_filters import adaptive_fir
+from .control import (
+    lead_lag_controller,
+    luenberger_observer,
+    pd_controller,
+    pi_controller,
+    pid_controller,
+    state_feedback_controller,
+)
 from .correlation import auto_correlation, cross_correlation
 from .digital_filters import cic, direct_form_1_iir, direct_form_2_iir, fir
 from .fft import radix_2_dif_fft
@@ -79,9 +87,14 @@ __all__ = [
     "lattice_wdf",
     "ldlt_decomposition",
     "ldlt_matrix_inverse",
+    "lead_lag_controller",
+    "luenberger_observer",
     "matrix_multiplication",
     "odd_even_merge_sort",
     "pairwise_sort",
+    "pd_controller",
+    "pi_controller",
+    "pid_controller",
     "qr_decomposition",
     "qr_matrix_inverse",
     "radix_2_dif_fft",
@@ -90,6 +103,7 @@ __all__ = [
     "schur_matrix_inverse",
     "sequential_kalman_filter",
     "shell_sort",
+    "state_feedback_controller",
     "steady_state_kalman_filter",
     "strassen_matrix_multiplication",
     "tile_ldlt_matrix_inverse",
