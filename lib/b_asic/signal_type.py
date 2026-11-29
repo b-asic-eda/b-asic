@@ -16,8 +16,9 @@ class SignalType(StrEnum):
     Separate data paths used by an algorithm.
 
     ``ALGORITHM`` uses the design's unified numeric representation. ``INTEGER``
-    and ``BOOLEAN`` have independent storage and processing resources. Python
-    literal types do not implicitly select a signal type.
+    and ``BOOLEAN`` have independent storage and processing resources. Boolean
+    results may use either boolean or integer storage, preferring boolean when
+    unconstrained. Python literal types do not implicitly select a signal type.
     """
 
     ALGORITHM = "algorithm"
