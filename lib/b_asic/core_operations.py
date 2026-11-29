@@ -986,6 +986,8 @@ class AddSub(AbstractOperation):
     Addition, Subtraction
     """
 
+    _polymorphic_signal_types = frozenset({SignalType.ALGORITHM, SignalType.INTEGER})
+
     __slots__ = (
         "_execution_time",
         "_in0",
@@ -1026,6 +1028,7 @@ class AddSub(AbstractOperation):
         out0_scale: int = 0,
         in0_scale: int = 0,
         in1_scale: int = 0,
+        signal_type: SignalType | None = None,
     ) -> None:
         """
         Construct an Addition/Subtraction operation.
@@ -1044,6 +1047,7 @@ class AddSub(AbstractOperation):
         self.in0_scale = in0_scale
         self.in1_scale = in1_scale
         self.out0_scale = out0_scale
+        self.signal_type = signal_type
 
     @classmethod
     def type_name(cls) -> TypeName:

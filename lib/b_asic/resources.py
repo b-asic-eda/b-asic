@@ -1001,6 +1001,8 @@ class ProcessCollection:
 
     def _signal_type_exclusion_graph(self) -> nx.Graph:
         """Resources cannot share incompatible logical data paths."""
+        from b_asic.comparison_operations import Comparison  # noqa: PLC0415
+
         graph = nx.Graph()
         keys = {}
         operations = [
@@ -1013,7 +1015,9 @@ class ProcessCollection:
             if isinstance(process, OperatorProcess):
                 operation = process.operation
                 keys[process] = (
-                    tuple(resolved[p] for p in operation.inputs),
+                    (Comparison,)
+                    if isinstance(operation, Comparison)
+                    else tuple(resolved[p] for p in operation.inputs),
                     tuple(resolved[p] for p in operation.outputs),
                 )
             elif isinstance(process, MemoryProcess):

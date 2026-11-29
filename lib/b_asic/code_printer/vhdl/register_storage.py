@@ -235,7 +235,7 @@ def architecture(
     if sync_rst:
         common.write(f, 3, "if rst = '1' then")
         for reg_idx in range(reg_cnt):
-            common.write(f, 4, f"shift_reg({reg_idx}) <= (others => '0');")
+            common.write(f, 4, f"shift_reg({reg_idx}) <= {dt.init_val};")
         common.write(f, 3, "elsif en = '1' then")
     else:
         common.write(f, 3, "if en = '1' then")

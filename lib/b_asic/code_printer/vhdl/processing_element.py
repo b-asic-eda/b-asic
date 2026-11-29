@@ -30,11 +30,17 @@ def entity(f: TextIO, pe: "ProcessingElement", dt: _VhdlDataType, controls=()) -
         f"schedule_cnt : in {schedule_time_type(pe.schedule_time)}",
     ]
     ports += [f"{item.port} : in {item.vhdl_type}" for item in controls]
-    ports += [f"p_{count}_in : in {dt.type_str}" for count in range(pe.input_count)]
+    ports += [
+        f"p_{count}_in : in {dt.for_port(pe, count).type_str}"
+        for count in range(pe.input_count)
+    ]
     if pe.operation_type == Input:
         ports.extend(dt.get_input_port_declaration("p"))
 
-    ports += [f"p_{count}_out : out {dt.type_str}" for count in range(pe.output_count)]
+    ports += [
+        f"p_{count}_out : out {dt.for_port(pe, count, output=True).type_str}"
+        for count in range(pe.output_count)
+    ]
     if pe.operation_type == Output:
         ports.extend(dt.get_output_port_declaration("p"))
 
@@ -95,8 +101,8 @@ def _declarative_region_common(
             common.signal_declaration(
                 f,
                 f"res_overflow_{output_port}_reg_{k}",
-                dt.type_str,
-                dt.init_val,
+                dt.for_port(pe, output_port, output=True).type_str,
+                dt.for_port(pe, output_port, output=True).init_val,
             )
 
     # Define input pipeline registers
@@ -105,13 +111,15 @@ def _declarative_region_common(
             common.signal_declaration(
                 f,
                 f"p_{input_port}_in_reg_{k}",
-                dt.type_str,
-                dt.init_val,
+                dt.for_port(pe, input_port).type_str,
+                dt.for_port(pe, input_port).init_val,
             )
 
     # Define inputs to arithmetic blocks (can be pipelined)
     for input_port in range(pe.input_count):
-        common.signal_declaration(f, f"op_{input_port}", dt.type_str)
+        common.signal_declaration(
+            f, f"op_{input_port}", dt.for_port(pe, input_port).type_str
+        )
 
     # Define control signals
     for name, entry in pe.control_table.items():

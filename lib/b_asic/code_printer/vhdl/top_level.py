@@ -38,13 +38,13 @@ def entity(
         port
         for pe in arch.processing_elements
         if pe.operation_type == Input and pe.entity_name not in streamed
-        for port in dt.get_input_port_declaration(pe.entity_name)
+        for port in dt.for_resource(pe).get_input_port_declaration(pe.entity_name)
     ]
     ports += [
         port
         for pe in arch.processing_elements
         if pe.operation_type == Output and pe.entity_name not in streamed
-        for port in dt.get_output_port_declaration(pe.entity_name)
+        for port in dt.for_resource(pe).get_output_port_declaration(pe.entity_name)
     ]
     for pe in arch.processing_elements:
         ports.extend(memory_io.ports(pe, dt, pe.entity_name))
@@ -197,7 +197,7 @@ def architecture(
             enable_pin or bool(streams),
             counter=memory_counter,
         )
-    _write_interconnect(f, dt, pe_mux_info, mem_mux_info)
+    _write_interconnect(f, dt, pe_mux_info, mem_mux_info, arch)
 
     common.write(f, 0, "end architecture rtl;")
 
@@ -491,9 +491,39 @@ def _write_mux_control_signals(
 
 
 def _write_interconnect(
-    f: TextIO, dt: _VhdlDataType, pe_mux_info: list, mem_mux_info: list
+    f: TextIO,
+    dt: _VhdlDataType,
+    pe_mux_info: list,
+    mem_mux_info: list,
+    arch: "Architecture | None" = None,
 ) -> None:
     common.write(f, 1, "-- Interconnect")
+    source_types = {}
+    if arch is not None:
+        for pe in arch.processing_elements:
+            outputs = pe.processes[0].operation.outputs
+            for port in outputs:
+                index = pe.processes[0].operation.output_port_mapping[port.index]
+                source_types[f"{pe.entity_name}_{index}_out"] = port.signal_type
+        for mem in arch.memories:
+            for index in range(mem.output_count):
+                source_types[f"{mem.entity_name}_{index}_out"] = mem.signal_type
+
+    def adapt(source, resource, port_number):
+        if hasattr(resource, "signal_type"):
+            target_dt = dt.for_resource(resource)
+        else:
+            target_dt = dt.for_port(resource, port_number)
+        source_dt = dt.for_signal_type(source_types.get(source))
+        if source_dt.type_str != target_dt.type_str:
+            target_type = target_dt.type_str.split("(")[0]
+            source_type = source_dt.type_str.split("(")[0]
+            if source_dt.is_boolean:
+                return (
+                    f"{target_type}(resize(unsigned'(0 => {source}), {target_dt.bits}))"
+                )
+            return f"{target_type}(resize({source_type}({source}), {target_dt.bits}))"
+        return source
 
     # Define PE input interconnect
     for pe, port_number, assignments in pe_mux_info:
@@ -504,7 +534,7 @@ def _write_interconnect(
             common.write(
                 f,
                 1,
-                f"{pe.entity_name}_{port_number}_in <= {assignments[0][1]};",
+                f"{pe.entity_name}_{port_number}_in <= {adapt(assignments[0][1], pe, port_number)};",
                 end="\n\n",
             )
         else:
@@ -517,9 +547,14 @@ def _write_interconnect(
                 common.write(
                     f,
                     3,
-                    f'{source_signal} when "{sel_value}",',
+                    f'{adapt(source_signal, pe, port_number)} when "{sel_value}",',
                 )
-            common.write(f, 3, f"{dt.dontcare_str} when others;", end="\n\n")
+            common.write(
+                f,
+                3,
+                f"{dt.for_port(pe, port_number).dontcare_str} when others;",
+                end="\n\n",
+            )
 
     # Define memory input interconnect
     for mem, port_number, assignments in mem_mux_info:
@@ -530,7 +565,7 @@ def _write_interconnect(
             common.write(
                 f,
                 1,
-                f"{mem.entity_name}_{port_number}_in <= {assignments[0][1]};",
+                f"{mem.entity_name}_{port_number}_in <= {adapt(assignments[0][1], mem, port_number)};",
                 end="\n\n",
             )
         else:
@@ -543,9 +578,11 @@ def _write_interconnect(
                 common.write(
                     f,
                     3,
-                    f'{source_signal} when "{sel_value}",',
+                    f'{adapt(source_signal, mem, port_number)} when "{sel_value}",',
                 )
-            common.write(f, 3, f"{dt.dontcare_str} when others;", end="\n\n")
+            common.write(
+                f, 3, f"{dt.for_resource(mem).dontcare_str} when others;", end="\n\n"
+            )
 
 
 def _write_schedule_counter(
@@ -611,7 +648,9 @@ def _write_io_register_signal_declarations(
     if input_register:
         for pe in arch.processing_elements:
             if pe.operation_type == Input:
-                for port in dt.get_input_port_declaration(pe.entity_name, "_internal"):
+                for port in dt.for_resource(pe).get_input_port_declaration(
+                    pe.entity_name, "_internal"
+                ):
                     port_parts = port.split(":")
                     signal_name = port_parts[0].strip()
                     signal_type = ":".join(port_parts[1:]).strip()
@@ -622,7 +661,9 @@ def _write_io_register_signal_declarations(
     if output_register:
         for pe in arch.processing_elements:
             if pe.operation_type == Output:
-                for port in dt.get_output_port_declaration(pe.entity_name, "_internal"):
+                for port in dt.for_resource(pe).get_output_port_declaration(
+                    pe.entity_name, "_internal"
+                ):
                     port_parts = port.split(":")
                     signal_name = port_parts[0].strip()
                     signal_type = ":".join(port_parts[1:]).strip()
@@ -656,7 +697,7 @@ def _write_io_registers(
             common.write(f, 3, "if en = '1' then")
         for pe in input_pes:
             indent = 4 if enable_pin else 3
-            if dt.is_complex:
+            if dt.for_resource(pe).is_complex:
                 common.write(
                     f,
                     indent,
@@ -687,7 +728,7 @@ def _write_io_registers(
             common.write(f, 3, f"if {output_en_sig} = '1' then")
         for pe in output_pes:
             indent = 4 if enable_pin else 3
-            if dt.is_complex:
+            if dt.for_resource(pe).is_complex:
                 common.write(
                     f,
                     indent,

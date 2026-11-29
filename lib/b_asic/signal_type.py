@@ -26,6 +26,13 @@ class SignalType(StrEnum):
     INTEGER = "integer"
 
 
+def _signal_types_compatible(source: SignalType, destination: SignalType) -> bool:
+    """Allow a boolean value to be zero-extended on an integer input."""
+    return source == destination or (
+        source == SignalType.BOOLEAN and destination == SignalType.INTEGER
+    )
+
+
 def _literal_signal_types(value) -> set[SignalType]:
     """Restrict constants and initial state to kinds that represent them exactly."""
     choices = {SignalType.ALGORITHM}
@@ -52,6 +59,7 @@ def _resolve_signal_types(
     visited = set()
     parent = {}
     allowed = {}
+    connections = set()
 
     def find(port):
         if port not in parent:
@@ -102,10 +110,39 @@ def _resolve_signal_types(
                 endpoints = [
                     p for p in (signal.source, signal.destination) if p is not None
                 ]
-                constrain(endpoints, SignalType)
+                if signal.source is not None and signal.destination is not None:
+                    connections.add((signal.source, signal.destination))
                 pending.extend(
                     p.operation for p in endpoints if p.operation not in visited
                 )
+
+    # Operation constraints still describe equal types. Connections additionally
+    # permit widening a boolean source without widening its storage or fanout.
+    changed = True
+    while changed:
+        changed = False
+        for source, destination in connections:
+            source_root, destination_root = find(source), find(destination)
+            source_choices = allowed[source_root]
+            destination_choices = allowed[destination_root]
+            pairs = {
+                (a, b)
+                for a in source_choices
+                for b in destination_choices
+                if _signal_types_compatible(a, b)
+            }
+            if not pairs:
+                raise TypeError(
+                    f"Incompatible signal types at {source.operation.graph_id}.{source.name} "
+                    f"and {destination.operation.graph_id}.{destination.name}"
+                )
+            new_source = {a for a, _ in pairs}
+            new_destination = {b for _, b in pairs}
+            changed |= (
+                new_source != source_choices or new_destination != destination_choices
+            )
+            allowed[source_root] = new_source
+            allowed[destination_root] = new_destination
 
     return {
         port: next(kind for kind in SignalType if kind in allowed[find(port)])

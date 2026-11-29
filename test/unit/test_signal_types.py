@@ -99,7 +99,7 @@ def test_counter_feedback_and_simulation(simulation_type):
     graph.validate_signal_types()
     assert graph.output(0).signal_type is SignalType.INTEGER
     assert graph.output(1).signal_type is SignalType.ALGORITHM
-    assert graph.output(2).signal_type is SignalType.INTEGER
+    assert graph.output(2).signal_type is SignalType.BOOLEAN
     assert graph.find_by_type(Delay)[0].input(0).signal_type is SignalType.INTEGER
     simulation = simulation_type(graph, [[2, -2, 3, 0]])
     simulation.run()
@@ -114,12 +114,12 @@ def test_comparison_integer_storage(cls):
     condition = cls(source, Constant(0))
     stored = Delay(condition, initial_value=0, signal_type=SignalType.INTEGER)
     graph = SFG([source], [Output(stored)])
-    assert graph.find_by_type(cls)[0].output(0).signal_type is SignalType.INTEGER
+    assert graph.find_by_type(cls)[0].output(0).signal_type is SignalType.BOOLEAN
     namespace = {}
     exec(sfg_to_python(graph), namespace)
     restored = namespace["prop"]["name"]
     assert restored.output(0).signal_type is SignalType.INTEGER
-    assert restored.find_by_type(cls)[0].output(0).signal_type is SignalType.INTEGER
+    assert restored.find_by_type(cls)[0].output(0).signal_type is SignalType.BOOLEAN
 
 
 @pytest.mark.parametrize("value", [0, 1, -1, 2])
