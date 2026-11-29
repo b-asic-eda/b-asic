@@ -387,15 +387,20 @@ Supported LLVM and diagnostics
 ------------------------------
 
 The selected function must have an acyclic control-flow graph, scalar
-``float``/``double`` or boolean ``i1`` arguments or configured pointers, and a scalar
-floating-point, boolean, or ``void`` return. Supported arithmetic
+``float``/``double``, integer, or boolean ``i1`` arguments or configured pointers,
+and a scalar floating-point, integer, boolean, or ``void`` return. Supported arithmetic
 instructions are ``fadd``, ``fsub``, ``fmul``, ``fdiv``, ``fneg``, and calls to
 ``llvm.sqrt.f32``, ``llvm.sqrt.f64``, ``llvm.fabs.f32``, or ``llvm.fabs.f64``.
 All scalar ``fcmp`` predicates, ``select``, ``br``, ``phi``, and boolean ``i1``
 ``and``/``or``/``xor`` are supported. Unreachable blocks are rejected.
 Constant-address ``getelementptr``, scalar ``load``, and scalar ``store`` are
 also supported for configured arrays. Floating-point constants become Python
-``float`` constants. Other integer signal data,
+``float`` constants. Scalar integers (``iN``, with ``i1`` reserved for booleans)
+use :attr:`~b_asic.signal_type.SignalType.INTEGER` and support setting values,
+``add``, and ``sub``, including assignment through ``select`` and ``phi``.
+Integer constants become signed Python integers, preserving their exact values.
+LLVM bit widths and overflow wrapping are not reproduced in simulation.
+Integer arrays, other integer arithmetic, integer comparisons and bitwise logic,
 casts, vectors, aggregates, undefined/poison values, cyclic control
 flow, and other calls (including fused multiply-add) are unsupported.
 

@@ -17,7 +17,12 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 from b_asic._llvm_inference import _infer_arrays
-from b_asic._llvm_memory import LLVMArray, _ArrayContext, _UnsupportedMemory
+from b_asic._llvm_memory import (
+    LLVMArray,
+    _ArrayContext,
+    _signed_index,
+    _UnsupportedMemory,
+)
 from b_asic.comparison_operations import Comparison, Select
 from b_asic.core_operations import (
     Absolute,
@@ -49,6 +54,8 @@ __all__ = [
 ]
 
 _BINARY = {
+    "add": Addition,
+    "sub": Subtraction,
     "fadd": Addition,
     "fsub": Subtraction,
     "fmul": Multiplication,
@@ -76,6 +83,15 @@ _FCMP = {
     "ugt": ">",
     "uge": ">=",
 }
+
+
+def _is_integer_type(type_text: str) -> bool:
+    """Recognize scalar LLVM integers, keeping i1 reserved for booleans."""
+    return type_text != "i1" and re.fullmatch(r"i[1-9]\d*", type_text) is not None
+
+
+def _is_value_type(type_text: str) -> bool:
+    return type_text in _VALUE_TYPES or _is_integer_type(type_text)
 
 
 def _comparison_predicate(inst: "ValueRef") -> str:
@@ -181,8 +197,9 @@ def llvm_to_sfg(
     SFG
         Arguments in declaration order, with input/inout pointers expanded into
         element ports. A scalar return, if any, precedes output-array writes.
-        Constants are Python floats; LLVM precision is not retained as a
-        simulation data type. Unused arguments remain SFG inputs.
+        Floating-point constants are Python floats; integer constants are signed
+        Python integers. LLVM precision and overflow wrapping are not retained
+        as simulation data types. Unused arguments remain SFG inputs.
 
     Raises
     ------
@@ -196,16 +213,19 @@ def llvm_to_sfg(
 
     Notes
     -----
-    Supports scalar ``float``/``double`` and boolean ``i1`` interfaces,
+    Supports scalar ``float``/``double``, integer, and boolean ``i1`` interfaces,
     ``fadd``, ``fsub``, ``fmul``, ``fdiv``, ``fneg``, and ``llvm.sqrt``/``llvm.fabs``.
+    Integers use ``SignalType.INTEGER`` and support assignment, ``add``, and
+    ``sub`` only, including selection through select/phi nodes.
     Floating-point comparisons, boolean logic, selects, and acyclic branches/phi
     nodes become comparisons and selectors. Both arithmetic branches execute;
     selectors do not provide short-circuit evaluation or guard invalid arithmetic.
     Configured arrays support constant-address GEPs, scalar loads and stores,
     and void returns. Branched functions may store only to persistent state;
     an unwritten branch retains the previous value. Cyclic control flow, dynamic
-    addressing, vectors, other integer data, conversions, and other calls are
-    rejected, including unused instructions. Other functions are not inspected.
+    addressing, vectors, integer arrays, other integer arithmetic, conversions,
+    and other calls are rejected, including unused instructions. Other functions
+    are not inspected.
     """
     binding = _binding()
     try:
@@ -247,8 +267,11 @@ def _function_to_sfg(
     signature = function.global_value_type
     if signature.is_function_vararg:
         issues.append("Variadic functions are unsupported.")
-    if str(signature.get_function_return()) not in {*_VALUE_TYPES, "void"}:
-        issues.append("The function must return a scalar float/double, i1, or void.")
+    return_type = str(signature.get_function_return())
+    if return_type != "void" and not _is_value_type(return_type):
+        issues.append(
+            "The function must return a scalar float/double, integer, i1, or void."
+        )
     arguments = list(function.arguments)
     blocks = _ordered_blocks(function, issues)
     instructions = [inst for block in blocks for inst in block.instructions]
@@ -256,9 +279,9 @@ def _function_to_sfg(
         arrays = _infer_arrays(function, globals_, instructions, arrays, issues)
     memory = _ArrayContext(function, globals_, arrays, issues)
     issues.extend(
-        f"Unsupported argument {argument}: expected float/double, i1, or a configured array pointer."
+        f"Unsupported argument {argument}: expected float/double, integer, i1, or a configured array pointer."
         for argument in arguments
-        if str(argument.type) not in _VALUE_TYPES and argument not in memory.pointers
+        if not _is_value_type(str(argument.type)) and argument not in memory.pointers
     )
     for inst in instructions:
         operands = list(inst.operands)
@@ -308,7 +331,16 @@ def _function_to_sfg(
             result_types = {"i1"}
         elif opcode in {"select", "phi"}:
             result_types = _VALUE_TYPES
-        if opcode not in {"ret", "br"} and str(inst.type) not in result_types:
+        elif opcode in {"add", "sub"}:
+            result_types = set()
+        if (
+            opcode not in {"ret", "br"}
+            and str(inst.type) not in result_types
+            and not (
+                opcode in {"add", "sub", "select", "phi"}
+                and _is_integer_type(str(inst.type))
+            )
+        ):
             issues.append(f"Unsupported result type: {str(inst).strip()}")
         operand_types = _FLOAT_TYPES
         if opcode in {"select", "phi", "ret"}:
@@ -318,7 +350,13 @@ def _function_to_sfg(
         issues.extend(
             f"Unsupported operand {operand} in {str(inst).strip()}"
             for operand in data_operands
-            if str(operand.type) not in operand_types
+            if (
+                str(operand.type) not in operand_types
+                and not (
+                    opcode in {"add", "sub", "select", "phi", "ret"}
+                    and _is_integer_type(str(operand.type))
+                )
+            )
             or (
                 operand.value_kind.name
                 not in {
@@ -327,7 +365,7 @@ def _function_to_sfg(
                     "constant_fp",
                 }
                 and not (
-                    str(operand.type) == "i1"
+                    _is_value_type(str(operand.type))
                     and operand.value_kind.name == "constant_int"
                 )
             )
@@ -354,6 +392,8 @@ def _function_to_sfg(
     for argument in arguments:
         if str(argument.type) == "i1":
             values[argument].source.operation.signal_type = SignalType.BOOLEAN
+        elif _is_integer_type(str(argument.type)):
+            values[argument].source.operation.signal_type = SignalType.INTEGER
 
     def source(value: "ValueRef") -> "SignalSourceProvider":
         if value not in values:
@@ -362,6 +402,8 @@ def _function_to_sfg(
                     bool(value.get_constant_value()), signal_type=SignalType.BOOLEAN
                 )
                 if str(value.type) == "i1"
+                else Constant(_signed_index(value), signal_type=SignalType.INTEGER)
+                if _is_integer_type(str(value.type))
                 else Constant(float(value.get_constant_value()))
             )
         return values[value]

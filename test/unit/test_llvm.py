@@ -116,7 +116,6 @@ define float @bad(float %x) {
 @pytest.mark.parametrize(
     ("signature", "body"),
     [
-        ("i32 %x", "ret float 0.0"),
         ("ptr %x", "ret float 0.0"),
         ("<2 x float> %x", "ret float 0.0"),
         ("float %x, ...", "ret float %x"),
@@ -125,6 +124,86 @@ define float @bad(float %x) {
 def test_unsupported_signature(signature, body):
     with pytest.warns(LLVMImportWarning), pytest.raises(UnsupportedLLVMError):
         llvm_to_sfg(f"define float @bad({signature}) {{ {body} }}")
+
+
+@pytest.mark.parametrize("precision", ["i2", "i8", "i16", "i32", "i64", "i128"])
+def test_integer_assignment_and_arithmetic(precision):
+    constant = llvm_to_sfg(f"define {precision} @constant() {{ ret {precision} -1 }}")
+    assert constant.evaluate() == -1
+    assert constant.output(0).signal_type is SignalType.INTEGER
+    assert type(constant.find_by_type(Constant)[0].value) is int
+    graph = llvm_to_sfg(f"""
+define {precision} @arithmetic({precision} %x, {precision} %y, {precision} %unused) {{
+  %a = add {precision} %x, -1
+  %b = sub {precision} %a, %y
+  ret {precision} %b
+}}
+""")
+    assert graph.evaluate(1, -1, 0) == 1
+    assert graph.input_count == 3
+    assert all(port.signal_type is SignalType.INTEGER for port in graph.inputs)
+    assert graph.output(0).signal_type is SignalType.INTEGER
+
+
+def test_large_integer_constant_is_exact():
+    value = 2**60 + 3
+    graph = llvm_to_sfg(f"define i64 @constant() {{ ret i64 {value} }}")
+    assert graph.find_by_type(Constant)[0].value == value
+
+
+def test_integer_select_and_phi():
+    graph = llvm_to_sfg("""
+define i32 @assign(i1 %condition, i32 %x) {
+entry:
+  %a = select i1 %condition, i32 %x, i32 -3
+  br i1 %condition, label %yes, label %no
+yes:
+  %b = add i32 %a, 2
+  br label %end
+no:
+  %c = sub i32 %a, 4
+  br label %end
+end:
+  %value = phi i32 [ %b, %yes ], [ %c, %no ]
+  ret i32 %value
+}
+""")
+    assert graph.evaluate(True, 10) == 12
+    assert graph.evaluate(False, 10) == -7
+    assert graph.input(0).signal_type is SignalType.BOOLEAN
+    assert graph.output(0).signal_type is SignalType.INTEGER
+
+
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        "%v = mul i32 %x, 2",
+        "%v = sdiv i32 %x, 2",
+        "%v = udiv i32 %x, 2",
+        "%v = srem i32 %x, 2",
+        "%v = shl i32 %x, 1",
+        "%v = icmp slt i32 %x, 2",
+        "%v = sitofp i32 %x to float",
+        "%v = zext i32 %x to i64",
+        "%v = and i32 %x, 1",
+        "%v = or i32 %x, 1",
+        "%v = xor i32 %x, 1",
+    ],
+)
+def test_other_integer_operations_are_rejected(instruction):
+    with pytest.warns(LLVMImportWarning), pytest.raises(UnsupportedLLVMError):
+        llvm_to_sfg(f"define i32 @bad(i32 %x) {{ {instruction}\n ret i32 %x }}")
+
+
+@pytest.mark.parametrize("opcode", ["add", "sub"])
+def test_boolean_arithmetic_is_rejected(opcode):
+    with pytest.warns(LLVMImportWarning), pytest.raises(UnsupportedLLVMError):
+        llvm_to_sfg(f"""
+define i1 @bad(i1 %x) {{
+  %v = {opcode} i1 %x, true
+  ret i1 %v
+}}
+""")
 
 
 def test_conditional_returns():
