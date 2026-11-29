@@ -1828,6 +1828,88 @@ def test_custom_node_match_callback_is_rechecked_when_binding():
     assert any(count > 1 for count in calls.values())
 
 
+@pytest.mark.parametrize("partial", [False, True])
+def test_incremental_input_bindings_keep_all_consistent_orders(partial):
+    a, b = Input("a"), Input("b")
+    nodes = {f"mul{i}": Multiplication(a, b) for i in range(4)}
+    x, y = Input(), Input()
+    operations = {alias: Multiplication(x, y) for alias in nodes}
+    if partial:
+        del operations["mul1"]
+    results = list(
+        rewrites._input_bindings(nodes, operations, {a: "a", b: "b"}, partial=partial)
+    )
+    assert results == [
+        (dict.fromkeys(operations, (0, 1)), {"a": x.output(0), "b": y.output(0)}),
+        (dict.fromkeys(operations, (1, 0)), {"a": y.output(0), "b": x.output(0)}),
+    ]
+    # Each yielded binding owns its dictionaries, even after backtracking.
+    assert results[0][0] is not results[1][0]
+    assert results[0][1] is not results[1][1]
+
+
+def test_incremental_input_bindings_prune_conflicts_in_large_regions():
+    a, b = Input("a"), Input("b")
+    nodes = {f"mul{i}": Multiplication(a, b) for i in range(40)}
+    x, y = Input(), Input()
+    operations = {alias: Multiplication(x, y) for alias in nodes}
+    operations["mul39"] = Multiplication(Input(), Input())
+    assert list(rewrites._input_bindings(nodes, operations, {a: "a", b: "b"})) == []
+
+
+def test_incremental_input_bindings_do_not_use_python_recursion():
+    a, x = Input("a"), Input()
+    nodes = {f"neg{i}": Negation(a) for i in range(1100)}
+    operations = {alias: Negation(x) for alias in nodes}
+    ((indices, inputs),) = rewrites._input_bindings(nodes, operations, {a: "a"})
+    assert inputs == {"a": x.output(0)}
+    assert indices == dict.fromkeys(nodes, (0,))
+
+
+def test_rule_metadata_and_pattern_network_are_reused(monkeypatch):
+    rule = triple_rule()
+    graph = rule.pattern
+    original_network = rewrites._network
+    networks = []
+
+    def network(operations):
+        built = original_network(operations)
+        networks.append(built)
+        return built
+
+    def unexpected_nodes(*args):
+        pytest.fail("A validated pattern should reuse its compiled nodes")
+
+    monkeypatch.setattr(rewrites, "_nodes", unexpected_nodes)
+    monkeypatch.setattr(rewrites, "_network", network)
+    first = graph.find_rewrites(rule)
+    second = graph.find_rewrites(rule)
+    assert len(first) == len(second) == 1
+    # Each call builds a fresh host network; the pattern network is built once.
+    assert len(networks) == 3
+    assert rule._compiled.network is networks[1]
+    assert rewrites.nx.is_frozen(rule._compiled.network)
+
+
+def test_candidate_index_does_not_check_unrelated_operation_types(monkeypatch):
+    rule = triple_rule()
+    a, b = Input(), Input()
+    graph = SFG(
+        [a, b], [Output(Negation(Negation(Negation(a)))), Output(Multiplication(a, b))]
+    )
+    checked = []
+    original = rewrites._node_matches
+
+    def track(rule, pattern, candidate):
+        checked.append((type(pattern), type(candidate)))
+        return original(rule, pattern, candidate)
+
+    monkeypatch.setattr(rewrites, "_node_matches", track)
+    assert len(graph.find_rewrites(rule)) == 1
+    assert checked
+    assert all(pattern is candidate for pattern, candidate in checked)
+
+
 @pytest.mark.parametrize(
     "case",
     ["absent", "insufficient", "within", "target", "empty_target", "shared_product"],
