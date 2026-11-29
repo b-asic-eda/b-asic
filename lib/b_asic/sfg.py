@@ -1400,6 +1400,109 @@ class SFG(AbstractOperation):
             decompose=decompose,
         )
 
+    def select_propagation(self) -> "SFG":
+        """
+        Return a copy with matching Select branch operations merged.
+
+        Replace ``Select(c, f(a, b), f(d, e))`` with
+        ``f(Select(c, a, d), Select(c, b, e))`` until no further propagation
+        applies. Branch operations must have the same exact type, parameters,
+        port counts, and selected output index. Input order is preserved.
+        Equal input sources bypass selection; repeated ordered input pairs
+        share a Select. Selecting the same source twice becomes direct wiring.
+
+        Selects, delays, rate changes, and nested SFGs are boundaries. Branch operations
+        with other consumers are retained without propagation. The surviving
+        true branch operation keeps its ID, name, and timing. Input and output
+        ordering is preserved, including inputs that become unused.
+
+        This is an algebraic transformation intended before scheduling.
+        """
+        from b_asic.comparison_operations import Select  # noqa: PLC0415
+
+        result = self()
+        pending = deque(result.find_by_type(Select))
+        while pending:
+            select = pending.popleft()
+            condition, yes, no = (port.connected_source for port in select.inputs)
+            if condition is None or yes is None or no is None:
+                continue
+            left, right = yes.operation, no.operation
+            if yes is not no:
+                if (
+                    left is right
+                    or type(left) is not type(right)
+                    or (left.input_count, left.output_count)
+                    != (right.input_count, right.output_count)
+                    or yes.index != no.index
+                    or isinstance(
+                        left,
+                        (Select, Delay, Compression, Expansion, SFG, Input, Output),
+                    )
+                ):
+                    continue
+                try:
+                    equal = bool(left.params == right.params) and bool(
+                        getattr(left, "real_valued", None)
+                        == getattr(right, "real_valued", None)
+                    )
+                except (TypeError, ValueError):
+                    equal = False
+                if not equal:
+                    continue
+                branches = (left, right)
+                if any(
+                    signal.destination is None
+                    or signal.destination.operation is not select
+                    for operation in branches
+                    for port in operation.outputs
+                    for signal in port.signals
+                ):
+                    continue
+                pairs = [
+                    (a.connected_source, b.connected_source)
+                    for a, b in zip(left.inputs, right.inputs, strict=True)
+                ]
+                # Avoid moving a selector into its own condition or feedback.
+                if condition.operation in (*branches, select) or any(
+                    source is None or source.operation in (*branches, select)
+                    for pair in pairs
+                    for source in pair
+                ):
+                    continue
+                selections: dict[tuple[OutputPort, OutputPort], OutputPort] = {}
+                for index, pair in enumerate(pairs):
+                    a, b = cast(tuple[OutputPort, OutputPort], pair)
+                    if a is b:
+                        source = a
+                    else:
+                        key = (a, b)
+                        if key not in selections:
+                            upstream = cast(Select, select.copy())
+                            upstream.name = Name("")
+                            upstream.graph_id = GraphID("")
+                            upstream.input(0).connect(condition)
+                            upstream.input(1).connect(a)
+                            upstream.input(2).connect(b)
+                            selections[key] = upstream.output(0)
+                            pending.append(upstream)
+                        source = selections[key]
+                    for signal in list(left.input(index).signals):
+                        signal.set_source(source)
+                for port in right.inputs:
+                    for signal in list(port.signals):
+                        signal.remove_source()
+                        signal.remove_destination()
+            for signal in list(select.output(0).signals):
+                signal.set_source(yes)
+            for port in select.inputs:
+                for signal in list(port.signals):
+                    signal.remove_source()
+                    signal.remove_destination()
+            result._refresh_components()
+            pending = deque(result.find_by_type(Select))
+        return result
+
     def negation_propagation(
         self,
         graph_ids: GraphID | Iterable[GraphID] | None = None,
