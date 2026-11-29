@@ -434,6 +434,173 @@ float kernel(float x) {
     assert [simulation.step()[0] for _ in range(3)] == [3.5, 4.0, 4.0]
 
 
+@pytest.mark.parametrize("size", [1, 3, 4])
+@pytest.mark.parametrize("infer_arrays", [False, True])
+def test_c_syr2k(tmp_path, clang, size, infer_arrays):
+    path = tmp_path / "syr2k.c"
+    path.write_text(
+        """
+typedef float in_float_t;
+typedef float inout_float_t;
+
+void syr2k(in_float_t A[N][N], in_float_t B[N][N], inout_float_t C[N][N]) {
+  float alpha = 0.73f, beta = 1.96f;
+  for (int i = 0; i < N; i++) {
+    for (int j = 0; j <= i; j++) {
+      float sum = C[i][j] * beta;
+      for (int k = 0; k < N; k++)
+        sum += A[j][k] * alpha * B[i][k] + B[j][k] * alpha * A[i][k];
+      C[i][j] = sum;
+    }
+  }
+}
+""",
+        encoding="utf-8",
+    )
+    graph = c_to_sfg(
+        path,
+        "syr2k",
+        clang=clang,
+        extra_args=[f"-DN={size}"],
+        infer_arrays=infer_arrays,
+        arrays=None
+        if infer_arrays
+        else {
+            "A": LLVMArray("input", size * size),
+            "B": LLVMArray("input", size * size),
+            "C": LLVMArray("inout", size * size),
+        },
+    )
+    written = [i * size + j for i in range(size) for j in range(i + 1)]
+    assert graph.input_count == 3 * size * size
+    assert [op.address for op in graph.output_operations] == written
+    assert all(op.memory_name == "C" for op in graph.output_operations)
+    assert not graph.find_by_type(Delay)
+    for offset in [0.0, 0.5]:
+        a = [((index * 3) % 11 - 5) / 4 + offset for index in range(size * size)]
+        b = [((index * 7) % 13 - 6) / 8 - offset for index in range(size * size)]
+        c = [index / 3 - 1 for index in range(size * size)]
+        expected = []
+        for i in range(size):
+            for j in range(i + 1):
+                value = c[i * size + j] * 1.96
+                for k in range(size):
+                    value += (
+                        a[j * size + k] * 0.73 * b[i * size + k]
+                        + b[j * size + k] * 0.73 * a[i * size + k]
+                    )
+                expected.append(value)
+        result = graph.evaluate(*a, *b, *c)
+        if size == 1:
+            result = [result]
+        assert result == pytest.approx(expected, rel=1e-6, abs=1e-6)
+
+
+@pytest.mark.parametrize("infer_arrays", [False, True])
+@pytest.mark.parametrize("fold_branches", [False, True])
+def test_c_get_tanh_n10(tmp_path, clang, infer_arrays, fold_branches):
+    path = tmp_path / "get_tanh.c"
+    path.write_text(
+        """
+typedef float inout_float_t;
+
+void getTanh(inout_float_t A[N]) {
+  for (int i = 0; i < N; i++) {
+    float beta = A[i];
+    float g;
+    if (beta > 1.0f)
+      g = 1.0f;
+    else
+      g = ((beta * beta + 19.5f) * beta * beta + 3.7f) * beta;
+
+    A[i] = g;
+  }
+}
+""",
+        encoding="utf-8",
+    )
+    options = {
+        "clang": clang,
+        "extra_args": ["-DN=10"],
+        "infer_arrays": infer_arrays,
+        "arrays": None if infer_arrays else {"A": LLVMArray("inout", 10)},
+    }
+    if not fold_branches:
+        with (
+            pytest.warns(LLVMImportWarning, match="Branched functions"),
+            pytest.raises(UnsupportedLLVMError),
+        ):
+            c_to_sfg(path, "getTanh", **options)
+        return
+    options["extra_args"] += ["-mllvm", "-two-entry-phi-node-folding-threshold=100"]
+    graph = c_to_sfg(path, "getTanh", **options)
+    assert graph.input_count == 10
+    assert graph.output_count == 10
+    assert [op.address for op in graph.input_operations] == list(range(10))
+    assert [op.address for op in graph.output_operations] == list(range(10))
+    assert all(op.memory_name == "A" for op in graph.output_operations)
+    values = [-2.0, -1.0, 0.0, 0.5, 1.0, 1.0001, 2.0, float("nan"), -0.5, 0.25]
+    expected = [
+        1.0 if beta > 1.0 else ((beta * beta + 19.5) * beta * beta + 3.7) * beta
+        for beta in values
+    ]
+    assert graph.evaluate(*values) == pytest.approx(expected, rel=1e-6, nan_ok=True)
+
+
+@pytest.mark.parametrize("infer_arrays", [False, True])
+@pytest.mark.parametrize("fold_branches", [False, True])
+def test_c_doitgen_triple_n4(tmp_path, clang, infer_arrays, fold_branches):
+    path = tmp_path / "doitgen_triple.c"
+    path.write_text(
+        """
+typedef float in_float_t;
+typedef float inout_float_t;
+
+void doitgenTriple(inout_float_t A[N], in_float_t w[N][N],
+                   inout_float_t sum[N]) {
+loop_0:
+  for (int i = 0; i < N; i++) {
+    float s = 0;
+  loop_1:
+    for (int j = 0; j < N; j++) {
+      float a = A[j];
+      float wt = w[i][j];
+      if (a > 0.0) {
+        s += (a * wt + wt) * a;
+      }
+    }
+    sum[i] = s;
+  }
+loop_2:
+  for (int i = 0; i < N - 1; i++) {
+    float q = sum[i];
+    A[i + 1] = A[i] + q * q * q;
+  }
+}
+""",
+        encoding="utf-8",
+    )
+    options = {
+        "clang": clang,
+        "extra_args": ["-DN=4"],
+        "infer_arrays": infer_arrays,
+        "arrays": None
+        if infer_arrays
+        else {
+            "A": LLVMArray("inout", 4),
+            "w": LLVMArray("input", 16),
+            "sum": LLVMArray("inout", 4),
+        },
+    }
+    if fold_branches:
+        options["extra_args"] += ["-mllvm", "-two-entry-phi-node-folding-threshold=100"]
+    with (
+        pytest.warns(LLVMImportWarning, match="Branched functions"),
+        pytest.raises(UnsupportedLLVMError),
+    ):
+        c_to_sfg(path, "doitgenTriple", **options)
+
+
 def test_cpp_pointer_state(tmp_path, clang):
     path = tmp_path / "state.cpp"
     path.write_text(

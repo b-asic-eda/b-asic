@@ -95,6 +95,23 @@ in Python simulation. Runtime loops, switches, exceptions, and other side
 effects remain unsupported. Branched functions may write persistent state;
 external output-array writes must reduce to single-block select expressions.
 
+Clang may keep branches around larger arithmetic expressions instead of emitting
+``select`` instructions. Its branch-folding cost threshold can be raised through
+``extra_args`` without changing the C source:
+
+.. code-block:: python
+
+    sfg = c_to_sfg(
+        "kernel.c", "kernel",
+        extra_args=["-mllvm", "-two-entry-phi-node-folding-threshold=100"],
+        infer_arrays=True,
+    )
+
+This compiler-specific option can help conditional polynomial array updates.
+It does not guarantee branch elimination: if branches remain, external array
+stores are still rejected. As with other selectors, both arithmetic paths
+execute in the resulting SFG.
+
 C++ and constexpr
 -----------------
 
