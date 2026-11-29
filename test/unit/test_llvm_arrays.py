@@ -332,6 +332,125 @@ def test_output_cannot_be_read_before_write():
         )
 
 
+@pytest.mark.parametrize("interface", ["memory", "stream"])
+def test_output_array_values_merge_before_load(interface):
+    graph = llvm_to_sfg(
+        """
+define float @merge(i1 %condition, ptr %dst) {
+entry:
+  br i1 %condition, label %yes, label %no
+yes:
+  store float 2.0, ptr %dst
+  br label %end
+no:
+  store float 3.0, ptr %dst
+  br label %end
+end:
+  %value = load float, ptr %dst
+  ret float %value
+}
+""",
+        arrays={"dst": LLVMArray("output", 1, interface=interface)},
+    )
+    assert graph.evaluate(True) == [2.0, 2.0]
+    assert graph.evaluate(False) == [3.0, 3.0]
+
+
+@pytest.mark.parametrize("load", [False, True])
+def test_output_array_requires_initialization_on_every_path(load):
+    result = (
+        "%value = load float, ptr %dst\n ret float %value" if load else "ret float 0.0"
+    )
+    with (
+        pytest.warns(LLVMImportWarning, match="every.*path"),
+        pytest.raises(UnsupportedLLVMError),
+    ):
+        llvm_to_sfg(
+            f"""
+define float @partial(i1 %condition, ptr %dst) {{
+entry:
+  br i1 %condition, label %yes, label %no
+yes:
+  store float 2.0, ptr %dst
+  br label %end
+no:
+  br label %end
+end:
+  {result}
+}}
+""",
+            arrays={"dst": LLVMArray("output", 1)},
+        )
+
+
+def test_output_array_sibling_store_does_not_initialize_load():
+    with (
+        pytest.warns(LLVMImportWarning, match="read before"),
+        pytest.raises(UnsupportedLLVMError),
+    ):
+        llvm_to_sfg(
+            """
+define void @sibling(i1 %condition, ptr %dst) {
+entry:
+  br i1 %condition, label %yes, label %no
+yes:
+  store float 2.0, ptr %dst
+  ret void
+no:
+  %value = load float, ptr %dst
+  store float %value, ptr %dst
+  ret void
+}
+""",
+            arrays={"dst": LLVMArray("output", 1)},
+        )
+
+
+def test_partial_output_array_can_be_overwritten_after_merge():
+    graph = llvm_to_sfg(
+        """
+define void @overwrite(i1 %condition, ptr %dst) {
+entry:
+  br i1 %condition, label %yes, label %end
+yes:
+  store float 2.0, ptr %dst
+  br label %end
+end:
+  store float 3.0, ptr %dst
+  ret void
+}
+""",
+        arrays={"dst": LLVMArray("output", 1)},
+    )
+    assert graph.evaluate(True) == 3.0
+    assert graph.evaluate(False) == 3.0
+
+
+@pytest.mark.parametrize("role", ["inout", "output"])
+def test_conditional_array_store_with_early_returns(role):
+    ir = """
+define void @early(i1 %condition, ptr %dst) {
+entry:
+  br i1 %condition, label %yes, label %no
+yes:
+  store float 2.0, ptr %dst
+  ret void
+no:
+  ret void
+}
+"""
+    if role == "output":
+        with (
+            pytest.warns(LLVMImportWarning, match="every return path"),
+            pytest.raises(UnsupportedLLVMError),
+        ):
+            llvm_to_sfg(ir, arrays={"dst": LLVMArray(role, 1)})
+    else:
+        graph = llvm_to_sfg(ir, arrays={"dst": LLVMArray(role, 1)})
+        assert graph.evaluate(True, 7.0) == 2.0
+        assert graph.evaluate(False, 7.0) == 7.0
+
+
 def test_state_and_external_arrays():
     graph = llvm_to_sfg(
         """
@@ -525,14 +644,8 @@ void getTanh(inout_float_t A[N]) {
         "infer_arrays": infer_arrays,
         "arrays": None if infer_arrays else {"A": LLVMArray("inout", 10)},
     }
-    if not fold_branches:
-        with (
-            pytest.warns(LLVMImportWarning, match="Branched functions"),
-            pytest.raises(UnsupportedLLVMError),
-        ):
-            c_to_sfg(path, "getTanh", **options)
-        return
-    options["extra_args"] += ["-mllvm", "-two-entry-phi-node-folding-threshold=100"]
+    if fold_branches:
+        options["extra_args"] += ["-mllvm", "-two-entry-phi-node-folding-threshold=100"]
     graph = c_to_sfg(path, "getTanh", **options)
     assert graph.input_count == 10
     assert graph.output_count == 10
@@ -549,10 +662,10 @@ void getTanh(inout_float_t A[N]) {
 
 @pytest.mark.parametrize("infer_arrays", [False, True])
 @pytest.mark.parametrize("fold_branches", [False, True])
-def test_c_doitgen_triple_n4(tmp_path, clang, infer_arrays, fold_branches):
+@pytest.mark.parametrize("clamp_a", [False, True])
+def test_c_doitgen_triple_n4(tmp_path, clang, infer_arrays, fold_branches, clamp_a):
     path = tmp_path / "doitgen_triple.c"
-    path.write_text(
-        """
+    source = """
 typedef float in_float_t;
 typedef float inout_float_t;
 
@@ -577,9 +690,13 @@ loop_2:
     A[i + 1] = A[i] + q * q * q;
   }
 }
-""",
-        encoding="utf-8",
-    )
+"""
+    if clamp_a:
+        source = source.replace(
+            "if (a > 0.0) {\n        s += (a * wt + wt) * a;\n      }",
+            "a = a > 0.0 ? a : 0.0;\n      s += (a * wt + wt) * a;",
+        )
+    path.write_text(source, encoding="utf-8")
     options = {
         "clang": clang,
         "extra_args": ["-DN=4"],
@@ -589,16 +706,36 @@ loop_2:
         else {
             "A": LLVMArray("inout", 4),
             "w": LLVMArray("input", 16),
-            "sum": LLVMArray("inout", 4),
+            "sum": LLVMArray("output", 4),
         },
     }
     if fold_branches:
         options["extra_args"] += ["-mllvm", "-two-entry-phi-node-folding-threshold=100"]
-    with (
-        pytest.warns(LLVMImportWarning, match="Branched functions"),
-        pytest.raises(UnsupportedLLVMError),
-    ):
-        c_to_sfg(path, "doitgenTriple", **options)
+    graph = c_to_sfg(path, "doitgenTriple", **options)
+    assert [(op.memory_name, op.address) for op in graph.output_operations] == [
+        *(("A", index) for index in range(1, 4)),
+        *(("sum", index) for index in range(4)),
+    ]
+    assert not graph.find_by_type(Delay)
+    w = [((index * 7) % 17 - 8) / 32 for index in range(16)]
+    for a in [[-0.5, 0.0, 0.25, 0.5], [0.25, 0.5, 0.75, 1.0], [-1.0] * 4]:
+        sums = [
+            sum(
+                (value * w[i * 4 + j] + w[i * 4 + j]) * value
+                for j, value in enumerate(a)
+                if value > 0
+            )
+            for i in range(4)
+        ]
+        updated = a.copy()
+        for i in range(3):
+            q = sums[i]
+            updated[i + 1] = updated[i] + q * q * q
+        data = {"A": a, "w": w, "sum": [10.0, 11.0, 12.0, 13.0]}
+        inputs = [data[op.memory_name][op.address] for op in graph.input_operations]
+        assert graph.evaluate(*inputs) == pytest.approx(
+            [*updated[1:], *sums], rel=1e-6, abs=1e-6
+        )
 
 
 def test_cpp_pointer_state(tmp_path, clang):

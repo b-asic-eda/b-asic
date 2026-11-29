@@ -221,8 +221,10 @@ def llvm_to_sfg(
     nodes become comparisons and selectors. Both arithmetic branches execute;
     selectors do not provide short-circuit evaluation or guard invalid arithmetic.
     Configured arrays support constant-address GEPs, scalar loads and stores,
-    and void returns. Branched functions may store only to persistent state;
-    an unwritten branch retains the previous value. Cyclic control flow, dynamic
+    and void returns. Array values are merged across acyclic branches. Unwritten
+    inout/state branches retain their input/previous value. Output-only elements
+    must be initialized on every path before a load or return.
+    Cyclic control flow, dynamic
     addressing, vectors, integer arrays, other integer arithmetic, conversions,
     and other calls are rejected, including unused instructions. Other functions
     are not inspected.
@@ -289,14 +291,6 @@ def _function_to_sfg(
         if opcode in {"getelementptr", "load", "store"}:
             try:
                 memory.plan(inst)
-                if (
-                    len(blocks) > 1
-                    and opcode == "store"
-                    and memory.arrays[memory.accesses[inst][0]].role != "state"
-                ):
-                    issues.append(
-                        "Branched functions may store only to persistent state; use single-block selects for output arrays."
-                    )
             except _UnsupportedMemory as exc:
                 issues.append(f"{exc} Instruction: {str(inst).strip()}")
             continue
@@ -381,6 +375,7 @@ def _function_to_sfg(
         # Operand bundles could otherwise be mistaken for ordinary call arguments.
         if opcode == "call" and re.search(r"\]\s*(?:,\s*!.*)?$", str(inst)):
             issues.append(f"Call operand bundles are unsupported: {str(inst).strip()}")
+    memory.validate_paths(blocks, {block: _successors(block) for block in blocks})
     if issues:
         for issue in issues:
             warnings.warn(f"{function.name}: {issue}", LLVMImportWarning, stacklevel=3)
@@ -454,7 +449,9 @@ def _function_to_sfg(
         )
 
     def merged_state(incoming):
-        # State missing from one predecessor holds its iteration-start value.
+        # Inout/state values missing from a predecessor retain their initial value.
+        # Partially initialized output-only values cannot be loaded until a later
+        # store defines them on every path (validated before building the graph).
         addresses = set().union(*(state.keys() for _, state in incoming))
         return {
             address: merge(
@@ -467,6 +464,8 @@ def _function_to_sfg(
                 ]
             )
             for address in sorted(addresses)
+            if memory.arrays[address[0]].role != "output"
+            or all(address in state for _, state in incoming)
         }
 
     for block in blocks:

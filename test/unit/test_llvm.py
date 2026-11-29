@@ -451,9 +451,9 @@ def test_undefined_select_condition_rejected(value):
         )
 
 
-def test_conditional_external_store_rejected():
+def test_output_store_missing_on_one_path_rejected():
     with (
-        pytest.warns(LLVMImportWarning, match="persistent state"),
+        pytest.warns(LLVMImportWarning, match="every return path"),
         pytest.raises(UnsupportedLLVMError),
     ):
         llvm_to_sfg(
