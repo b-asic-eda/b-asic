@@ -6,6 +6,7 @@ from enum import Enum, auto
 from typing import Self
 
 from b_asic.quantization import OverflowMode, QuantizationMode
+from b_asic.signal_type import SignalType
 
 
 class NumRepresentation(Enum):
@@ -274,6 +275,8 @@ class _VhdlDataType(DataType):
         quantization_mode: QuantizationMode = QuantizationMode.TRUNCATION,
         overflow_mode: OverflowMode = OverflowMode.WRAPPING,
         vhdl_2008: bool = False,
+        integer_bits: int = 32,
+        integer_signed: bool = True,
     ):
         super().__init__(
             wl,
@@ -286,6 +289,76 @@ class _VhdlDataType(DataType):
             overflow_mode,
         )
         self.vhdl_2008 = vhdl_2008
+        if (
+            isinstance(integer_bits, bool)
+            or not isinstance(integer_bits, int)
+            or integer_bits < 1
+        ):
+            raise ValueError("integer_bits must be a positive integer")
+        self.integer_bits = integer_bits
+        if not isinstance(integer_signed, bool):
+            raise ValueError("integer_signed must be a boolean")
+        self.integer_signed = integer_signed
+
+    def for_signal_type(self, kind: SignalType | None) -> "_VhdlDataType":
+        """Select the design-wide representation for a logical data path."""
+        if kind is None or kind == SignalType.ALGORITHM:
+            return getattr(self, "_algorithm_dt", self)
+        result = _VhdlDataType(
+            (self.integer_bits if kind == SignalType.INTEGER else 1, 0),
+            is_signed=kind == SignalType.INTEGER and self.integer_signed,
+            integer_bits=self.integer_bits,
+            integer_signed=self.integer_signed,
+        )
+        result._algorithm_dt = getattr(self, "_algorithm_dt", self)
+        result._is_boolean = kind == SignalType.BOOLEAN
+        return result
+
+    @property
+    def is_boolean(self) -> bool:
+        return getattr(self, "_is_boolean", False)
+
+    def for_resource(self, resource) -> "_VhdlDataType":
+        """Select a memory's type or the default output format of a PE."""
+        if hasattr(resource, "signal_type"):
+            return self.for_signal_type(resource.signal_type)
+        inputs, outputs = resource.processes[0].operation.port_types
+        return self.for_signal_type(next(iter(outputs or inputs), None))
+
+    def for_port(self, pe, index: int, *, output: bool = False) -> "_VhdlDataType":
+        """Representation of a physical PE port, including heterogeneous PEs."""
+        operation = pe.processes[0].operation
+        ports = operation.outputs if output else operation.inputs
+        mapping = (
+            operation.output_port_mapping if output else operation.input_port_mapping
+        )
+        port = next(port for port in ports if mapping[port.index] == index)
+        from b_asic.comparison_operations import Comparison  # noqa: PLC0415
+
+        if not output and isinstance(operation, Comparison):
+            formats = [
+                self.for_signal_type(p.signal_type)
+                for process in pe.processes
+                for p in process.operation.inputs
+            ]
+            if any(
+                dt.num_repr != NumRepresentation.FIXED_POINT
+                or dt.is_complex
+                or dt.vhdl_2008
+                for dt in formats
+            ):
+                raise NotImplementedError(
+                    "VHDL comparisons require real numeric_std operands"
+                )
+            # Both operands of each comparison have the same binary point.
+            # Compare their raw words, with sign/zero extension at the mux, so
+            # fixed-point samples and integer limit checks share one comparator.
+            return _VhdlDataType(
+                (max(dt.bits + int(not dt.is_signed) for dt in formats), 0),
+                integer_bits=self.integer_bits,
+                integer_signed=self.integer_signed,
+            )
+        return self.for_signal_type(port.signal_type)
 
     @property
     def high(self) -> int:
@@ -304,12 +377,16 @@ class _VhdlDataType(DataType):
     @property
     def type_str(self) -> str:
         # Doc-string inherited
+        if self.is_boolean:
+            return "std_logic"
         if self.is_complex:
             return "complex"
         return self._real_type_str(self.is_signed, self.vhdl_2008)
 
     @property
     def init_val(self) -> str:
+        if self.is_boolean:
+            return "'0'"
         if self.is_complex:
             return "(re => (others => '0'), im => (others => '0'))"
         else:
@@ -317,6 +394,8 @@ class _VhdlDataType(DataType):
 
     @property
     def dontcare_str(self) -> str:
+        if self.is_boolean:
+            return "'-'"
         if self.is_complex:
             return "(re => (others => '-'), im => (others => '-'))"
         else:
@@ -334,10 +413,14 @@ class _VhdlDataType(DataType):
 
     @property
     def input_type_str(self) -> str:
+        if self.is_boolean:
+            return "std_logic"
         return f"std_logic_vector({self.input_bits - 1} downto 0)"
 
     @property
     def output_type_str(self) -> str:
+        if self.is_boolean:
+            return "std_logic"
         return f"std_logic_vector({self.output_bits - 1} downto 0)"
 
     def get_input_port_declaration(

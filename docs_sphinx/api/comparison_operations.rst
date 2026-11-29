@@ -51,7 +51,8 @@ Interfaces, constants, delays, and selectors propagate constraints in both
 directions, including through feedback and nested graphs. Addition, subtraction,
 negation, and constant multiplication accept algorithm or integer data.
 Comparison results can feed integer arithmetic directly, including when the
-same result also controls a selector.
+same result also controls a selector. A boolean source may feed an integer
+input without changing its stored type; the interconnect zero-extends it.
 Python integer constants remain algorithm data unless constrained by their
 connections or an explicit ``signal_type`` argument. Boolean constants and reset
 values must be zero or one; integer constants and reset values must be integral.
@@ -64,11 +65,31 @@ incompatible connections. Type queries recompute constraints after graph edits.
 
 Resource assignment separates memories and processing elements by logical
 type/signature, even for nonoverlapping accesses. Consequently, architecture
-interconnect multiplexers connect compatible data paths. Integer width and
-overflow policies, exact integer storage in the native simulator, and VHDL
-generation for mixed types are deferred. Native simulation retains its existing
+interconnect multiplexers connect compatible data paths. Integer width in the
+VHDL implementation is independent of the logical signal type. Native simulation retains its existing
 complex-double storage; counts should remain below ``2**52``. Simulation with
 a global quantizing ``DataType`` has not been extended to mixed types.
+
+VHDL generation supports integer ``Addition``, ``Subtraction``, and ``AddSub``
+using ``VhdlPrinter(data_type, integer_bits=32, integer_signed=True)``. The
+integer width includes the sign bit when signed and is shared by every integer
+PE, memory, and interface,
+independently of the algorithm representation. Boolean ports, pipeline registers,
+and storage use ``std_logic`` and are zero-extended at integer input multiplexers. Integer arithmetic
+uses modulo ``2**integer_bits`` arithmetic independently of the algorithm's
+overflow and quantization policies. Set ``integer_signed=False`` for unsigned
+integers. Register splits and control pipelines follow the existing arithmetic
+structure.
+
+Comparisons select their VHDL printer by input format and always return
+``std_logic``. The generic ``Comparison`` and all six named comparisons support
+real fixed-point and integer operands. A shared PE generates only its scheduled
+predicates. Ordered predicates share one widened subtraction and, when needed,
+a zero check; equality-only PEs share one equality check and optional inversion.
+Fixed-point and integer comparisons can share that PE by sign/zero-extending
+their raw operands at its multiplexers. Both operands of each comparison retain
+the same binary point. ``Select`` selects its printer by the data inputs and
+handles its boolean condition separately.
 
 .. automodule:: b_asic.comparison_operations
    :members:

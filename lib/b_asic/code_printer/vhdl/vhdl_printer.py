@@ -4,6 +4,7 @@ Module for generating VHDL code for described architectures.
 
 import io
 import warnings
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -19,8 +20,10 @@ from b_asic.code_printer.vhdl import (
     top_level,
 )
 from b_asic.code_printer.vhdl.util import signed_type
+from b_asic.comparison_operations import Comparison, ComparisonType, Select
 from b_asic.data_type import DataType, NumRepresentation, _VhdlDataType
 from b_asic.quantization import OverflowMode, QuantizationMode
+from b_asic.signal_type import SignalType
 from b_asic.special_operations import MemoryRead, MemoryWrite, Output
 
 if TYPE_CHECKING:
@@ -37,6 +40,13 @@ class VhdlPrinter(Printer):
         Data type configuration used for generated VHDL.
     vhdl_2008 : bool, default: False
         Enable VHDL-2008 specific output where applicable.
+    integer_bits : int, default: 32
+        Integer width, including the sign bit when signed, shared by the whole
+        design. Integer arithmetic always wraps modulo ``2**integer_bits``.
+        Boolean data paths use ``std_logic``.
+    integer_signed : bool, default: True
+        Use signed integers throughout the design; False selects unsigned integers.
+        Independent of the algorithm data format's signedness and overflow policy.
     """
 
     _dt: _VhdlDataType
@@ -47,16 +57,117 @@ class VhdlPrinter(Printer):
         self,
         dt: DataType,
         vhdl_2008: bool = False,
+        integer_bits: int = 32,
+        integer_signed: bool = True,
     ) -> None:
         self._vhdl_2008 = vhdl_2008
+        self._integer_bits = integer_bits
+        self._integer_signed = integer_signed
         self._fp_backend = ""
         self._register_split: tuple[int, int] | None = None
         self._pe_control_cycle: dict[str, dict[str, int]] = {}
         super().__init__(dt=dt)
 
     def set_data_type(self, dt: DataType) -> None:
-        base = {k: v for k, v in dt.__dict__.items() if k != "vhdl_2008"}
-        self._dt = _VhdlDataType(**base, vhdl_2008=self._vhdl_2008)
+        base = {
+            k: v
+            for k, v in dt.__dict__.items()
+            if k
+            not in {
+                "vhdl_2008",
+                "integer_bits",
+                "integer_signed",
+                "_algorithm_dt",
+                "_is_boolean",
+            }
+        }
+        self._dt = _VhdlDataType(
+            **base,
+            vhdl_2008=self._vhdl_2008,
+            integer_bits=self._integer_bits,
+            integer_signed=self._integer_signed,
+        )
+
+    @property
+    def integer_bits(self) -> int:
+        """Integer width used throughout the design."""
+        return self._integer_bits
+
+    @property
+    def integer_signed(self) -> bool:
+        """Whether the design's integer data paths are signed."""
+        return self._integer_signed
+
+    @contextmanager
+    def _data_format(self, dt: _VhdlDataType):
+        """Temporarily select the format used by the shared VHDL templates."""
+        previous = self._dt
+        self._dt = dt
+        try:
+            yield
+        finally:
+            self._dt = previous
+
+    def print_operation(self, pe: "ProcessingElement") -> CODE:
+        if issubclass(pe.operation_type, Comparison):
+            input_kinds = {
+                port.signal_type
+                for process in pe.processes
+                for port in process.operation.inputs
+            }
+            if SignalType.ALGORITHM in input_kinds:
+                dt = self._dt.for_signal_type(SignalType.ALGORITHM)
+                suffix = f"{dt.num_repr.name.lower()}_{'complex' if dt.is_complex else 'real'}"
+            elif SignalType.INTEGER in input_kinds:
+                dt = self._dt.for_signal_type(SignalType.INTEGER)
+                suffix = "integer"
+            else:
+                dt = self._dt.for_signal_type(SignalType.BOOLEAN)
+                suffix = "boolean"
+            printer = getattr(
+                self, f"print_{pe.operation_type.__name__}_{suffix}", None
+            )
+            if printer is None:
+                printer = getattr(self, f"print_Comparison_{suffix}", None)
+            if printer is None:
+                raise NotImplementedError(
+                    f"print_Comparison_{suffix} is not implemented"
+                )
+            with self._data_format(dt):
+                wls, code = printer(pe)
+            with self._data_format(dt.for_signal_type(SignalType.BOOLEAN)):
+                result = list(code)
+                for index, wl in enumerate(wls):
+                    result = [
+                        a + b
+                        for a, b in zip(
+                            result, self.print_cast(wl, index, pe), strict=True
+                        )
+                    ]
+            return tuple(result)
+        with self._data_format(self._dt.for_resource(pe)):
+            inputs, outputs = pe.processes[0].operation.port_types
+            # Select's condition is control; its two data inputs determine the
+            # numeric printer, just as Comparison's operands determine its printer.
+            kind = (
+                inputs[1]
+                if issubclass(pe.operation_type, Select)
+                else next(iter(outputs or inputs), SignalType.ALGORITHM)
+            )
+            if kind == SignalType.ALGORITHM:
+                return super().print_operation(pe)
+            name = f"print_{pe.operation_type.__name__}_{kind.value}"
+            printer = getattr(self, name, None)
+            if printer is None:
+                raise NotImplementedError(f"{name} is not implemented")
+            wls, code = printer(pe)
+            result = list(code)
+            for index, wl in enumerate(wls):
+                result = [
+                    a + b
+                    for a, b in zip(result, self.print_cast(wl, index, pe), strict=True)
+                ]
+            return tuple(result)
 
     def print(
         self,
@@ -169,17 +280,6 @@ class VhdlPrinter(Printer):
                 Register the back-edge multiplexer select signal.
         """
         kwargs = self._control_options(kwargs)
-        from b_asic.signal_type import SignalType  # noqa: PLC0415
-
-        if any(
-            kind != SignalType.ALGORITHM
-            for pe in arch.processing_elements
-            for kinds in pe.processes[0].operation.port_types
-            for kind in kinds
-        ):
-            raise NotImplementedError(
-                "VHDL generation for boolean/integer data paths is not supported yet"
-            )
         self._stream_options(arch, kwargs)
         dir_path = Path(path)
         dir_path.mkdir(parents=True, exist_ok=True)
@@ -189,11 +289,15 @@ class VhdlPrinter(Printer):
                 common.write(f, 0, self.print_types(), end="")
 
         for pe in arch.processing_elements:
+            inputs, outputs = pe.processes[0].operation.port_types
+            kind = next(iter(outputs or inputs), SignalType.ALGORITHM)
+            suffix = "" if kind == SignalType.ALGORITHM else f"_{kind.value}"
+            printer = getattr(self, f"print_ProcessingElement{suffix}")
             with (dir_path / f"{pe.entity_name}.vhdl").open("w") as f:
                 common.write(
                     f,
                     0,
-                    self.print_ProcessingElement(
+                    printer(
                         pe,
                         _external_control=bool(kwargs.get("centralize_control", True)),
                         **kwargs,
@@ -202,11 +306,14 @@ class VhdlPrinter(Printer):
                 )
 
         for mem in arch.memories:
+            kind = mem.signal_type or SignalType.ALGORITHM
+            suffix = "" if kind == SignalType.ALGORITHM else f"_{kind.value}"
+            printer = getattr(self, f"print_Memory{suffix}")
             with (dir_path / f"{mem.entity_name}.vhdl").open("w") as f:
                 common.write(
                     f,
                     0,
-                    self.print_Memory(
+                    printer(
                         mem,
                         _external_control=bool(kwargs.get("centralize_control", True)),
                         **kwargs,
@@ -375,6 +482,16 @@ class VhdlPrinter(Printer):
             options.get("stream_outputs"),
         )
         if streams and any(
+            kind != SignalType.ALGORITHM
+            for ep in streams
+            for pe in ep.pes
+            for kinds in pe.processes[0].operation.port_types
+            for kind in kinds
+        ):
+            raise NotImplementedError(
+                "Streaming interfaces for boolean/integer data paths are not supported"
+            )
+        if streams and any(
             options.get(key, False)
             for key in (
                 "io_registers",
@@ -388,6 +505,8 @@ class VhdlPrinter(Printer):
         return streams
 
     def print_Memory(self, mem: "Memory", **kwargs) -> str | None:
+        if self._dt.is_boolean:
+            kwargs = {**kwargs, "std_logic_vector": False}
         f = io.StringIO()
         common.b_asic_preamble(f)
         common.ieee_header(f, fixed_pkg=self.vhdl_2008)
@@ -447,6 +566,16 @@ class VhdlPrinter(Printer):
 
         return f.getvalue()
 
+    def print_Memory_integer(self, mem: "Memory", **kwargs) -> str | None:
+        """Print integer storage using the design-wide integer format."""
+        with self._data_format(self._dt.for_signal_type(SignalType.INTEGER)):
+            return self.print_Memory(mem, **kwargs)
+
+    def print_Memory_boolean(self, mem: "Memory", **kwargs) -> str | None:
+        """Print boolean storage using one unsigned bit."""
+        with self._data_format(self._dt.for_signal_type(SignalType.BOOLEAN)):
+            return self.print_Memory(mem, **kwargs)
+
     def print_ProcessingElement(self, pe: "ProcessingElement", **kwargs) -> str | None:
         # Check if a custom floating-point IP backend is specified for this PE
         fp_backend = kwargs.get("fp_backend", "")
@@ -495,6 +624,20 @@ class VhdlPrinter(Printer):
             external_control=external_control,
         )
         return f.getvalue()
+
+    def print_ProcessingElement_integer(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> str | None:
+        """Print an integer PE using the design-wide integer format."""
+        with self._data_format(self._dt.for_signal_type(SignalType.INTEGER)):
+            return self.print_ProcessingElement(pe, **kwargs)
+
+    def print_ProcessingElement_boolean(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> str | None:
+        """Print a boolean PE using one unsigned bit."""
+        with self._data_format(self._dt.for_signal_type(SignalType.BOOLEAN)):
+            return self.print_ProcessingElement(pe, **kwargs)
 
     def print_default(self) -> tuple[str, str]:
         return [self._dt.wl], ("", "")
@@ -612,8 +755,202 @@ class VhdlPrinter(Printer):
         return resolved
 
     # ------------------------------
+    # Integer and boolean operation printers
+    # ------------------------------
+
+    def print_Addition_integer(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+        self._validate_integer_arithmetic(pe)
+        return self.print_Addition_fixed_point_real(pe)
+
+    def print_Subtraction_integer(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+        self._validate_integer_arithmetic(pe)
+        return self.print_Subtraction_fixed_point_real(pe)
+
+    def print_AddSub_integer(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+        self._validate_integer_arithmetic(pe)
+        return self.print_AddSub_fixed_point_real(pe)
+
+    def print_Input_integer(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+        return self.print_Input_fixed_point_real(pe)
+
+    def print_Output_integer(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+        return self.print_Output_fixed_point_real(pe)
+
+    def print_Input_boolean(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+        declarations, code = io.StringIO(), io.StringIO()
+        common.signal_declaration(declarations, "res_arith_0", "std_logic")
+        common.write(code, 1, "res_arith_0 <= p_0_in;")
+        return [(1, 0)], (declarations.getvalue(), code.getvalue())
+
+    def print_Output_boolean(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+        declarations, code = io.StringIO(), io.StringIO()
+        common.signal_declaration(declarations, "res_arith_0", "std_logic")
+        common.write(code, 1, "res_arith_0 <= op_0;")
+        common.write(code, 1, "p_0_out <= res_overflow_0;")
+        return [(1, 0)], (declarations.getvalue(), code.getvalue())
+
+    @staticmethod
+    def _validate_integer_arithmetic(pe: "ProcessingElement") -> None:
+        if any(process.operation.mul_j for process in pe.processes):
+            raise ValueError("Integer arithmetic does not support mul_j")
+
+    def print_Constant_integer(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+        declarations, code = io.StringIO(), io.StringIO()
+        entry = pe.control_table["value"]
+        is_boolean = isinstance(next(iter(entry.values.values())), bool)
+        bits = entry.bits + int(not entry.is_signed)
+        if is_boolean:
+            bits = max(bits, 2)
+        common.signal_declaration(declarations, "res_arith_0", signed_type(bits))
+        if is_boolean:
+            common.write(code, 1, "res_arith_0 <= (0 => value, others => '0');")
+        else:
+            value = "value" if entry.is_signed else "signed('0' & value)"
+            common.write(code, 1, f"res_arith_0 <= {value};")
+        return [(bits, 0)], (declarations.getvalue(), code.getvalue())
+
+    def print_Constant_boolean(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+        declarations, code = io.StringIO(), io.StringIO()
+        common.signal_declaration(declarations, "res_arith_0", self.type_str)
+        if isinstance(next(iter(pe.control_table["value"].values.values())), bool):
+            common.write(code, 1, "res_arith_0 <= value;")
+        else:
+            common.write(code, 1, "res_arith_0 <= value(0);")
+        return [self._dt.wl], (declarations.getvalue(), code.getvalue())
+
+    def print_Comparison_integer(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+        """Compare integer inputs and produce a boolean result."""
+        return self._print_comparison(pe)
+
+    def print_Comparison_fixed_point_real(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        """Compare fixed-point inputs and produce a boolean result."""
+        return self._print_comparison(pe)
+
+    def print_Comparison_boolean(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+        """Compare boolean inputs and produce a boolean result."""
+        return self._print_comparison(pe)
+
+    print_LessThan_integer = print_Comparison_integer
+    print_LessThanOrEqual_integer = print_Comparison_integer
+    print_GreaterThan_integer = print_Comparison_integer
+    print_GreaterThanOrEqual_integer = print_Comparison_integer
+    print_Equal_integer = print_Comparison_integer
+    print_NotEqual_integer = print_Comparison_integer
+    print_LessThan_fixed_point_real = print_Comparison_fixed_point_real
+    print_LessThanOrEqual_fixed_point_real = print_Comparison_fixed_point_real
+    print_GreaterThan_fixed_point_real = print_Comparison_fixed_point_real
+    print_GreaterThanOrEqual_fixed_point_real = print_Comparison_fixed_point_real
+    print_Equal_fixed_point_real = print_Comparison_fixed_point_real
+    print_NotEqual_fixed_point_real = print_Comparison_fixed_point_real
+    print_Equal_boolean = print_Comparison_boolean
+    print_NotEqual_boolean = print_Comparison_boolean
+
+    def _print_comparison(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+        """Compare aligned numeric operands, keeping the predicate as one bit."""
+        declarations, code = io.StringIO(), io.StringIO()
+        common.signal_declaration(
+            declarations,
+            "res_arith_0",
+            self._dt.for_signal_type(SignalType.BOOLEAN).type_str,
+        )
+        used = {process.operation.comparison_type for process in pe.processes}
+        ordered = used - {ComparisonType.EQUAL, ComparisonType.NOT_EQUAL}
+        if ordered:
+            bits = self._dt.for_port(pe, 0).bits + 1
+            common.signal_declaration(
+                declarations, "comparison_difference", signed_type(bits)
+            )
+            common.write(
+                code,
+                1,
+                f"comparison_difference <= resize(op_0, {bits}) - resize(op_1, {bits});",
+            )
+            negative = f"comparison_difference({bits - 1})"
+            if used - {ComparisonType.LESS_THAN, ComparisonType.GREATER_THAN_OR_EQUAL}:
+                common.signal_declaration(declarations, "comparison_zero", "std_logic")
+                common.write(
+                    code,
+                    1,
+                    "comparison_zero <= '1' when comparison_difference = 0 else '0';",
+                )
+            expressions = {
+                ComparisonType.LESS_THAN: negative,
+                ComparisonType.LESS_THAN_OR_EQUAL: f"{negative} or comparison_zero",
+                ComparisonType.GREATER_THAN: f"not ({negative} or comparison_zero)",
+                ComparisonType.GREATER_THAN_OR_EQUAL: f"not {negative}",
+                ComparisonType.EQUAL: "comparison_zero",
+                ComparisonType.NOT_EQUAL: "not comparison_zero",
+            }
+        else:
+            common.signal_declaration(declarations, "comparison_equal", "std_logic")
+            common.write(code, 1, "comparison_equal <= '1' when op_0 = op_1 else '0';")
+            expressions = {
+                ComparisonType.EQUAL: "comparison_equal",
+                ComparisonType.NOT_EQUAL: "not comparison_equal",
+            }
+        if len(used) == 1:
+            common.write(code, 1, f"res_arith_0 <= {expressions[next(iter(used))]};")
+        else:
+            common.write(code, 1, "with comparison_type select")
+            common.write(code, 2, "res_arith_0 <=")
+            for index, predicate in enumerate(ComparisonType):
+                if predicate in used:
+                    selection = bin_str(index, pe.control_table["comparison_type"].bits)
+                    common.write(
+                        code, 3, f'{expressions[predicate]} when b"{selection}",'
+                    )
+            common.write(code, 3, "'-' when others;")
+        return [(1, 0)], (declarations.getvalue(), code.getvalue())
+
+    def print_Select_integer(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+        """Select integer data using a boolean condition."""
+        return self._print_select(pe)
+
+    def print_Select_fixed_point_real(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        """Select fixed-point data using a boolean condition."""
+        return self._print_select(pe)
+
+    def print_Select_boolean(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+        """Select boolean data using a boolean condition."""
+        return self._print_select(pe)
+
+    def _print_select(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+        declarations, code = io.StringIO(), io.StringIO()
+        common.signal_declaration(declarations, "res_arith_0", self.type_str)
+        condition = (
+            "op_0 = '1'"
+            if pe.processes[0].operation.input(0).signal_type == SignalType.BOOLEAN
+            else "op_0 /= 0"
+        )
+        common.write(code, 1, f"res_arith_0 <= op_1 when {condition} else op_2;")
+        return [self._dt.wl], (declarations.getvalue(), code.getvalue())
+
+    # ------------------------------
     # Fixed-point operation printers
     # ------------------------------
+
+    def print_Constant_fixed_point_real(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        """Align a constant control word to the algorithm's binary point."""
+        declarations, code = io.StringIO(), io.StringIO()
+        entry = pe.control_table["value"]
+        extra = max(0, self.frac_bits - entry.frac_bits)
+        bits = entry.bits + extra
+        common.signal_declaration(
+            declarations, "res_arith_0", self.get_scalar_type(bits)
+        )
+        common.write(
+            code, 1, f"res_arith_0 <= shift_left(resize(value, {bits}), {extra});"
+        )
+        return [(entry.int_bits, entry.frac_bits + extra)], (
+            declarations.getvalue(),
+            code.getvalue(),
+        )
 
     def print_Input_fixed_point_real(self, pe: "ProcessingElement") -> tuple[str, str]:
         declarations, code = io.StringIO(), io.StringIO()
@@ -687,6 +1024,25 @@ class VhdlPrinter(Printer):
         wl: tuple[int, int],
         port_name: str,
     ) -> tuple[tuple[str, ...], CODE]:
+        if (
+            pe.processes[0].operation.output(0).signal_type == SignalType.INTEGER
+            and wl != self._dt.wl
+        ):
+            # Integer arithmetic wraps before any output shift, as it would in
+            # a fixed-width integer register. Preserve the existing pipelines.
+            declarations, code = io.StringIO(), io.StringIO()
+            target = f"integer_{port_name}"
+            common.signal_declaration(declarations, target, self.type_str)
+            common.write(
+                code, 1, f"{target} <= {sources[0]}({self.bits - 1} downto 0);"
+            )
+            scaled, (scale_declarations, scale_code) = self._print_scaled_value(
+                pe, control_name, (target,), self._dt.wl, port_name
+            )
+            return scaled, (
+                declarations.getvalue() + scale_declarations,
+                code.getvalue() + scale_code,
+            )
         entry = pe.control_table[control_name]
         shifts = sorted({int(value) for value in entry.values.values()})
         max_shift = max(shifts)
@@ -777,7 +1133,9 @@ class VhdlPrinter(Printer):
             inputs.append(scaled[0])
 
         common.write(code, 1, "-- Arithmetic: addition", start="\n")
-        common.signal_declaration(declarations, "tmp_res", signed_type(self.bits + 1))
+        common.signal_declaration(
+            declarations, "tmp_res", self.get_scalar_type(self.bits + 1)
+        )
         common.write(
             code,
             1,
@@ -1794,9 +2152,32 @@ class VhdlPrinter(Printer):
         self, wl: tuple[int, int], port_number: int | str, pe: "ProcessingElement"
     ) -> CODE:
         """Generate quantization and overflow code for a single output signal."""
+        if pe is not None:
+            inputs, outputs = pe.processes[0].operation.port_types
+            if (
+                next(iter(outputs or inputs), SignalType.ALGORITHM)
+                != SignalType.ALGORITHM
+            ):
+                return self._print_integer_cast(wl, port_number)
         wl_out, quant_code = self._print_quantization_signal(wl, port_number, pe)
         overflow_code = self._print_overflow_signal(wl_out, port_number, pe)
         return tuple(q + o for q, o in zip(quant_code, overflow_code, strict=True))
+
+    def _print_integer_cast(self, wl: tuple[int, int], port_number: int | str) -> CODE:
+        """Drop shifted bits and keep the low integer bits, modulo the width."""
+        declarations, code = io.StringIO(), io.StringIO()
+        target = f"res_overflow_{port_number}"
+        source = f"res_arith_{port_number}"
+        common.signal_declaration(declarations, target, self.type_str)
+        if self._dt.is_boolean:
+            common.write(code, 1, f"{target} <= {source};")
+            return declarations.getvalue(), code.getvalue()
+        if wl[0] >= self.bits:
+            value = f"{source}({wl[1] + self.bits - 1} downto {wl[1]})"
+        else:
+            value = f"resize({source}({sum(wl) - 1} downto {wl[1]}), {self.bits})"
+        common.write(code, 1, f"{target} <= {self.type_name}({value});")
+        return declarations.getvalue(), code.getvalue()
 
     def _print_quantization_signal(
         self, wl: tuple[int, int], port_number: int | str, pe: "ProcessingElement"

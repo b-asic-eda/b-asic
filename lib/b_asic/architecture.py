@@ -33,6 +33,7 @@ from b_asic._preferences import (
 )
 from b_asic.code_printer.vhdl import common
 from b_asic.code_printer.vhdl.util import schedule_time_type
+from b_asic.comparison_operations import Comparison
 from b_asic.data_type import DataType, _VhdlDataType
 from b_asic.operation import Operation
 from b_asic.port import InputPort, OutputPort
@@ -49,7 +50,11 @@ from b_asic.resources import (
     _ForwardBackwardTable,
     _sanitize_port_option,
 )
-from b_asic.signal_type import SignalType, _resolve_signal_types
+from b_asic.signal_type import (
+    SignalType,
+    _resolve_signal_types,
+    _signal_types_compatible,
+)
 from b_asic.special_operations import Input, Output
 from b_asic.utility_operations import DontCare, Sink
 from b_asic.utils import _fixed_point_bits
@@ -466,6 +471,7 @@ class Resource(HardwareBlock, ABC):
             if (
                 self.processes
                 and proc.operation.port_types != self.processes[0].operation.port_types
+                and not isinstance(proc.operation, Comparison)
             ):
                 raise TypeError("Incompatible signal types in processing element")
         else:
@@ -576,13 +582,9 @@ class ProcessingElement(Resource):
         accesses = set()
         for process in self.processes:
             op = process.operation
-            if (
-                tuple(
-                    tuple(resolved[p] for p in ports)
-                    for ports in (op.inputs, op.outputs)
-                )
-                != signature
-            ):
+            if tuple(
+                tuple(resolved[p] for p in ports) for ports in (op.inputs, op.outputs)
+            ) != signature and not isinstance(op, Comparison):
                 raise TypeError("Incompatible signal types in processing element")
             for ports, mapping in (
                 (op.inputs, op.input_port_mapping),
@@ -717,6 +719,7 @@ class ProcessingElement(Resource):
     ) -> None:
         from b_asic.code_printer.vhdl import memory_io  # noqa: PLC0415
 
+        dt = dt.for_resource(self)
         ports = [
             "clk : in std_logic",
             "en : in std_logic",
@@ -724,13 +727,15 @@ class ProcessingElement(Resource):
         ]
         ports += [f"{port} : in {vhdl_type}" for port, vhdl_type in control_ports]
         ports += [
-            f"p_{count}_in : in {dt.type_str}" for count in range(self.input_count)
+            f"p_{count}_in : in {dt.for_port(self, count).type_str}"
+            for count in range(self.input_count)
         ]
         if self.operation_type == Input:
             ports.extend(dt.get_input_port_declaration("p"))
 
         ports += [
-            f"p_{count}_out : out {dt.type_str}" for count in range(self.output_count)
+            f"p_{count}_out : out {dt.for_port(self, count, output=True).type_str}"
+            for count in range(self.output_count)
         ]
         if self.operation_type == Output:
             ports.extend(dt.get_output_port_declaration("p"))
@@ -743,13 +748,14 @@ class ProcessingElement(Resource):
     def write_signal_declarations(
         self, f: TextIO, dt: _VhdlDataType, indent: int = 1
     ) -> None:
+        dt = dt.for_resource(self)
         common.write(f, indent, f"-- {self.entity_name} signals")
         if self.operation_type != Input:
             for port_number in range(self.input_count):
                 common.signal_declaration(
                     f,
                     name=f"{self.entity_name}_{port_number}_in",
-                    signal_type=f"{dt.type_str}",
+                    signal_type=dt.for_port(self, port_number).type_str,
                     indent=indent,
                 )
         if self.operation_type != Output:
@@ -757,7 +763,7 @@ class ProcessingElement(Resource):
                 common.signal_declaration(
                     f,
                     name=f"{self.entity_name}_{port_number}_out",
-                    signal_type=f"{dt.type_str}",
+                    signal_type=dt.for_port(self, port_number, output=True).type_str,
                     indent=indent,
                 )
         common.blank(f)
@@ -774,6 +780,7 @@ class ProcessingElement(Resource):
     ) -> None:
         from b_asic.code_printer.vhdl import memory_io  # noqa: PLC0415
 
+        dt = dt.for_resource(self)
         port_mappings = [
             "clk => clk",
             f"en => {en_sig}",
@@ -917,10 +924,9 @@ class Memory(Resource):
             if type(process) is MemoryProcess:
                 continue
             for port in process.read_ports:
-                if (
-                    isinstance(port, (InputPort, MemoryInputPort))
-                    and port.signal_type != kind
-                ):
+                if isinstance(
+                    port, (InputPort, MemoryInputPort)
+                ) and not _signal_types_compatible(kind, port.signal_type):
                     raise TypeError("Memory read has incompatible signal types")
 
     def __iter__(self) -> Iterator[MemoryVariable]:
@@ -1072,6 +1078,7 @@ class Memory(Resource):
         control_ports=(),
         include_schedule_counter: bool = True,
     ) -> None:
+        dt = dt.for_resource(self)
         ports = [
             "clk : in std_logic",
             "en : in std_logic",
@@ -1093,6 +1100,7 @@ class Memory(Resource):
     def write_signal_declarations(
         self, f: TextIO, dt: DataType, indent: int = 1
     ) -> None:
+        dt = dt.for_resource(self)
         common.write(f, indent, f"-- {self.entity_name} signals")
         for port_number in range(self.input_count):
             common.signal_declaration(
@@ -1410,11 +1418,13 @@ of :class:`~b_asic.architecture.ProcessingElement`
 
         inputs = [pe for pe in self.processing_elements if pe.operation_type == Input]
         for pe in inputs:
-            ports.extend(dt.get_input_port_declaration(pe.entity_name))
+            ports.extend(dt.for_resource(pe).get_input_port_declaration(pe.entity_name))
 
         outputs = [pe for pe in self.processing_elements if pe.operation_type == Output]
         for pe in outputs:
-            ports.extend(dt.get_output_port_declaration(pe.entity_name))
+            ports.extend(
+                dt.for_resource(pe).get_output_port_declaration(pe.entity_name)
+            )
 
         for pe in self.processing_elements:
             ports.extend(memory_io.ports(pe, dt, pe.entity_name))
@@ -1453,7 +1463,7 @@ of :class:`~b_asic.architecture.ProcessingElement`
             port_mappings.append("en => tb_en")
         inputs = [pe for pe in self.processing_elements if pe.operation_type == Input]
         for pe in inputs:
-            if dt.is_complex:
+            if dt.for_resource(pe).is_complex:
                 port_mappings.append(
                     f"{pe.entity_name}_0_in_re => tb_{pe.entity_name}_0_in_re"
                 )
@@ -1466,7 +1476,7 @@ of :class:`~b_asic.architecture.ProcessingElement`
                 )
         outputs = [pe for pe in self.processing_elements if pe.operation_type == Output]
         for pe in outputs:
-            if dt.is_complex:
+            if dt.for_resource(pe).is_complex:
                 port_mappings.append(
                     f"{pe.entity_name}_0_out_re => tb_{pe.entity_name}_0_out_re"
                 )

@@ -6,7 +6,7 @@ Threshold gating with comparisons and shared selectors
 
 Process two samples per iteration. For each sample, compare it with a threshold
 and select either the sample or zero. A third output counts how many of the two
-samples exceeded the threshold. This gives algorithm and integer data
+samples exceeded the threshold. This gives algorithm, boolean, and integer data
 paths in one statically scheduled architecture.
 
 The two comparisons share one comparison PE and the two selects share one select
@@ -37,8 +37,8 @@ from b_asic import (
 # -------------------
 #
 # ``Comparison(">", ...)`` is the configurable equivalent of ``GreaterThan``.
-# Its inputs use the algorithm type, while its boolean result uses integer
-# storage so it can also feed the counter. A select consumes the condition on
+# Its inputs use the algorithm type, while its result uses boolean
+# storage and can also feed the integer counter. A select consumes the condition on
 # input 0 and algorithm values on inputs 1 and 2.
 # Both data branches are evaluated; only the selected value reaches the output.
 
@@ -99,7 +99,7 @@ print(actual)
 # The first condition is ready at cycle 2 and used by its
 # select at cycle 4. The second condition follows one cycle later. Integer
 # indicators are stored until the addition at cycle 6. These lifetimes exercise
-# both memory types.
+# all three memory types.
 
 for operation_type in (Comparison, Select, Addition):
     sfg.set_latency_of_type(operation_type, 1)
@@ -157,6 +157,7 @@ arch = Architecture(
 arch.validate_ports()
 assert {memory.signal_type for memory in memories} == {
     SignalType.ALGORITHM,
+    SignalType.BOOLEAN,
     SignalType.INTEGER,
 }
 for operation_type in (Comparison, Select):
@@ -164,8 +165,8 @@ for operation_type in (Comparison, Select):
 
 # %%
 # Inspect the mapping. Each PE signature lists its input and output types. In
-# particular, the shared select PE has an integer condition port and two algorithm
-# data ports; the shared comparator has algorithm inputs and an integer output.
+# particular, the shared select PE has a boolean condition port and two algorithm
+# data ports; the shared comparator has algorithm inputs and a boolean output.
 # Memories contain only one logical type, including the integer indicators.
 
 print("Processing element: inputs -> outputs; mapped operations")
