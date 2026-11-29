@@ -11,27 +11,30 @@ data paths; the algorithm's numeric representation is still selected separately
 using ``DataType``. Untyped graphs continue to default to algorithm data.
 
 ``LessThan``, ``LessThanOrEqual``, ``GreaterThan``, ``GreaterThanOrEqual``,
-``Equal``, and ``NotEqual`` return boolean signals. ``Comparison`` accepts the
+``Equal``, and ``NotEqual`` return boolean values. Their signals use boolean
+storage by default, or integer storage when required by a connected operation;
+false is zero and true is one. ``Comparison`` accepts the
 predicate as its first argument, either a ``ComparisonType`` enum member or one
 of ``"<"``, ``"<="``, ``">"``, ``">="``, ``"=="``, and ``"!="``. Equality supports
 complex values; ordered comparisons require real values. These operations do
 not overload Python object equality or ordering.
 
-``Select(condition, in0, in1)`` returns ``in0`` when its boolean condition is
-true, otherwise ``in1``. Both data branches execute under the static schedule.
+``Select(condition, in0, in1)`` accepts boolean or integer conditions and returns
+``in0`` when its condition is nonzero, otherwise ``in1``. Both data branches
+execute under the static schedule.
 The data inputs must have the same logical type, which is also the output type.
 
 For example, this graph selects positive input samples and counts them::
 
     from b_asic import (
-        Addition, BooleanToInteger, Constant, Delay, GreaterThan,
+        Addition, Constant, Delay, GreaterThan,
         Input, Output, Select, SFG, SignalType,
     )
 
     source = Input(signal_type=SignalType.ALGORITHM)
     positive = GreaterThan(source, Constant(0))
     state = Delay(initial_value=0)
-    count = Addition(state, BooleanToInteger(positive))
+    count = Addition(state, positive)
     state <<= count
     selected = Select(positive, source, Constant(0))
     graph = SFG([source], [Output(selected), Output(count)])
@@ -47,7 +50,8 @@ typed memories, and interconnect multiplexers, see
 Interfaces, constants, delays, and selectors propagate constraints in both
 directions, including through feedback and nested graphs. Addition, subtraction,
 negation, and constant multiplication accept algorithm or integer data.
-``BooleanToInteger`` explicitly converts false/true to integer zero/one.
+Comparison results can feed integer arithmetic directly, including when the
+same result also controls a selector.
 Python integer constants remain algorithm data unless constrained by their
 connections or an explicit ``signal_type`` argument. Boolean constants and reset
 values must be zero or one; integer constants and reset values must be integral.

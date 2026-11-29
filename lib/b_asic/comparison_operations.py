@@ -24,7 +24,6 @@ if TYPE_CHECKING:
     from b_asic.utility_operations import Sink
 
 __all__ = [
-    "BooleanToInteger",
     "Comparison",
     "ComparisonType",
     "Equal",
@@ -70,7 +69,9 @@ class Comparison(AbstractOperation):
 
     The optional input sources, name, latency, latency_offsets and execution_time
     follow the conventions of the other binary operations. Numeric representation
-    settings never quantize the boolean output.
+    settings never quantize the boolean output. The output uses boolean storage
+    by default, or integer storage when required by its consumers (false is zero
+    and true is one).
     """
 
     _polymorphic_signal_types = frozenset()
@@ -119,7 +120,7 @@ class Comparison(AbstractOperation):
             choices.remove(SignalType.BOOLEAN)
         return [
             (tuple(self.inputs), choices),
-            (tuple(self.outputs), {SignalType.BOOLEAN}),
+            (tuple(self.outputs), {SignalType.BOOLEAN, SignalType.INTEGER}),
         ]
 
     def evaluate(self, a, b, data_type=None) -> bool:
@@ -209,8 +210,9 @@ class Select(AbstractOperation):
     """
     Select ``in0`` when condition is true, otherwise ``in1``.
 
-    The condition is boolean; the two data inputs and output share one inferred
-    logical type. Both data branches are evaluated and statically scheduled.
+    The condition uses boolean or integer storage; zero is false and nonzero is
+    true. The two data inputs and output share one inferred logical type. Both
+    data branches are evaluated and statically scheduled.
     """
 
     _polymorphic_signal_types = frozenset()
@@ -241,49 +243,12 @@ class Select(AbstractOperation):
 
     def _signal_type_constraints(self):
         return [
-            ((self.input(0),), {SignalType.BOOLEAN}),
+            ((self.input(0),), {SignalType.BOOLEAN, SignalType.INTEGER}),
             ((self.input(1), self.input(2), self.output(0)), set(SignalType)),
         ]
 
     def evaluate(self, condition, a, b, data_type=None) -> Num:
         return a if condition else b
-
-
-class BooleanToInteger(AbstractOperation):
-    """Convert false to integer zero and true to integer one."""
-
-    _polymorphic_signal_types = frozenset()
-
-    def __init__(
-        self,
-        in0: SignalSourceProvider | None = None,
-        name: Name = "",
-        latency: int | None = None,
-        latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
-    ) -> None:
-        super().__init__(
-            1,
-            1,
-            name=name,
-            input_sources=[in0],
-            latency=latency,
-            latency_offsets=latency_offsets,
-            execution_time=execution_time,
-        )
-
-    @classmethod
-    def type_name(cls) -> TypeName:
-        return TypeName("booltoint")
-
-    def _signal_type_constraints(self):
-        return [
-            (tuple(self.inputs), {SignalType.BOOLEAN}),
-            (tuple(self.outputs), {SignalType.INTEGER}),
-        ]
-
-    def evaluate(self, a, data_type=None) -> int:
-        return int(bool(a))
 
 
 class ReplaceZero(_RealValuedOperation):

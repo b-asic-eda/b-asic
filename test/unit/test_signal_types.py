@@ -8,7 +8,6 @@ import pytest
 from b_asic import (
     SFG,
     Addition,
-    BooleanToInteger,
     Comparison,
     ComparisonType,
     Constant,
@@ -88,7 +87,7 @@ def _counter():
     source = Input(signal_type=SignalType.ALGORITHM)
     condition = GreaterThan(source, Constant(0))
     state = Delay(initial_value=0)
-    count = Addition(state, BooleanToInteger(condition))
+    count = Addition(state, condition)
     state <<= count
     selected = Select(condition, source, Constant(-1))
     return SFG([source], [Output(count), Output(selected), Output(condition)])
@@ -100,11 +99,34 @@ def test_counter_feedback_and_simulation(simulation_type):
     graph.validate_signal_types()
     assert graph.output(0).signal_type is SignalType.INTEGER
     assert graph.output(1).signal_type is SignalType.ALGORITHM
-    assert graph.output(2).signal_type is SignalType.BOOLEAN
+    assert graph.output(2).signal_type is SignalType.INTEGER
     assert graph.find_by_type(Delay)[0].input(0).signal_type is SignalType.INTEGER
     simulation = simulation_type(graph, [[2, -2, 3, 0]])
     simulation.run()
     assert list(simulation.results[graph.output_operations[0].graph_id]) == [1, 1, 2, 2]
+
+
+@pytest.mark.parametrize(
+    "cls", [LessThan, LessThanOrEqual, GreaterThan, GreaterThanOrEqual, Equal, NotEqual]
+)
+def test_comparison_integer_storage(cls):
+    source = Input(signal_type=SignalType.ALGORITHM)
+    condition = cls(source, Constant(0))
+    stored = Delay(condition, initial_value=0, signal_type=SignalType.INTEGER)
+    graph = SFG([source], [Output(stored)])
+    assert graph.find_by_type(cls)[0].output(0).signal_type is SignalType.INTEGER
+    namespace = {}
+    exec(sfg_to_python(graph), namespace)
+    restored = namespace["prop"]["name"]
+    assert restored.output(0).signal_type is SignalType.INTEGER
+    assert restored.find_by_type(cls)[0].output(0).signal_type is SignalType.INTEGER
+
+
+@pytest.mark.parametrize("value", [0, 1, -1, 2])
+def test_select_integer_condition(value):
+    condition = Input(signal_type=SignalType.INTEGER)
+    graph = SFG([condition], [Output(Select(condition, Constant(3), Constant(4)))])
+    assert graph.evaluate_outputs([value]) == [3 if value else 4]
 
 
 @pytest.mark.parametrize("general", [False, True])
