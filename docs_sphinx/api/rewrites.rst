@@ -62,13 +62,21 @@ or invalidated matches do not produce application messages.
 Node compatibility checks are cached within each search, including built-in
 coefficient and shift matching. Each search starts with a fresh cache, so later
 passes and calls observe changes to operation parameters and connections.
+Each rule retains its validated pattern's node and boundary maps and required
+operation counts. Its pattern network is built lazily once and frozen;
+specialized searches that only bind matches do not build it. Built-in rule
+factories and replacement builders live in the private ``_rewrite_rules`` module.
 Before constructing a matcher, rules are skipped if their exact operation types
 and required counts are unavailable in ``within``, or no eligible ``target``
 has the anchor's type. This check runs afresh on every pass, so rules become
 eligible when earlier replacements introduce the required operation types.
 For default and built-in node predicates, compatible candidates are filtered
 before structural checks, and boundary source ports are checked as partial
-matches grow. All valid commutative input orders remain available. Unguarded
+matches grow. Boundary bindings are extended incrementally, rejecting
+inconsistent input orders before exploring later operations. All valid
+commutative input orders remain available in their original order. Host
+candidates are indexed by exact operation type within each search, so
+candidate filtering skips unrelated types. Unguarded
 rules using these predicates start matching from their anchor. Custom
 ``node_match`` callbacks retain their original traversal and uncached evaluation;
 guarded rules retain their traversal order and evaluate conditions on complete
