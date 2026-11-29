@@ -92,8 +92,19 @@ Both arithmetic branches execute in the resulting SFG; selection chooses their
 result. Conditions do not guard invalid arithmetic or provide short-circuit
 evaluation. For example, ``x != 0 ? 1 / x : 0`` can still raise division by zero
 in Python simulation. Runtime loops, switches, exceptions, and other side
-effects remain unsupported. Branched functions may write persistent state;
-external output-array writes must reduce to single-block select expressions.
+effects remain unsupported. Constant-address array loads and stores can cross
+acyclic branches. The importer tracks each element's current value and merges
+different incoming values using selectors. A store after a merge, such as
+``sum[i] = s``, uses the merged scalar directly. Later loads see the latest
+stored value, including sequential in-place updates such as
+``A[i + 1] = A[i] + q * q * q``.
+
+On a branch without a store, an ``inout`` element retains its invocation input,
+or the most recent preceding store; persistent state retains its previous
+value. An ``output`` element has no initial input value: analysis must prove it
+has been written on every incoming control-flow path before a load and on every
+return path if it is exposed as an output. Otherwise the import is rejected;
+use ``inout`` when preserving an incoming value is intended.
 
 Clang may keep branches around larger arithmetic expressions instead of emitting
 ``select`` instructions. Its branch-folding cost threshold can be raised through
@@ -107,10 +118,9 @@ Clang may keep branches around larger arithmetic expressions instead of emitting
         infer_arrays=True,
     )
 
-This compiler-specific option can help conditional polynomial array updates.
-It does not guarantee branch elimination: if branches remain, external array
-stores are still rejected. As with other selectors, both arithmetic paths
-execute in the resulting SFG.
+This compiler-specific option can reduce remaining branches, but is not required
+for acyclic array updates and does not guarantee branch elimination. As with
+other selectors, both arithmetic paths execute in the resulting SFG.
 
 C++ and constexpr
 -----------------

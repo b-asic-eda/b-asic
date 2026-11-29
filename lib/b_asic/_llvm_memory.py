@@ -258,11 +258,50 @@ class _ArrayContext:
             }:
                 raise _UnsupportedMemory(f"Unsupported stored value: {operands[0]}.")
             self.written.add(address)
-        elif array.role == "output" and address not in self.written:
-            raise _UnsupportedMemory(
-                f"Output array {name}[{index}] is read before it is written."
-            )
         self.accesses[inst] = address
+
+    def validate_paths(
+        self,
+        blocks: Sequence["ValueRef"],
+        successors: Mapping["ValueRef", Sequence["ValueRef"]],
+    ) -> None:
+        """Prove output loads and final values are initialized on every CFG path."""
+        predecessors = {block: [] for block in blocks}
+        for block, targets in successors.items():
+            for target in targets:
+                predecessors[target].append(block)
+        initialized = {}
+        exits = []
+        for block in blocks:
+            incoming = [initialized.get(pred, set()) for pred in predecessors[block]]
+            written = set.intersection(*incoming) if incoming else set()
+            for inst in block.instructions:
+                if inst not in self.accesses:
+                    continue
+                address = self.accesses[inst]
+                if inst.opcode == "store":
+                    written.add(address)
+                elif (
+                    self.arrays[address[0]].role == "output" and address not in written
+                ):
+                    self.issues.append(
+                        f"Output array {address[0]}[{address[1]}] is read before it is "
+                        "written on every incoming path."
+                    )
+            initialized[block] = written
+            if list(block.instructions)[-1].opcode == "ret":
+                exits.append(written)
+        required = {
+            address
+            for address in self.written
+            if self.arrays[address[0]].role == "output"
+        }
+        for address in sorted(required):
+            if any(address not in written for written in exits):
+                self.issues.append(
+                    f"Output array {address[0]}[{address[1]}] is not written on every "
+                    "return path; use an inout array to preserve its input value."
+                )
 
     def create_inputs(
         self,
