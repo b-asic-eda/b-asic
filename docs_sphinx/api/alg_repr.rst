@@ -17,3 +17,4 @@ representations, such as state-space and transfer functions.
     port.rst
     state_space.rst
     transfer_function.rst
+    symbolic.rst

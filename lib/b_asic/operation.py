@@ -29,7 +29,11 @@ from b_asic.signal_type import SignalType, _resolve_signal_types
 from b_asic.types import Num, ShapeCoordinates
 
 if TYPE_CHECKING:
+    import sympy as sp
+    from sympy.logic.boolalg import Boolean
+
     from b_asic.sfg import SFG
+    from b_asic.symbolic import SymbolicContext
     from b_asic.utility_operations import Sink
 
 
@@ -114,15 +118,40 @@ class Operation(GraphComponent, SignalSourceProvider):
 
     def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
         """
-        Return a Lean real expression for one output using rendered input terms.
+        Return a Lean expression for one output using rendered input terms.
 
         Override in operations that support Lean export. The SFG exporter handles
         traversal, shared bindings, inputs, and delay state; this method renders
         only the operation applied to *inputs* in port order. *output_index*
         selects the output for operations with multiple outputs.
+        Comparison hooks return propositions; the exporter keeps predicates for
+        Select conditions and converts them to 0/1 real indicators for data use.
         """
         raise NotImplementedError(
             f"Lean export does not support {type(self).__name__} ({self.graph_id})."
+        )
+
+    def _sympy(
+        self,
+        inputs: Sequence["sp.Expr | Boolean"],
+        output_index: int,
+        context: "SymbolicContext",
+    ) -> "sp.Expr | Boolean":
+        """
+        Return one output expression for symbolic inputs in port order.
+
+        Override to support symbolic SFG export. The exporter handles graph
+        traversal and delay state. Use ``context.sp`` for SymPy operations and
+        ``context.number(value)`` for numerical parameters. Composite operations
+        without a hook are expanded through ``to_sfg()`` when possible.
+        Real-valued modes describe the operand domain; they should not insert
+        real-part projections in the symbolic expression.
+        Comparison hooks may return a SymPy Boolean predicate. Predicates are
+        retained for Select conditions and represented by 0/1 Piecewise values
+        when used as numerical data or graph outputs.
+        """
+        raise NotImplementedError(
+            f"SymPy export does not support {type(self).__name__} ({self.graph_id})."
         )
 
     @abstractmethod

@@ -93,6 +93,9 @@ class R2Butterfly(AbstractOperation):
         operator = "+" if output_index == 0 else "-"
         return f"({inputs[0]} {operator} {inputs[1]})"
 
+    def _sympy(self, inputs, output_index, context):
+        return inputs[0] + inputs[1] if output_index == 0 else inputs[0] - inputs[1]
+
     def evaluate(self, a, b, data_type=None) -> Num:
         res = a + b, a - b
         return (

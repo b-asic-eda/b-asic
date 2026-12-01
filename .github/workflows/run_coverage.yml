@@ -49,7 +49,7 @@ jobs:
           git fetch --tags
           export CPPFLAGS='-O0 --coverage -fprofile-abs-path'
           if [ "${{ matrix.optional-dependencies }}" = "true" ]; then
-            python -m pip install --no-build-isolation -v --editable '.[cp,llvm]'
+            python -m pip install --no-build-isolation -v --editable '.[cp,llvm,symbolic]'
           else
             python -m pip install --no-deps --no-build-isolation -v --editable .
           fi

@@ -24,10 +24,10 @@ Clang, or MSVC. Pip installs the Python build requirements automatically.
 
 Choose optional extras for the features you use. They can be combined in one
 installation; for example, this enables the PySide6 GUIs, constraint-programming
-schedulers, and LLVM import:
+schedulers, LLVM import, and symbolic analysis:
 
 ```bash
-python -m pip install "b-asic[pyside6,cp,llvm] @ git+https://github.com/b-asic-eda/b-asic.git"
+python -m pip install "b-asic[pyside6,cp,llvm,symbolic] @ git+https://github.com/b-asic-eda/b-asic.git"
 ```
 
 | Extra           | Features and Python dependencies                                                                                           |
@@ -36,6 +36,7 @@ python -m pip install "b-asic[pyside6,cp,llvm] @ git+https://github.com/b-asic-e
 | `pyside6`       | GUI support using PySide6. Choose either this or `pyqt6`.                                                                  |
 | `cp`            | Constraint-programming schedulers and resource assignment using CPMpy, OR-Tools, and compatible HiGHS bindings.            |
 | `llvm`          | LLVM IR import and C/C++ frontends using llvmlite. Clang is needed to compile C/C++.                                       |
+| `symbolic`      | Symbolic SFG equations, state-space models, and transfer matrices using SymPy.                                             |
 | `hdl`           | HDL testbench and simulation tools: cocotb and VUnit.                                                                      |
 | `test`          | pytest, coverage, Qt testing, timeout, virtual-display, and parallel-test plugins. Add a Qt binding to run the full suite. |
 | `test_optional` | Additional HDL test dependencies; currently the same packages as `hdl`.                                                    |
@@ -75,7 +76,7 @@ For a development checkout with GUI, test, and documentation dependencies:
 git clone https://github.com/b-asic-eda/b-asic.git
 cd b-asic
 python -m pip install meson-python ninja setuptools_scm
-python -m pip install --no-build-isolation --editable ".[dev,test,doc,pyqt6,llvm]"
+python -m pip install --no-build-isolation --editable ".[dev,test,doc,pyqt6,llvm,symbolic]"
 pre-commit install
 pytest
 python -m sphinx -b html docs_sphinx public

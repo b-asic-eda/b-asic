@@ -4,15 +4,29 @@ from fractions import Fraction
 
 import pytest
 
+from b_asic.comparison_operations import (
+    Comparison,
+    Equal,
+    GreaterThan,
+    GreaterThanOrEqual,
+    LessThan,
+    LessThanOrEqual,
+    NotEqual,
+    ReplaceZero,
+    Select,
+)
 from b_asic.core_operations import (
+    MAD,
     Absolute,
     Addition,
     AddSub,
     Comparator,
     Constant,
     ConstantMultiplication,
+    CopySign,
     ImaginaryMultiplication,
     Negation,
+    ReciprocalSquareRoot,
     SquareRoot,
     Subtraction,
 )
@@ -20,7 +34,120 @@ from b_asic.fft_operations import R2Butterfly
 from b_asic.operation import AbstractOperation, Operation
 from b_asic.sfg import SFG
 from b_asic.special_operations import Delay, Input, Output
+from b_asic.utility_operations import DontCare
 from b_asic.wdf_operations import SymmetricTwoportAdaptor
+
+
+def test_lean_copy_sign_uses_second_input_sign_and_first_input_magnitude():
+    a, b = Input(), Input()
+    assert SFG([a, b], Output(CopySign(a, b))).to_lean() == (
+        "fun (x0 : Real) (x1 : Real) =>\n"
+        "  let v0 : Real := (if x1 < (0 : Real) then -(abs x0) else (abs x0))\n"
+        "  v0"
+    )
+
+
+@pytest.mark.parametrize("real_valued", [None, True])
+def test_lean_reciprocal_square_root(real_valued):
+    u = Input()
+    assert SFG(
+        u, Output(ReciprocalSquareRoot(u, real_valued=real_valued))
+    ).to_lean() == ("fun (x0 : Real) =>\n  let v0 : Real := (1 / (Real.sqrt x0))\n  v0")
+
+
+@pytest.mark.parametrize("operation_type", [CopySign, ReciprocalSquareRoot])
+def test_lean_new_hooks_generate_noncomputable_state_updates(operation_type):
+    operation = operation_type()
+    inputs = [Input() for _ in operation.inputs]
+    for port, source in zip(operation.inputs, inputs, strict=True):
+        port.connect(source)
+    result = SFG(inputs, Output(Delay(operation))).to_lean()
+    assert "noncomputable def step " in result
+
+
+def test_lean_unused_dontcare_is_removed_by_composite_expansion(monkeypatch):
+    def unexpected_evaluation(*args, **kwargs):
+        raise AssertionError("DontCare must not be evaluated during Lean conversion")
+
+    monkeypatch.setattr(DontCare, "evaluate", unexpected_evaluation)
+    a, b = Input(), Input()
+    result = SFG([a, b], Output(MAD(a, b, DontCare(), do_add=False))).to_lean()
+    assert "(x0 * x1)" in result
+    assert "DontCare" not in result
+
+
+def test_lean_rejects_a_referenced_dontcare():
+    with pytest.raises(NotImplementedError, match="DontCare"):
+        SFG(outputs=Output(DontCare())).to_lean()
+
+
+@pytest.mark.parametrize(
+    ("predicate", "operation_type", "lean_predicate"),
+    [
+        ("<", LessThan, "<"),
+        ("<=", LessThanOrEqual, "≤"),
+        (">", GreaterThan, ">"),
+        (">=", GreaterThanOrEqual, "≥"),
+        ("==", Equal, "="),
+        ("!=", NotEqual, "≠"),
+    ],
+)
+def test_lean_comparisons_and_select(predicate, operation_type, lean_predicate):
+    for fixed in (False, True):
+        a, b = Input(), Input()
+        condition = operation_type(a, b) if fixed else Comparison(predicate, a, b)
+        graph = SFG([a, b], [Output(Select(condition, a, b)), Output(condition)])
+        result = graph.to_lean()
+        assert result == (
+            "fun (x0 : Real) (x1 : Real) =>\n"
+            f"  let v0 : Prop := (x0 {lean_predicate} x1)\n"
+            "  let v1 : Real := (if v0 then x0 else x1)\n"
+            "  (v1, (if v0 then (1 : Real) else (0 : Real)))"
+        )
+
+
+def test_lean_select_with_nested_comparison_subclass():
+    class CustomComparison(LessThan):
+        pass
+
+    a, b = Input(), Input()
+    inner = SFG([a, b], Output(CustomComparison(a, b)))
+    x, y = Input(), Input()
+    result = SFG([x, y], Output(Select(inner(x, y), x, y))).to_lean()
+    assert "let v0 : Prop := (x0 < x1)" in result
+    assert "let v1 : Real := (if v0 then x0 else x1)" in result
+
+
+@pytest.mark.parametrize("value", [2, Fraction(2, 3)])
+def test_lean_replace_zero(value):
+    u = Input()
+    literal = "(2 : Real)" if value == 2 else "(2 / 3 : Real)"
+    assert SFG(u, Output(ReplaceZero(value, u))).to_lean() == (
+        "fun (x0 : Real) =>\n"
+        f"  let v0 : Real := (if x0 = (0 : Real) then {literal} else x0)\n"
+        "  v0"
+    )
+
+
+def test_lean_conditional_state_updates():
+    u = Input()
+    delay = Delay(initial_value=-1)
+    value = Select(LessThan(delay, Constant(0)), u, -u)
+    delay.input(0).connect(value)
+    result = SFG(u, Output(value)).to_lean()
+    assert (
+        "noncomputable def step (state : State) (x0 : Real) : Real \u00d7 State :="
+        in result
+    )
+    assert " : Prop := (state.s0 < " in result
+    assert "(if " in result
+    assert result.endswith("(v3, { s0 := v3 })")
+
+
+def test_lean_rejects_noncomparison_select_condition():
+    u = Input()
+    with pytest.raises(NotImplementedError, match="Comparison"):
+        SFG(u, Output(Select(Constant(1), u, -u))).to_lean()
 
 
 def test_lean_shared_arithmetic_and_interface_order():
