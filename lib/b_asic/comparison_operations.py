@@ -13,6 +13,7 @@ from b_asic.core_operations import (
     Min,
     Multiplication,
     Subtraction,
+    _lean_literal,
     _RealValuedOperation,
 )
 from b_asic.operation import AbstractOperation, _ComplexPair
@@ -72,6 +73,9 @@ class Comparison(AbstractOperation):
     settings never quantize the boolean output. The output uses boolean storage
     by default, or integer storage when required by its consumers (false is zero
     and true is one).
+
+    Symbolic and Lean export retain the predicate for Select conditions and use
+    0/1 indicators when the comparison is exposed as numerical data.
     """
 
     _polymorphic_signal_types = frozenset()
@@ -100,6 +104,28 @@ class Comparison(AbstractOperation):
     @classmethod
     def type_name(cls) -> TypeName:
         return TypeName("cmp")
+
+    def _sympy(self, inputs, output_index, context):
+        predicate = {
+            ComparisonType.LESS_THAN: context.sp.Lt,
+            ComparisonType.LESS_THAN_OR_EQUAL: context.sp.Le,
+            ComparisonType.GREATER_THAN: context.sp.Gt,
+            ComparisonType.GREATER_THAN_OR_EQUAL: context.sp.Ge,
+            ComparisonType.EQUAL: context.sp.Eq,
+            ComparisonType.NOT_EQUAL: context.sp.Ne,
+        }[self.comparison_type]
+        return predicate(*inputs)
+
+    def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
+        predicate = {
+            ComparisonType.LESS_THAN: "<",
+            ComparisonType.LESS_THAN_OR_EQUAL: "≤",
+            ComparisonType.GREATER_THAN: ">",
+            ComparisonType.GREATER_THAN_OR_EQUAL: "≥",
+            ComparisonType.EQUAL: "=",
+            ComparisonType.NOT_EQUAL: "≠",
+        }[self.comparison_type]
+        return f"({inputs[0]} {predicate} {inputs[1]})"
 
     @property
     def comparison_type(self) -> ComparisonType:
@@ -213,6 +239,9 @@ class Select(AbstractOperation):
     The condition uses boolean or integer storage; zero is false and nonzero is
     true. The two data inputs and output share one inferred logical type. Both
     data branches are evaluated and statically scheduled.
+
+    SymPy and Lean export assume the condition comes from a Comparison or
+    subclass, using Piecewise and an if expression, respectively.
     """
 
     _polymorphic_signal_types = frozenset()
@@ -240,6 +269,14 @@ class Select(AbstractOperation):
     @classmethod
     def type_name(cls) -> TypeName:
         return TypeName("select")
+
+    def _sympy(self, inputs, output_index, context):
+        condition, when_true, when_false = inputs
+        return context.sp.Piecewise((when_true, condition), (when_false, True))
+
+    def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
+        condition, when_true, when_false = inputs
+        return f"(if {condition} then {when_true} else {when_false})"
 
     def _signal_type_constraints(self):
         return [
@@ -309,6 +346,17 @@ class ReplaceZero(_RealValuedOperation):
     @classmethod
     def type_name(cls) -> TypeName:
         return TypeName("replacezero")
+
+    def _sympy(self, inputs, output_index, context):
+        value = self.value.real if self.real_valued else self.value
+        return context.sp.Piecewise(
+            (context.number(value), context.sp.Eq(inputs[0], 0)),
+            (inputs[0], True),
+        )
+
+    def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
+        value = self.value.real if self.real_valued else self.value
+        return f"(if {inputs[0]} = (0 : Real) then {_lean_literal(value)} else {inputs[0]})"
 
     @property
     def value(self) -> Num:

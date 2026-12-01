@@ -147,6 +147,11 @@ class SymmetricTwoportAdaptor(_Adaptor):
     def type_name(cls) -> TypeName:
         return TypeName("sym2p")
 
+    def _sympy(self, inputs, output_index, context):
+        a, b = inputs
+        correction = context.coefficient(self) * (b - a)
+        return (b if output_index == 0 else a) + correction
+
     def evaluate(self, a, b, data_type=None) -> Num:
         tmp = self.value * (b - a)
         res = b + tmp, a + tmp
@@ -244,6 +249,12 @@ class SeriesTwoportAdaptor(_Adaptor):
     @classmethod
     def type_name(cls) -> TypeName:
         return TypeName("ser2p")
+
+    def _sympy(self, inputs, output_index, context):
+        a, b = inputs
+        total = a + b
+        first = a - context.coefficient(self) * total
+        return first if output_index == 0 else -(total + first)
 
     def evaluate(self, a, b, data_type=None):
         s = a + b
@@ -344,6 +355,12 @@ class ParallelTwoportAdaptor(_Adaptor):
     def type_name(cls) -> TypeName:
         return TypeName("par2p")
 
+    def _sympy(self, inputs, output_index, context):
+        a, b = inputs
+        difference = b - a
+        second = b - context.coefficient(self) * difference
+        return second + difference if output_index == 0 else second
+
     def evaluate(self, a, b, data_type=None):
         s = b - a
         val = self.value
@@ -439,6 +456,13 @@ class SeriesThreeportAdaptor(_Adaptor):
     def type_name(cls) -> TypeName:
         return TypeName("ser3p")
 
+    def _sympy(self, inputs, output_index, context):
+        a, b, c = inputs
+        total = a + b + c
+        first = a - context.coefficient(self, 0) * total
+        second = b - context.coefficient(self, 1) * total
+        return (first, second, -(first + second + total))[output_index]
+
     def evaluate(self, a, b, c, data_type=None):
         s = a + b + c
         val0, val1 = self.value
@@ -527,6 +551,12 @@ class ReflectionFreeSeriesThreeportAdaptor(_Adaptor):
     @classmethod
     def type_name(cls) -> TypeName:
         return TypeName("rfs3p")
+
+    def _sympy(self, inputs, output_index, context):
+        a, b, c = inputs
+        total = a + c
+        first = a - context.coefficient(self) * (b + total)
+        return (first, -total, -(first + b))[output_index]
 
     def evaluate(self, a, b, c, data_type=None):
         s = a + c
@@ -623,6 +653,17 @@ class ParallelThreePortAdaptor(_Adaptor):
     def type_name(cls) -> TypeName:
         return TypeName("par3p")
 
+    def _sympy(self, inputs, output_index, context):
+        a, b, c = inputs
+        difference0 = c - a
+        difference1 = c - b
+        third = (
+            c
+            - context.coefficient(self, 0) * difference0
+            - context.coefficient(self, 1) * difference1
+        )
+        return (third + difference0, third + difference1, third)[output_index]
+
     def evaluate(self, a, b, c, data_type=None):
         val0, val1 = self.value
         difference0 = c - a
@@ -706,6 +747,12 @@ class ReflectionFreeParallelThreePortAdaptor(_Adaptor):
     @classmethod
     def type_name(cls) -> TypeName:
         return TypeName("rfp3p")
+
+    def _sympy(self, inputs, output_index, context):
+        a, b, c = inputs
+        product = context.coefficient(self) * (a - c)
+        second = c + product
+        return (second + b - a, second, b + product)[output_index]
 
     def evaluate(self, a, b, c, data_type=None):
         product = self.value * (a - c)

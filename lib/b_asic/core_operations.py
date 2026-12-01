@@ -22,7 +22,10 @@ from b_asic.types import Num, ShapeCoordinates
 from b_asic.utils import _fixed_point_bits, float_to_csd
 
 if TYPE_CHECKING:
+    import sympy as sp
+
     from b_asic.sfg import SFG
+    from b_asic.symbolic import SymbolicContext
     from b_asic.utility_operations import Sink
 
 
@@ -109,6 +112,21 @@ def _lean_add_sub(
     return result
 
 
+def _sympy_add_sub(
+    operation: "Addition | Subtraction | AddSub",
+    inputs: Sequence["sp.Expr"],
+    is_add: bool,
+    context: "SymbolicContext",
+) -> "sp.Expr":
+    """Apply ideal power-of-two scaling and optional imaginary multiplication."""
+    two = context.sp.Integer(2)
+    left = inputs[0] * two ** (-operation.in0_scale)
+    right = inputs[1] * two ** (-operation.in1_scale)
+    if operation.mul_j:
+        right *= context.sp.I
+    return (left + right if is_add else left - right) * two ** (-operation.out0_scale)
+
+
 class _RealValuedOperation(AbstractOperation):
     """Store the real-arithmetic assumption separately from operation parameters."""
 
@@ -191,6 +209,9 @@ class Constant(AbstractOperation):
 
     def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
         return _lean_literal(self.value)
+
+    def _sympy(self, inputs, output_index, context):
+        return context.coefficient(self)
 
     def evaluate(self, data_type=None) -> Num:
         value = self.value
@@ -332,6 +353,9 @@ class Negation(AbstractOperation):
     def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
         return f"(-{inputs[0]})"
 
+    def _sympy(self, inputs, output_index, context):
+        return -inputs[0]
+
     def _expr(self, recursive: bool = False) -> str:
         inputs = self._get_input_representations(recursive)
         return f"-{inputs[0]}"
@@ -471,6 +495,9 @@ class Addition(AbstractOperation):
     @classmethod
     def type_name(cls) -> TypeName:
         return TypeName("add")
+
+    def _sympy(self, inputs, output_index, context):
+        return _sympy_add_sub(self, inputs, True, context)
 
     def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
         if self.mul_j:
@@ -757,6 +784,9 @@ class Subtraction(AbstractOperation):
     @classmethod
     def type_name(cls) -> TypeName:
         return TypeName("sub")
+
+    def _sympy(self, inputs, output_index, context):
+        return _sympy_add_sub(self, inputs, False, context)
 
     def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
         if self.mul_j:
@@ -1053,6 +1083,9 @@ class AddSub(AbstractOperation):
     def type_name(cls) -> TypeName:
         return TypeName("addsub")
 
+    def _sympy(self, inputs, output_index, context):
+        return _sympy_add_sub(self, inputs, self.is_add, context)
+
     def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
         if self.mul_j:
             return super()._lean(inputs, output_index)
@@ -1313,6 +1346,9 @@ class Multiplication(AbstractOperation):
     def type_name(cls) -> TypeName:
         return TypeName("mul")
 
+    def _sympy(self, inputs, output_index, context):
+        return inputs[0] * inputs[1]
+
     def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
         return f"({inputs[0]} * {inputs[1]})"
 
@@ -1457,6 +1493,9 @@ class Division(_RealValuedOperation):
     @classmethod
     def type_name(cls) -> TypeName:
         return TypeName("div")
+
+    def _sympy(self, inputs, output_index, context):
+        return inputs[0] / inputs[1]
 
     def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
         return f"({inputs[0]} / {inputs[1]})"
@@ -1618,6 +1657,9 @@ class Min(AbstractOperation):
     def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
         return f"(min {inputs[0]} {inputs[1]})"
 
+    def _sympy(self, inputs, output_index, context):
+        return context.sp.Min(*inputs)
+
     def evaluate(self, a, b, data_type=None) -> Num:
         if isinstance(a, complex) or isinstance(b, complex):
             raise ValueError("core_operations.Min does not support complex numbers.")
@@ -1710,6 +1752,9 @@ class Max(AbstractOperation):
     def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
         return f"(max {inputs[0]} {inputs[1]})"
 
+    def _sympy(self, inputs, output_index, context):
+        return context.sp.Max(*inputs)
+
     def evaluate(self, a, b, data_type=None) -> Num:
         if isinstance(a, complex) or isinstance(b, complex):
             raise ValueError("core_operations.Max does not support complex numbers.")
@@ -1800,6 +1845,10 @@ class Comparator(AbstractOperation):
     def type_name(cls) -> TypeName:
         return TypeName("cmp")
 
+    def _sympy(self, inputs, output_index, context):
+        function = context.sp.Min if output_index == 0 else context.sp.Max
+        return function(*inputs)
+
     def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
         function = "min" if output_index == 0 else "max"
         return f"({function} {inputs[0]} {inputs[1]})"
@@ -1854,6 +1903,11 @@ class CopySign(AbstractOperation):
 
     Signed zeros follow :func:`math.copysign`. Complex inputs are unsupported.
 
+    SymPy and Lean export model real arithmetic: the result is negative when
+    the sign input is less than zero and positive otherwise. Both signed zeros
+    select the positive magnitude in these representations. Numerical
+    simulation retains the signed-zero behavior of ``math.copysign``.
+
     Parameters
     ----------
     in0, in1 : SignalSourceProvider, optional
@@ -1891,6 +1945,17 @@ class CopySign(AbstractOperation):
     @classmethod
     def type_name(cls) -> TypeName:
         return TypeName("copysign")
+
+    def _sympy(self, inputs, output_index, context):
+        magnitude = context.sp.Abs(inputs[0])
+        return context.sp.Piecewise(
+            (-magnitude, context.sp.Lt(inputs[1], 0)),
+            (magnitude, True),
+        )
+
+    def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
+        magnitude = f"(abs {inputs[0]})"
+        return f"(if {inputs[1]} < (0 : Real) then -{magnitude} else {magnitude})"
 
     def evaluate(self, a, b, data_type=None) -> Num:
         if isinstance(a, complex) or isinstance(b, complex):
@@ -1973,6 +2038,9 @@ class SquareRoot(_RealValuedOperation):
     def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
         return f"(Real.sqrt {inputs[0]})"
 
+    def _sympy(self, inputs, output_index, context):
+        return context.sp.sqrt(inputs[0])
+
     def evaluate(self, a, data_type=None) -> Num:
         res = sqrt(float(a.real)) if self.real_valued else sqrt(complex(a))
         return self._cast_to_data_type(res, data_type)
@@ -2045,6 +2113,9 @@ class ComplexConjugate(AbstractOperation):
     def type_name(cls) -> TypeName:
         return TypeName("conj")
 
+    def _sympy(self, inputs, output_index, context):
+        return context.sp.conjugate(inputs[0])
+
     def evaluate(self, a, data_type=None) -> Num:
         res = conjugate(a)
         return self._cast_to_data_type(res, data_type)
@@ -2116,6 +2187,9 @@ class Absolute(_RealValuedOperation):
 
     def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
         return f"(abs {inputs[0]})"
+
+    def _sympy(self, inputs, output_index, context):
+        return context.sp.Abs(inputs[0])
 
     def evaluate(self, a, data_type=None) -> Num:
         if self.real_valued:
@@ -2203,6 +2277,9 @@ class ImaginaryMultiplication(AbstractOperation):
     @classmethod
     def type_name(cls) -> TypeName:
         return TypeName("imul")
+
+    def _sympy(self, inputs, output_index, context):
+        return context.sp.I * inputs[0]
 
     def _expr(self, recursive: bool = False) -> str:
         inputs = self._get_input_representations(recursive)
@@ -2357,6 +2434,9 @@ class ConstantMultiplication(AbstractOperation):
 
     def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
         return f"({_lean_literal(self.value)} * {inputs[0]})"
+
+    def _sympy(self, inputs, output_index, context):
+        return context.coefficient(self) * inputs[0]
 
     def _expr(self, recursive: bool = False) -> str:
         inputs = self._get_input_representations(recursive)
@@ -2599,6 +2679,10 @@ class MAD(AbstractOperation):
     def type_name(cls) -> TypeName:
         return TypeName("mad")
 
+    def _sympy(self, inputs, output_index, context):
+        product = inputs[0] * inputs[1]
+        return product + inputs[2] if self.do_add else product
+
     def _expr(self, recursive: bool = False) -> str:
         inputs = self._get_input_representations(recursive)
         if self.do_add:
@@ -2720,6 +2804,12 @@ class MADS(AbstractOperation):
     @classmethod
     def type_name(cls) -> TypeName:
         return TypeName("mads")
+
+    def _sympy(self, inputs, output_index, context):
+        product = inputs[1] * inputs[2]
+        if not self.is_add:
+            product = -product
+        return inputs[0] + product if self.do_addsub else product
 
     def _expr(self, recursive: bool = False) -> str:
         inputs = self._get_input_representations(recursive)
@@ -2874,6 +2964,9 @@ class Reciprocal(_RealValuedOperation):
     def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
         return f"(1 / {inputs[0]})"
 
+    def _sympy(self, inputs, output_index, context):
+        return 1 / inputs[0]
+
     def _operation_str(self, input_ids: list[str]) -> str:
         return f"{self.graph_id} = 1 / {input_ids[0]}"
 
@@ -2964,6 +3057,12 @@ class ReciprocalSquareRoot(_RealValuedOperation):
     @classmethod
     def type_name(cls) -> TypeName:
         return TypeName("recsqrt")
+
+    def _sympy(self, inputs, output_index, context):
+        return 1 / context.sp.sqrt(inputs[0])
+
+    def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
+        return f"(1 / (Real.sqrt {inputs[0]}))"
 
     def evaluate(self, a, data_type=None) -> Num:
         if isinstance(a, numbers.Real):
@@ -3061,6 +3160,9 @@ class RightShift(AbstractOperation):
     @classmethod
     def type_name(cls) -> TypeName:
         return TypeName("rshift")
+
+    def _sympy(self, inputs, output_index, context):
+        return inputs[0] * context.sp.Integer(2) ** (-self.value)
 
     def _expr(self, recursive: bool = False) -> str:
         inputs = self._get_input_representations(recursive)
@@ -3178,6 +3280,9 @@ class LeftShift(AbstractOperation):
     def type_name(cls) -> TypeName:
         return TypeName("lshift")
 
+    def _sympy(self, inputs, output_index, context):
+        return inputs[0] * context.sp.Integer(2) ** self.value
+
     def _expr(self, recursive: bool = False) -> str:
         inputs = self._get_input_representations(recursive)
         return f"{inputs[0]} << {self.value}"
@@ -3294,6 +3399,9 @@ class Shift(AbstractOperation):
     @classmethod
     def type_name(cls) -> TypeName:
         return TypeName("shift")
+
+    def _sympy(self, inputs, output_index, context):
+        return inputs[0] * context.sp.Integer(2) ** (-self.value)
 
     def _operation_str(self, input_ids: list[str]) -> str:
         if self.value >= 0:

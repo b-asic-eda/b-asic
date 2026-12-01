@@ -53,6 +53,7 @@ if TYPE_CHECKING:
     from b_asic.multirate import RateNormalization
     from b_asic.rewrites import RewriteMatch, RewriteRule
     from b_asic.simulation import Simulation
+    from b_asic.symbolic import CoefficientPolicy, SymbolicSFG
 
 DelayQueue = list[tuple[str, ResultKey, OutputPort]]
 OpSpecifier = GraphID | type[Operation] | Operation
@@ -4317,8 +4318,13 @@ class SFG(AbstractOperation):
 
         Supported operations are constants, addition, subtraction,
         multiplication, division, constant multiplication, negation, absolute
-        value, square root, reciprocal, min/max, comparators, radix-2 butterflies,
-        and real AddSub operations (including their power-of-two scaling).
+        value, square root, reciprocal, reciprocal square root, copy-sign,
+        min/max, comparators, radix-2 butterflies,
+        real AddSub operations (including their power-of-two scaling), Comparison
+        predicates, Select, and ReplaceZero. Select conditions must come from
+        Comparison operations or subclasses. Exposed predicate values use 0/1
+        real indicators. Conditional stateful graphs and those using reciprocal
+        square roots emit a noncomputable step.
         Composite operations without a Lean hook are expanded via ``to_sfg()``;
         all output ports and any delays inside the expansion are retained.
 
@@ -4336,13 +4342,23 @@ class SFG(AbstractOperation):
         >>> SFG(x, Output(x + 1)).to_lean()
         'fun (x0 : Real) =>\n  let v0 : Real := (1 : Real)\n  let v1 : Real := (x0 + v0)\n  v1'
         """
-        from b_asic.core_operations import _lean_literal  # noqa: PLC0415
+        from b_asic.comparison_operations import (  # noqa: PLC0415
+            Comparison,
+            ReplaceZero,
+            Select,
+        )
+        from b_asic.core_operations import (  # noqa: PLC0415
+            CopySign,
+            ReciprocalSquareRoot,
+            _lean_literal,
+        )
+        from b_asic.utility_operations import DontCare  # noqa: PLC0415
 
         graph = self.flatten()
         while True:
             for op in graph.operations:
                 if (
-                    isinstance(op, (Input, Output, Delay))
+                    isinstance(op, (Input, Output, Delay, DontCare))
                     or type(op)._lean is not Operation._lean
                 ):
                     continue
@@ -4360,6 +4376,13 @@ class SFG(AbstractOperation):
             else:
                 break
         delays = sorted(graph.find_by_type(Delay), key=lambda op: op.graph_id)
+        predicates = {
+            op.output(0) for op in graph.operations if isinstance(op, Comparison)
+        }
+        noncomputable_step = bool(predicates) or any(
+            isinstance(op, (CopySign, ReplaceZero, ReciprocalSquareRoot))
+            for op in graph.operations
+        )
         values = {
             op.output(0): f"x{index}" for index, op in enumerate(graph.input_operations)
         }
@@ -4370,10 +4393,19 @@ class SFG(AbstractOperation):
         bindings: list[str] = []
         visiting: set[OutputPort] = set()
 
-        def source(port: InputPort) -> str:
+        def source(port: InputPort, predicate: bool = False) -> str:
             if port.connected_source is None:
                 raise ValueError("Missing source in signal.")
-            return expression(port.connected_source)
+            value = expression(port.connected_source)
+            if predicate:
+                if port.connected_source not in predicates:
+                    raise NotImplementedError(
+                        "Lean Select conditions must come from a Comparison operation."
+                    )
+                return value
+            if port.connected_source in predicates:
+                return f"(if {value} then (1 : Real) else (0 : Real))"
+            return value
 
         def expression(port: OutputPort) -> str:
             if port in values:
@@ -4382,10 +4414,14 @@ class SFG(AbstractOperation):
                 raise ValueError("Lean export does not support combinational cycles.")
             visiting.add(port)
             op = port.operation
-            inputs = [source(input_port) for input_port in op.inputs]
+            inputs = [
+                source(input_port, predicate=isinstance(op, Select) and index == 0)
+                for index, input_port in enumerate(op.inputs)
+            ]
             result = op._lean(inputs, port.index)
             name = f"v{len(bindings)}"
-            bindings.append(f"  let {name} : Real := {result}")
+            result_type = "Prop" if isinstance(op, Comparison) else "Real"
+            bindings.append(f"  let {name} : {result_type} := {result}")
             values[port] = name
             visiting.remove(port)
             return name
@@ -4417,7 +4453,8 @@ class SFG(AbstractOperation):
                 output_type = f"({output_type})"
             parameters = "".join(f" ({arg} : Real)" for arg in arguments)
             header = (
-                f"def step (state : State){parameters} : {output_type} \u00d7 State :="
+                f"{'noncomputable ' if noncomputable_step else ''}def step "
+                f"(state : State){parameters} : {output_type} \u00d7 State :="
             )
             return "\n".join(
                 [
@@ -4438,6 +4475,60 @@ class SFG(AbstractOperation):
         if bindings:
             return "\n".join(line[2:] for line in [*bindings, f"  {outputs}"])
         return outputs
+
+    def to_sympy(self, coefficients: "CoefficientPolicy" = "value") -> "SymbolicSFG":
+        """
+        Return symbolic output expressions and simultaneous delay updates.
+
+        Parameters
+        ----------
+        coefficients : {"value", "name", "graph_id"} or mapping, default: "value"
+            Resolve Constant, ConstantMultiplication, and WDF adaptor
+            values numerically, by name (falling back to graph ID), or by
+            qualified graph ID. Two-port and reflection-free three-port
+            adaptors use one coefficient. General three-port adaptors use
+            two, with ``_0`` and ``_1`` appended to their names and IDs.
+            Dependent coefficients are derived from these same symbols.
+            A mapping from qualified graph IDs to SymPy expressions selects
+            individual coefficients; unspecified coefficients remain numerical.
+            Duplicate names are disambiguated. Share symbols explicitly using
+            a mapping. Nested coefficient IDs have the form ``sfg0.cmul0``.
+
+        Returns
+        -------
+        :class:`~b_asic.symbolic.SymbolicSFG`
+            Immutable SymPy column matrices for inputs and outputs, plus
+            coefficient metadata. Graphs with delays return the subclass
+            :class:`~b_asic.symbolic.StatefulSymbolicSFG`, which additionally
+            exposes current/next states, delay initial values, and state IDs.
+            Stateless results omit these state-only attributes. State space
+            and transfer matrices are available through ``to_ss()`` and
+            ``to_tf()`` when the equations are affine.
+            Results support elementwise SymPy transformations such as
+            ``subs()``, ``replace()``, and ``simplify()``.
+
+        Notes
+        -----
+        Requires the optional ``symbolic`` extra. Models ideal arithmetic,
+        ignoring finite-wordlength quantization and scheduling latency. Nested
+        graphs and composite operations are traversed without modifying this
+        graph. Generated constants in composite expansions retain their values.
+        Nonlinear expressions are supported; combinational cycles are rejected.
+        Multirate graphs require explicit ``to_single_rate()`` normalization.
+        Input symbols inherit ``real_valued=True`` as a SymPy real assumption.
+        Real-valued operation modes assume real operands and do not insert
+        real-part projections.
+
+        Examples
+        --------
+        >>> x = Input()
+        >>> graph = SFG(x, Output(x + 1))
+        >>> graph.to_sympy().outputs[0]
+        u0 + 1
+        """
+        from b_asic.symbolic import _from_sfg  # noqa: PLC0415
+
+        return _from_sfg(self, coefficients)
 
     def to_ss(self) -> StateSpace:
         """

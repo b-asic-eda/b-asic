@@ -88,7 +88,7 @@ jobs:
       - name: Install B-ASIC
         run: |
           git fetch --tags
-          python -m pip install '.[test,llvm,${{ matrix.qt-version }}]' -v
+          python -m pip install '.[test,llvm,symbolic,${{ matrix.qt-version }}]' -v
       - name: Set environment variables for QT
         if: contains(matrix.os, 'macos') || contains(matrix.os, 'ubuntu')
         run: |

@@ -48,6 +48,10 @@ class ComplexToReal(AbstractOperation):
     def type_name(cls) -> TypeName:
         return TypeName("c2r")
 
+    def _sympy(self, inputs, output_index, context):
+        function = context.sp.re if output_index == 0 else context.sp.im
+        return function(inputs[0])
+
     def evaluate(self, a, data_type=None) -> tuple[Num, Num]:
         if isinstance(a, SignalSourceProvider):
             raise TypeError("ComplexToReal requires a numeric input")
@@ -104,6 +108,9 @@ class RealToComplex(AbstractOperation):
     def type_name(cls) -> TypeName:
         return TypeName("r2c")
 
+    def _sympy(self, inputs, output_index, context):
+        return inputs[0] + context.sp.I * inputs[1]
+
     def evaluate(self, a, b, data_type=None) -> Num:
         return self._cast_to_data_type(complex(float(a), float(b)), data_type)
 
@@ -119,6 +126,8 @@ class DontCare(AbstractOperation):
     Dont-care operation.
 
     Used for ignoring the input to another operation and thus avoiding dangling input nodes.
+    SymPy export uses ``nan`` as a placeholder, which disappears when the
+    consuming operation ignores that input.
 
     Parameters
     ----------
@@ -147,6 +156,9 @@ class DontCare(AbstractOperation):
     @classmethod
     def type_name(cls) -> TypeName:
         return TypeName("dontcare")
+
+    def _sympy(self, inputs, output_index, context):
+        return context.sp.nan
 
     def evaluate(self, data_type=None) -> float:
         # Evaluate to random to flush out errors
