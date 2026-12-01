@@ -235,7 +235,11 @@ class SimulateSFGWindow(QDialog):
                 in_param = input_grid.itemAtPosition(i, 2)
 
                 if in_format in _GENERATOR_MAPPING:
-                    tmp2 = in_param.get_generator()
+                    try:
+                        tmp2 = in_param.get_generator()
+                    except (ValueError, TypeError, OSError) as exc:
+                        self._window._logger.error("Invalid input in%s: %s", i, exc)
+                        return
                 else:
                     raise ValueError("Input selection is not implemented")
 
