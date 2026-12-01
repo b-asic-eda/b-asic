@@ -14,10 +14,13 @@ from qtpy.QtWidgets import (
 )
 
 from b_asic.signal_generator import (
+    Chirp,
+    ComplexExponential,
     Constant,
     FromFile,
     Gaussian,
     Impulse,
+    Periodic,
     SignalGenerator,
     Sinusoid,
     Step,
@@ -112,7 +115,7 @@ class ZeroPadInput(SignalGeneratorInput):
         self.input_sequence.setPlaceholderText("0.1, -0.2, 0.7")
         self.addWidget(self.input_sequence, 0, 1)
 
-    def get_generator(self) -> SignalGenerator:
+    def _parse_sequence(self) -> list[complex]:
         input_values = []
         for val in self.input_sequence.text().split(","):
             val = val.strip()
@@ -124,7 +127,21 @@ class ZeroPadInput(SignalGeneratorInput):
                 self._logger.warning("Skipping value: %s, not a digit.", val)
                 continue
             input_values.append(val)
-        return ZeroPad(input_values)
+        return input_values
+
+    def get_generator(self) -> SignalGenerator:
+        return ZeroPad(self._parse_sequence())
+
+
+class PeriodicInput(ZeroPadInput):
+    """Graphically configure a :class:`~b_asic.signal_generator.Periodic`."""
+
+    def get_generator(self) -> SignalGenerator:
+        values = self._parse_sequence()
+        if not values:
+            self._logger.warning("Periodic input is empty, setting to 0.")
+            values = [0j]
+        return Periodic(values)
 
 
 class FromFileInput(SignalGeneratorInput):
@@ -177,6 +194,66 @@ class SinusoidInput(SignalGeneratorInput):
         )
         phase = self._parse_number(self.phase_input.text(), float, "Phase", 0.0)
         return Sinusoid(frequency, phase)
+
+
+class ComplexExponentialInput(SinusoidInput):
+    """Graphically configure a :class:`~b_asic.signal_generator.ComplexExponential`."""
+
+    def get_generator(self) -> SignalGenerator:
+        frequency = self._parse_number(
+            self.frequency_input.text(), float, "Frequency", 0.1
+        )
+        phase = self._parse_number(self.phase_input.text(), float, "Phase", 0.0)
+        return ComplexExponential(frequency, phase)
+
+
+class ChirpInput(SignalGeneratorInput):
+    """Graphically configure a :class:`~b_asic.signal_generator.Chirp`."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.start_frequency_label = QLabel("Start frequency")
+        self.addWidget(self.start_frequency_label, 0, 0)
+        self.start_frequency_input = QLineEdit()
+        self.start_frequency_input.setText("0.0")
+        self.start_frequency_input.setToolTip("Normalized frequency: 1 is Nyquist")
+        self.addWidget(self.start_frequency_input, 0, 1)
+
+        self.end_frequency_label = QLabel("End frequency")
+        self.addWidget(self.end_frequency_label, 1, 0)
+        self.end_frequency_input = QLineEdit()
+        self.end_frequency_input.setText("1.0")
+        self.end_frequency_input.setToolTip("Normalized frequency: 1 is Nyquist")
+        self.addWidget(self.end_frequency_input, 1, 1)
+
+        self.duration_label = QLabel("Duration (sample intervals)")
+        self.addWidget(self.duration_label, 2, 0)
+        self.duration_spin_box = QSpinBox()
+        self.duration_spin_box.setRange(1, 2147483647)
+        self.duration_spin_box.setValue(100)
+        self.duration_spin_box.setToolTip(
+            "Time at which the end frequency is reached; the sweep continues afterward"
+        )
+        self.addWidget(self.duration_spin_box, 2, 1)
+
+        self.phase_label = QLabel("Phase")
+        self.addWidget(self.phase_label, 3, 0)
+        self.phase_input = QLineEdit()
+        self.phase_input.setText("0.0")
+        self.phase_input.setToolTip("Phase in units of pi radians")
+        self.addWidget(self.phase_input, 3, 1)
+
+    def get_generator(self) -> SignalGenerator:
+        start_frequency = self._parse_number(
+            self.start_frequency_input.text(), float, "Start frequency", 0.0
+        )
+        end_frequency = self._parse_number(
+            self.end_frequency_input.text(), float, "End frequency", 1.0
+        )
+        phase = self._parse_number(self.phase_input.text(), float, "Phase", 0.0)
+        return Chirp(
+            start_frequency, end_frequency, self.duration_spin_box.value(), phase
+        )
 
 
 class GaussianInput(SignalGeneratorInput):
@@ -269,9 +346,12 @@ class ConstantInput(SignalGeneratorInput):
 
 
 _GENERATOR_MAPPING = {
+    "Chirp": ChirpInput,
+    "ComplexExponential": ComplexExponentialInput,
     "Constant": ConstantInput,
     "Gaussian": GaussianInput,
     "Impulse": ImpulseInput,
+    "Periodic": PeriodicInput,
     "Sinusoid": SinusoidInput,
     "Step": StepInput,
     "Uniform": UniformInput,
