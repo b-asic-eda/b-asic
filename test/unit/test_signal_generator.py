@@ -3,12 +3,15 @@ import math
 import pytest
 
 from b_asic.signal_generator import (
+    Chirp,
+    ComplexExponential,
     Constant,
     Delay,
     Downsample,
     FromFile,
     Gaussian,
     Impulse,
+    Periodic,
     Sinusoid,
     Step,
     Uniform,
@@ -101,6 +104,66 @@ def test_sinusoid():
     assert g(3) == pytest.approx(-math.sqrt(2) / 2)
 
     assert str(g) == "Sinusoid(0.5, 0.25)"
+
+
+@pytest.mark.parametrize("frequency", [0.0, 0.5, -0.5, 1.0])
+@pytest.mark.parametrize("phase", [0.0, 0.25])
+def test_complex_exponential(frequency, phase):
+    g = ComplexExponential(frequency, phase)
+    for time in [-3, 0, 1, 2, 9]:
+        assert abs(g(time)) == pytest.approx(1)
+        assert g(time).imag == pytest.approx(Sinusoid(frequency, phase)(time))
+        assert g(time).real == pytest.approx(Sinusoid(frequency, phase + 0.5)(time))
+
+    assert str(ComplexExponential(0.5)) == "ComplexExponential(0.5)"
+    assert str(ComplexExponential(0.5, 0.25)) == "ComplexExponential(0.5, 0.25)"
+    assert (2 * ComplexExponential(0.5) + 1)(1) == pytest.approx(1 + 2j)
+
+
+def test_chirp():
+    g = Chirp(0.0, 1.0, 4)
+    assert g(0) == 0
+    assert g(1) == pytest.approx(math.sin(math.pi / 8))
+    assert g(2) == pytest.approx(1)
+    assert g(4) == pytest.approx(0)
+    assert g(5) == pytest.approx(math.sin(25 * math.pi / 8))
+    assert g(-1) == pytest.approx(g(1))
+    assert str(g) == "Chirp(0.0, 1.0, 4)"
+
+    descending = Chirp(1.0, 0.0, 4, 0.5)
+    assert descending(0) == pytest.approx(1)
+    assert descending(2) == pytest.approx(0)
+    assert descending(4) == pytest.approx(1)
+    assert str(descending) == "Chirp(1.0, 0.0, 4, 0.5)"
+
+
+def test_chirp_constant_frequency():
+    g = Chirp(0.25, 0.25, 10, 0.5)
+    reference = Sinusoid(0.25, 0.5)
+    for time in [-1, 0, 1, 10, 20]:
+        assert g(time) == pytest.approx(reference(time))
+
+
+@pytest.mark.parametrize("duration", [0, -1])
+def test_chirp_invalid_duration(duration):
+    with pytest.raises(ValueError, match="duration must be positive"):
+        Chirp(0.0, 1.0, duration)
+
+
+def test_periodic():
+    g = Periodic([1, 2j, -3])
+    assert [g(n) for n in range(-3, 6)] == [1, 2j, -3] * 3
+    assert g(100) == 2j
+    assert g(0) == g(3) == 1
+    assert str(g) == "Periodic([1, 2j, -3])"
+    assert Delay(g)(0) == -3
+    assert (2 * g + 1)(1) == 1 + 4j
+    assert Periodic([2j])(-100) == 2j
+
+
+def test_periodic_empty():
+    with pytest.raises(ValueError, match="non-empty sequence"):
+        Periodic([])
 
 
 def test_delay():

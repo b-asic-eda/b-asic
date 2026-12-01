@@ -11,6 +11,7 @@ This is handled by a number of private generator classes. Check out the source c
 if you want more information.
 """
 
+import cmath
 import math
 from collections.abc import Sequence
 from numbers import Number
@@ -180,6 +181,42 @@ class ZeroPad(SignalGenerator):
         return f"ZeroPad({self._data})"
 
 
+class Periodic(SignalGenerator):
+    """
+    Signal generator that repeats a non-empty sequence indefinitely.
+
+    The sequence repeats for negative time indices as well, so time -1 returns
+    the last value of the sequence.
+
+    Parameters
+    ----------
+    data : 1-D array
+        The non-empty sequence to repeat.
+
+    Raises
+    ------
+    ValueError
+        If the sequence is empty.
+    """
+
+    __slots__ = ("_data", "_len")
+
+    _data: Sequence[complex]
+    _len: int
+
+    def __init__(self, data: Sequence[complex]) -> None:
+        if len(data) == 0:
+            raise ValueError("Periodic requires a non-empty sequence")
+        self._data = data
+        self._len = len(data)
+
+    def __call__(self, time: int) -> complex:
+        return self._data[time % self._len]
+
+    def __repr__(self) -> str:
+        return f"Periodic({self._data!r})"
+
+
 class FromFile(SignalGenerator):
     """
     Signal generator that reads from file and pads a sequence with zeros.
@@ -244,6 +281,107 @@ class Sinusoid(SignalGenerator):
             if self._phase
             else f"Sinusoid({self._frequency})"
         )
+
+
+class ComplexExponential(SignalGenerator):
+    """
+    Signal generator that generates a unit-magnitude complex exponential.
+
+    Returns ``exp(1j * pi * (frequency * time + phase))``.
+
+    Parameters
+    ----------
+    frequency : float
+        The normalized frequency. A value of 1 corresponds to half the sample
+        rate. Negative values give negative-frequency complex exponentials.
+    phase : float, default: 0.0
+        The phase offset in units of pi radians.
+    """
+
+    __slots__ = ("_frequency", "_phase")
+
+    _frequency: float
+    _phase: float
+
+    def __init__(self, frequency: float, phase: float = 0.0) -> None:
+        self._frequency = frequency
+        self._phase = phase
+
+    def __call__(self, time: int) -> complex:
+        return cmath.exp(1j * math.pi * (self._frequency * time + self._phase))
+
+    def __repr__(self) -> str:
+        return (
+            f"ComplexExponential({self._frequency}, {self._phase})"
+            if self._phase
+            else f"ComplexExponential({self._frequency})"
+        )
+
+
+class Chirp(SignalGenerator):
+    """
+    Signal generator that generates a sinusoid with a linear frequency sweep.
+
+    The instantaneous normalized frequency is ``start_frequency`` at time 0 and
+    ``end_frequency`` at time ``duration``. The sweep continues outside this
+    interval, including at negative time indices; the output is not gated.
+
+    Parameters
+    ----------
+    start_frequency : float
+        The normalized frequency at time 0. A value of 1 corresponds to half
+        the sample rate.
+    end_frequency : float
+        The normalized frequency at time ``duration``.
+    duration : int
+        The positive number of sample intervals over which to sweep.
+    phase : float, default: 0.0
+        The phase offset in units of pi radians.
+
+    Notes
+    -----
+    The output is ``sin(pi * (start_frequency * time +
+    (end_frequency - start_frequency) * time**2 / (2 * duration) + phase))``.
+
+    Raises
+    ------
+    ValueError
+        If the duration is not positive.
+    """
+
+    __slots__ = ("_duration", "_end_frequency", "_phase", "_start_frequency")
+
+    _start_frequency: float
+    _end_frequency: float
+    _duration: int
+    _phase: float
+
+    def __init__(
+        self,
+        start_frequency: float,
+        end_frequency: float,
+        duration: int,
+        phase: float = 0.0,
+    ) -> None:
+        if duration <= 0:
+            raise ValueError("Chirp duration must be positive")
+        self._start_frequency = start_frequency
+        self._end_frequency = end_frequency
+        self._duration = duration
+        self._phase = phase
+
+    def __call__(self, time: int) -> complex:
+        sweep = (self._end_frequency - self._start_frequency) / self._duration
+        return math.sin(
+            math.pi
+            * (self._start_frequency * time + 0.5 * sweep * time**2 + self._phase)
+        )
+
+    def __repr__(self) -> str:
+        args = f"{self._start_frequency}, {self._end_frequency}, {self._duration}"
+        if self._phase:
+            args += f", {self._phase}"
+        return f"Chirp({args})"
 
 
 class Gaussian(SignalGenerator):
