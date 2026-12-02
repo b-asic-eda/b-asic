@@ -8,9 +8,14 @@ import numpy as np
 
 from b_asic.code_printer.util import bin_str, selector_bits
 from b_asic.code_printer.vhdl import common
+from b_asic.core_operations import Constant
+from b_asic.data_type import NumRepresentation, _VhdlDataType
+from b_asic.quantization import OverflowMode
+from b_asic.signal_type import SignalType
+from b_asic.utils import _fixed_point_bits
 
 if TYPE_CHECKING:
-    from b_asic.architecture import Memory, ProcessingElement
+    from b_asic.architecture import ControlTable, Memory, ProcessingElement
 
 
 @dataclass
@@ -37,14 +42,84 @@ def unique_sources(assignments: list[tuple[int, str]]) -> list[str]:
     return list(dict.fromkeys(signal for _, signal in assignments))
 
 
+def _constant_bits(value, dt: _VhdlDataType) -> int:
+    """Quantize a scalar constant once and return its unsigned encoding."""
+    if dt.num_repr == NumRepresentation.FLOATING_POINT:
+        if isinstance(value, apy.APyFloat):
+            bias = (1 << (dt.exp_bits - 1)) - 1
+            if (value.exp_bits, value.man_bits, value.bias) == (
+                dt.exp_bits,
+                dt.man_bits,
+                bias,
+            ):
+                return value.to_bits()
+            encoded = value.cast(
+                exp_bits=dt.exp_bits,
+                man_bits=dt.man_bits,
+                bias=bias,
+            )
+        else:
+            encoded = apy.APyFloat.from_float(
+                value, exp_bits=dt.exp_bits, man_bits=dt.man_bits
+            )
+        return encoded.to_bits()
+    if not isinstance(value, apy.APyFixed):
+        int_bits, frac_bits = _fixed_point_bits(value, True)
+        value = apy.APyFixed.from_float(value, int_bits=int_bits, frac_bits=frac_bits)
+    mask = (1 << dt.bits) - 1
+    if not dt.is_signed and dt.overflow_mode == OverflowMode.SATURATION:
+        maximum = apy.APyFixed(mask, int_bits=dt.int_bits + 1, frac_bits=dt.frac_bits)
+        if value < 0:
+            return 0
+        if value > maximum:
+            return mask
+    return (
+        value.cast(
+            int_bits=dt.int_bits + int(not dt.is_signed),
+            frac_bits=dt.frac_bits,
+            quantization=dt.quantization_mode.to_apytypes(),
+            overflow=dt.overflow_mode.to_apytypes(),
+        ).to_bits()
+        & mask
+    )
+
+
+def pe_control_table(
+    pe: "ProcessingElement", dt: _VhdlDataType
+) -> dict[str, "ControlTable"]:
+    """Use encoded constant words for formats without numeric control values."""
+    from b_asic.architecture import ControlTable  # noqa: PLC0415
+
+    if not issubclass(pe.operation_type, Constant):
+        return pe.control_table
+    kind = pe.processes[0].operation.output(0).signal_type
+    dt = dt.for_signal_type(kind)
+    if kind != SignalType.ALGORITHM:
+        return pe.control_table
+    components = ("real", "imag") if dt.is_complex else ("real",)
+    tables = {}
+    for component in components:
+        name = f"value_{component}" if dt.is_complex else "value"
+        values = {
+            process.start_time: _constant_bits(
+                getattr(process.operation.value, component), dt
+            )
+            for process in pe.processes
+        }
+        tables[name] = ControlTable(name, (dt.bits, 0), values, False)
+    return tables
+
+
 def pe_controls(
     pe: "ProcessingElement",
     input_registers: int,
     cycles: dict[str, int],
     registered: bool,
+    data_type: _VhdlDataType | None = None,
 ) -> list[Control]:
     controls = []
-    for name, entry in pe.control_table.items():
+    table = pe.control_table if data_type is None else pe_control_table(pe, data_type)
+    for name, entry in table.items():
         value = next(iter(entry.values.values()))
         is_boolean = isinstance(value, bool)
         bits = 1 if is_boolean else entry.bits

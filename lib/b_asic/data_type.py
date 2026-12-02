@@ -371,14 +371,14 @@ class _VhdlDataType(DataType):
     @property
     def high(self) -> int:
         # Doc-string inherited
-        if self.vhdl_2008 and not self.is_complex:
+        if self.vhdl_2008:
             return self.wl[0] - int(self.num_repr == NumRepresentation.FIXED_POINT)
         return super().high
 
     @property
     def low(self) -> int:
         # Doc-string inherited
-        if self.vhdl_2008 and not self.is_complex:
+        if self.vhdl_2008:
             return -self.wl[1]
         return 0
 

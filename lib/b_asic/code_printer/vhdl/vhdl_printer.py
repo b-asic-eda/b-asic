@@ -443,7 +443,11 @@ class VhdlPrinter(Printer):
                     pe, kwargs.get("control_cycle", {})
                 )
                 controls[pe.entity_name] = control.pe_controls(
-                    pe, split[0], cycles, bool(kwargs.get("pipeline_pe_control", False))
+                    pe,
+                    split[0],
+                    cycles,
+                    bool(kwargs.get("pipeline_pe_control", False)),
+                    data_type=self._dt,
                 )
             for mem in arch.memories:
                 controls[mem.entity_name] = control.memory_controls(mem, kwargs)
@@ -627,6 +631,7 @@ class VhdlPrinter(Printer):
                 self._register_split[0],
                 pe_control_cycle,
                 pipeline_pe_control_signals,
+                data_type=self._dt,
             )
             if external_control
             else []
@@ -754,7 +759,7 @@ class VhdlPrinter(Printer):
 
         resolved: dict[str, int] = {}
         for ctrl_name, cycle in pe_cycle.items():
-            if ctrl_name not in pe.control_table:
+            if ctrl_name not in control.pe_control_table(pe, self._dt):
                 raise ValueError(
                     f"Unknown control name {ctrl_name!r} in control_cycle[{matched_key!r}] "
                     f"for processing element {pe.entity_name!r}."
@@ -1019,21 +1024,44 @@ class VhdlPrinter(Printer):
     def print_Constant_fixed_point_real(
         self, pe: "ProcessingElement"
     ) -> tuple[WLS, CODE]:
-        """Align a constant control word to the algorithm's binary point."""
+        return self._print_encoded_constant(pe)
+
+    def print_Constant_fixed_point_complex(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        return self._print_encoded_constant(pe)
+
+    def print_Constant_floating_point_real(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        return self._print_encoded_constant(pe)
+
+    def print_Constant_floating_point_complex(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        return self._print_encoded_constant(pe)
+
+    def _print_encoded_constant(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+        """Decode prequantized control words without a second numeric cast."""
         declarations, code = io.StringIO(), io.StringIO()
-        entry = pe.control_table["value"]
-        extra = max(0, self.frac_bits - entry.frac_bits)
-        bits = entry.bits + extra
-        common.signal_declaration(
-            declarations, "res_arith_0", self.get_scalar_type(bits)
+        common.signal_declaration(declarations, "res_overflow_0", self.type_str)
+
+        def decode(name):
+            word = f"std_logic_vector({name})"
+            if self.vhdl_2008:
+                if self._dt.num_repr == NumRepresentation.FLOATING_POINT:
+                    return f"to_float({word}, {self.exp_bits}, {self.man_bits})"
+                function = "to_sfixed" if self._dt.is_signed else "to_ufixed"
+                return f"{function}({word}, {self.int_bits - 1}, {-self.frac_bits})"
+            return f"{self.scalar_type_name}({word})"
+
+        value = (
+            f"(re => {decode('value_real')}, im => {decode('value_imag')})"
+            if self.is_complex
+            else decode("value")
         )
-        common.write(
-            code, 1, f"res_arith_0 <= shift_left(resize(value, {bits}), {extra});"
-        )
-        return [(entry.int_bits, entry.frac_bits + extra)], (
-            declarations.getvalue(),
-            code.getvalue(),
-        )
+        common.write(code, 1, f"res_overflow_0 <= {value};")
+        return [], (declarations.getvalue(), code.getvalue())
 
     def print_Input_fixed_point_real(self, pe: "ProcessingElement") -> tuple[str, str]:
         declarations, code = io.StringIO(), io.StringIO()
