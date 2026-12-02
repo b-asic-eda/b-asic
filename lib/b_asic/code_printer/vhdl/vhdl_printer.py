@@ -1297,6 +1297,20 @@ class VhdlPrinter(Printer):
             common.write(code, 1, f"res_arith_0{part} <= {source};")
         return [self._dt.wl], (declarations.getvalue(), code.getvalue())
 
+    def print_Multiplication_fixed_point_real(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        declarations, code = io.StringIO(), io.StringIO()
+        common.signal_declaration(
+            declarations, "res_arith_0", self.get_scalar_type(2 * self.bits)
+        )
+        common.write(code, 1, "res_arith_0 <= op_0 * op_1;")
+        # Keep the full product until the shared quantization and overflow stages.
+        return [(2 * self.int_bits, 2 * self.frac_bits)], (
+            declarations.getvalue(),
+            code.getvalue(),
+        )
+
     def print_ConstantMultiplication_fixed_point_real(
         self, pe: "ProcessingElement"
     ) -> tuple[str, str]:
@@ -1794,6 +1808,25 @@ class VhdlPrinter(Printer):
             return self.print_default()
         return self._amd_fp_backend("u_fp_add")
 
+    def print_Addition_floating_point_complex(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        return self.print_Addition_floating_point_real(pe)
+
+    def print_Subtraction_floating_point_real(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        if self._fp_backend != "amd":
+            return self.print_default()
+        return self._amd_fp_backend(
+            "u_fp_sub", component_name="fp_addsub", operation_signal='"00000001"'
+        )
+
+    def print_Subtraction_floating_point_complex(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        return self.print_Subtraction_floating_point_real(pe)
+
     def print_AddSub_floating_point_real(
         self, pe: "ProcessingElement"
     ) -> tuple[WLS, CODE]:
@@ -1804,6 +1837,11 @@ class VhdlPrinter(Printer):
             component_name="fp_addsub",
             operation_signal='"0000000" & not is_add',
         )
+
+    def print_AddSub_floating_point_complex(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        return self.print_AddSub_floating_point_real(pe)
 
     def print_Multiplication_floating_point_real(
         self, pe: "ProcessingElement"
@@ -1855,6 +1893,56 @@ class VhdlPrinter(Printer):
         )
         return [self._dt.wl], (declarations.getvalue(), code.getvalue())
 
+    def print_Negation_floating_point_complex(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        return self._print_fp_signs(negate_real=True, negate_imag=True)
+
+    def print_ComplexConjugate_floating_point_real(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        return self._print_fp_signs()
+
+    def print_ComplexConjugate_floating_point_complex(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        return self._print_fp_signs(negate_imag=True)
+
+    def print_CopySign_floating_point_real(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        if self._fp_backend != "amd":
+            return self.print_default()
+        declarations, code = io.StringIO(), io.StringIO()
+        common.signal_declaration(declarations, "res_arith_0", self._slv_type_str)
+        common.write(
+            code,
+            1,
+            f"res_arith_0 <= op_1({self.bits - 1}) & op_0({self.bits - 2} downto 0);",
+        )
+        return [self._dt.wl], (declarations.getvalue(), code.getvalue())
+
+    def _print_fp_signs(
+        self, *, negate_real: bool = False, negate_imag: bool = False
+    ) -> tuple[WLS, CODE]:
+        """Change IEEE sign bits without changing NaN payloads or magnitudes."""
+        declarations, code = io.StringIO(), io.StringIO()
+        parts = (("_re", ".re", negate_real), ("_im", ".im", negate_imag))
+        if not self.is_complex:
+            parts = (("", "", negate_real),)
+        for suffix, field, negate in parts:
+            common.signal_declaration(
+                declarations, f"res_arith_0{suffix}", self._slv_type_str
+            )
+            operand = f"op_0{field}"
+            value = (
+                f"(not {operand}({self.bits - 1})) & {operand}({self.bits - 2} downto 0)"
+                if negate
+                else operand
+            )
+            common.write(code, 1, f"res_arith_0{suffix} <= {value};")
+        return [self._dt.wl], (declarations.getvalue(), code.getvalue())
+
     def print_MADS_floating_point_real(
         self, pe: "ProcessingElement"
     ) -> tuple[WLS, CODE]:
@@ -1904,8 +1992,14 @@ class VhdlPrinter(Printer):
         common.write(declarations, 3, "m_axis_result_tvalid : out std_logic")
         common.write(declarations, 2, ");")
         common.write(declarations, 1, f"end component {component_name};")
-        common.signal_declaration(declarations, "res_arith_0", self._slv_type_str)
-        common.signal_declaration(declarations, "fp_result_tvalid", "std_logic")
+        parts = (("_re", ".re"), ("_im", ".im")) if self.is_complex else (("", ""),)
+        for suffix, _ in parts:
+            common.signal_declaration(
+                declarations, f"res_arith_0{suffix}", self._slv_type_str
+            )
+            common.signal_declaration(
+                declarations, f"fp_result_tvalid{suffix}", "std_logic"
+            )
         if operation_signal is not None:
             common.signal_declaration(
                 declarations, "fp_operation", "std_logic_vector(7 downto 0)"
@@ -1917,20 +2011,21 @@ class VhdlPrinter(Printer):
         # Component instantiation
         if operation_signal is not None:
             common.write(code, 1, f"fp_operation <= {operation_signal};")
-        common.write(code, 1, f"{label} : {component_name}")
-        common.write(code, 2, "port map (")
-        common.write(code, 3, "aclk => clk,")
-        common.write(code, 3, f"s_axis_a_tdata => {slv('op_0')},")
-        common.write(code, 3, "s_axis_a_tvalid => en,")
-        if two_inputs:
-            common.write(code, 3, f"s_axis_b_tdata => {slv('op_1')},")
-            common.write(code, 3, "s_axis_b_tvalid => en,")
-        if operation_signal is not None:
-            common.write(code, 3, "s_axis_operation_tdata => fp_operation,")
-            common.write(code, 3, "s_axis_operation_tvalid => en,")
-        common.write(code, 3, "m_axis_result_tdata => res_arith_0,")
-        common.write(code, 3, "m_axis_result_tvalid => fp_result_tvalid")
-        common.write(code, 2, ");")
+        for suffix, field in parts:
+            common.write(code, 1, f"{label}{suffix} : {component_name}")
+            common.write(code, 2, "port map (")
+            common.write(code, 3, "aclk => clk,")
+            common.write(code, 3, f"s_axis_a_tdata => {slv(f'op_0{field}')},")
+            common.write(code, 3, "s_axis_a_tvalid => en,")
+            if two_inputs:
+                common.write(code, 3, f"s_axis_b_tdata => {slv(f'op_1{field}')},")
+                common.write(code, 3, "s_axis_b_tvalid => en,")
+            if operation_signal is not None:
+                common.write(code, 3, "s_axis_operation_tdata => fp_operation,")
+                common.write(code, 3, "s_axis_operation_tvalid => en,")
+            common.write(code, 3, f"m_axis_result_tdata => res_arith_0{suffix},")
+            common.write(code, 3, f"m_axis_result_tvalid => fp_result_tvalid{suffix}")
+            common.write(code, 2, ");")
 
         return [self._dt.wl], (declarations.getvalue(), code.getvalue())
 
@@ -2227,7 +2322,14 @@ class VhdlPrinter(Printer):
 
         # Mode-specific assignments
         if frac_diff > 0:
-            if self._dt.quantization_mode == QuantizationMode.TRUNCATION:
+            if self._dt.quantization_mode == QuantizationMode.TRUNCATION or (
+                not self._dt.is_signed
+                and self._dt.quantization_mode
+                in (
+                    QuantizationMode.MAGNITUDE_TRUNCATION,
+                    QuantizationMode.UNBIASED_MAGNITUDE_TRUNCATION,
+                )
+            ):
                 # Truncation: throw away excess LSBs
                 for part in parts:
                     common.write(

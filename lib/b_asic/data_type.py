@@ -342,13 +342,11 @@ class _VhdlDataType(DataType):
                 for p in process.operation.inputs
             ]
             if any(
-                dt.num_repr != NumRepresentation.FIXED_POINT
-                or dt.is_complex
-                or dt.vhdl_2008
+                dt.num_repr != NumRepresentation.FIXED_POINT or dt.is_complex
                 for dt in formats
             ):
                 raise NotImplementedError(
-                    "VHDL comparisons require real numeric_std operands"
+                    "VHDL comparisons require real fixed-point operands"
                 )
             # Both operands of each comparison have the same binary point.
             # Compare their raw words, with sign/zero extension at the mux, so
