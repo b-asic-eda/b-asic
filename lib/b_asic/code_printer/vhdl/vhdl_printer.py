@@ -1006,16 +1006,32 @@ class VhdlPrinter(Printer):
         """Select boolean data using a boolean condition."""
         return self._print_select(pe)
 
+    def print_Select_fixed_point_complex(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        return self._print_select(pe)
+
+    def print_Select_floating_point_real(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        return self._print_select(pe)
+
+    def print_Select_floating_point_complex(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        return self._print_select(pe)
+
     def _print_select(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
         declarations, code = io.StringIO(), io.StringIO()
-        common.signal_declaration(declarations, "res_arith_0", self.type_str)
+        common.signal_declaration(declarations, "res_overflow_0", self.type_str)
         condition = (
             "op_0 = '1'"
             if pe.processes[0].operation.input(0).signal_type == SignalType.BOOLEAN
             else "op_0 /= 0"
         )
-        common.write(code, 1, f"res_arith_0 <= op_1 when {condition} else op_2;")
-        return [self._dt.wl], (declarations.getvalue(), code.getvalue())
+        common.write(code, 1, f"res_overflow_0 <= op_1 when {condition} else op_2;")
+        # Selection copies an already formatted value, including complex records.
+        return [], (declarations.getvalue(), code.getvalue())
 
     # ------------------------------
     # Fixed-point operation printers
@@ -1888,29 +1904,59 @@ class VhdlPrinter(Printer):
     def print_Input_floating_point_real(
         self, pe: "ProcessingElement"
     ) -> tuple[WLS, CODE]:
-        declarations, code = io.StringIO(), io.StringIO()
-        common.signal_declaration(declarations, "res_arith_0", self._dt.type_str)
-        if self._vhdl_2008:
-            common.write(
-                code,
-                1,
-                "res_arith_0 <= to_float(p_0_in, res_arith_0'high, -res_arith_0'low);",
-            )
-        else:
-            common.write(code, 1, "res_arith_0 <= p_0_in;")
-        return [self._dt.wl], (declarations.getvalue(), code.getvalue())
+        return self._print_floating_point_io(output=False)
+
+    def print_Input_floating_point_complex(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        return self._print_floating_point_io(output=False)
 
     def print_Output_floating_point_real(
         self, pe: "ProcessingElement"
     ) -> tuple[WLS, CODE]:
+        return self._print_floating_point_io(output=True)
+
+    def print_Output_floating_point_complex(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        return self._print_floating_point_io(output=True)
+
+    def _print_floating_point_io(self, *, output: bool) -> tuple[WLS, CODE]:
+        """Transfer packed floating-point words without fixed-point casting."""
         declarations, code = io.StringIO(), io.StringIO()
-        common.signal_declaration(declarations, "res_arith_0", self._dt.type_str)
-        common.write(code, 1, "res_arith_0 <= op_0;")
-        if self._vhdl_2008:
-            common.write(code, 1, "p_0_out <= to_slv(res_overflow_0);")
+        common.signal_declaration(declarations, "res_overflow_0", self.type_str)
+        io_wl = self._dt.output_wl if output else self._dt.input_wl
+        resize_format = io_wl != self._dt.wl
+        if resize_format and not self.vhdl_2008:
+            raise NotImplementedError(
+                "Floating-point I/O format conversion requires vhdl_2008=True"
+            )
+        parts = (("_re", ".re"), ("_im", ".im")) if self.is_complex else (("", ""),)
+        if output:
+            common.write(code, 1, "res_overflow_0 <= op_0;")
+            for suffix, field in parts:
+                value = f"res_overflow_0{field}"
+                if resize_format:
+                    value = f"resize({value}, {io_wl[0]}, {io_wl[1]})"
+                if self.vhdl_2008:
+                    value = f"to_slv({value})"
+                common.write(code, 1, f"p_0_out{suffix} <= {value};")
         else:
-            common.write(code, 1, "p_0_out <= res_overflow_0;")
-        return [self._dt.wl], (declarations.getvalue(), code.getvalue())
+            values = []
+            for suffix, _ in parts:
+                value = f"p_0_in{suffix}"
+                if self.vhdl_2008:
+                    value = f"to_float({value}, {io_wl[0]}, {io_wl[1]})"
+                    if resize_format:
+                        value = f"resize({value}, {self.exp_bits}, {self.man_bits})"
+                values.append(value)
+            value = (
+                f"(re => {values[0]}, im => {values[1]})"
+                if self.is_complex
+                else values[0]
+            )
+            common.write(code, 1, f"res_overflow_0 <= {value};")
+        return [], (declarations.getvalue(), code.getvalue())
 
     def print_Addition_floating_point_real(
         self, pe: "ProcessingElement"
