@@ -1,0 +1,269 @@
+"""Sign operations and compare-and-exchange across numeric formats."""
+
+from itertools import product
+
+import pytest
+
+from b_asic import (
+    Absolute,
+    Comparator,
+    ComplexConjugate,
+    CopySign,
+    Input,
+    Max,
+    Min,
+    Negation,
+    SignalType,
+)
+from b_asic.architecture import ProcessingElement
+from b_asic.code_printer import VhdlPrinter
+from b_asic.data_type import DataType, NumRepresentation
+from b_asic.process import OperatorProcess
+from b_asic.quantization import OverflowMode
+from b_asic.resources import ProcessCollection
+from test.unit.test_multiport_codegen import simulate
+from test.unit.test_vhdl_floating_point_comparisons import floating_value
+
+OPERATIONS = [Negation, ComplexConjugate, CopySign, Absolute, Min, Max, Comparator]
+BINARY = {CopySign, Min, Max, Comparator}
+
+
+def fixed_result(cls, a, b):
+    if cls is Negation:
+        return [-a]
+    if cls is ComplexConjugate:
+        return [a]
+    if cls is CopySign:
+        return [-abs(a) if b < 0 else abs(a)]
+    if cls is Absolute:
+        return [abs(a)]
+    if cls is Min:
+        return [min(a, b)]
+    if cls is Max:
+        return [max(a, b)]
+    return [min(a, b), max(a, b)]
+
+
+@pytest.mark.parametrize("cls", OPERATIONS)
+@pytest.mark.parametrize("signed", [False, True])
+@pytest.mark.parametrize("package", [False, True])
+@pytest.mark.parametrize("overflow", [OverflowMode.WRAPPING, OverflowMode.SATURATION])
+def test_real_fixed_sign_and_order(tmp_path, cls, signed, package, overflow):
+    dt = DataType((2, 2), is_signed=signed, overflow_mode=overflow)
+    low, high = (-8, 7) if signed else (0, 15)
+    values = range(low, high + 1)
+    pairs = product(values, values) if cls in BINARY else ((a, 0) for a in values)
+    cases = []
+    for a, b in pairs:
+        expected = fixed_result(cls, a, b)
+        if overflow == OverflowMode.SATURATION:
+            expected = [max(low, min(high, value)) for value in expected]
+        cases.append(([a, b] if cls in BINARY else [a], expected))
+    check_operation(tmp_path, cls, dt, package, cases)
+
+
+@pytest.mark.parametrize("cls", [Negation, ComplexConjugate])
+@pytest.mark.parametrize("signed", [False, True])
+@pytest.mark.parametrize("package", [False, True])
+@pytest.mark.parametrize("overflow", [OverflowMode.WRAPPING, OverflowMode.SATURATION])
+def test_complex_fixed_signs(tmp_path, cls, signed, package, overflow):
+    dt = DataType((2, 2), is_signed=signed, is_complex=True, overflow_mode=overflow)
+    low, high = (-8, 7) if signed else (0, 15)
+    cases = []
+    for a, b in product(range(low, high + 1), repeat=2):
+        result = (-a if cls is Negation else a, -b)
+        if overflow == OverflowMode.SATURATION:
+            result = tuple(max(low, min(high, value)) for value in result)
+        cases.append(([(a, b)], [result]))
+    check_operation(tmp_path, cls, dt, package, cases)
+
+
+@pytest.mark.parametrize("cls", OPERATIONS)
+def test_pipelined_sign_and_order(tmp_path, cls):
+    dt = DataType((2, 2), overflow_mode=OverflowMode.SATURATION)
+    pairs = (
+        product([-8, -1, 0, 7], repeat=2)
+        if cls in BINARY
+        else ((a, 0) for a in [-8, -1, 0, 7])
+    )
+    cases = [
+        (
+            [a, b] if cls in BINARY else [a],
+            [max(-8, min(7, value)) for value in fixed_result(cls, a, b)],
+        )
+        for a, b in pairs
+    ]
+    check_operation(tmp_path, cls, dt, True, cases, latency=3)
+
+
+@pytest.mark.parametrize("signed", [False, True])
+@pytest.mark.parametrize("bits", [1, 5, 11])
+def test_integer_negation_wraps(tmp_path, signed, bits):
+    low = -(1 << (bits - 1)) if signed else 0
+    high = (1 << (bits - int(signed))) - 1
+    values = [low, high, 0, 1 if high else low]
+    # Algorithm saturation and floating-point format must not affect integer wrap.
+    dt = DataType(
+        (5, 10),
+        num_repr=NumRepresentation.FLOATING_POINT,
+        overflow_mode=OverflowMode.SATURATION,
+    )
+    cases = [([a], [-a]) for a in values]
+    check_operation(tmp_path, Negation, dt, False, cases, integer=(bits, signed))
+
+
+@pytest.mark.parametrize("cls", OPERATIONS)
+@pytest.mark.parametrize("package", [False, True])
+@pytest.mark.parametrize("wl", [(4, 6), (8, 23)])
+def test_real_float_sign_and_order(tmp_path, cls, package, wl):
+    dt = DataType(wl, num_repr=NumRepresentation.FLOATING_POINT)
+    sign = 1 << (dt.bits - 1)
+    infinity = ((1 << wl[0]) - 1) << wl[1]
+    one = ((1 << (wl[0] - 1)) - 1) << wl[1]
+    positives = [0, 1, (1 << wl[1]) - 1, one - 1, one, one + 1, infinity - 1, infinity]
+    if cls not in {Min, Max, Comparator}:
+        positives.append(infinity | 7)  # Sign operations preserve NaN payload bits.
+    values = positives + [value | sign for value in positives]
+    pairs = product(values, values) if cls in BINARY else ((a, 0) for a in values)
+    cases = []
+    for a, b in pairs:
+        if cls is Negation:
+            expected = [a ^ sign]
+        elif cls is ComplexConjugate:
+            expected = [a]
+        elif cls is CopySign:
+            expected = [(a & (sign - 1)) | (b & sign)]
+        elif cls is Absolute:
+            expected = [a & (sign - 1)]
+        else:
+            a_value, b_value = floating_value(a, wl), floating_value(b, wl)
+            if cls is Min:
+                expected = [a if a_value <= b_value else b]
+            elif cls is Max:
+                expected = [a if a_value >= b_value else b]
+            else:
+                expected = [a, b] if a_value <= b_value else [b, a]
+        cases.append(([a, b] if cls in BINARY else [a], expected))
+    check_operation(tmp_path, cls, dt, package, cases)
+
+
+@pytest.mark.parametrize("cls", [Negation, ComplexConjugate])
+@pytest.mark.parametrize("package", [False, True])
+def test_complex_float_package_signs(tmp_path, cls, package):
+    dt = DataType((4, 6), num_repr=NumRepresentation.FLOATING_POINT, is_complex=True)
+    sign = 1 << (dt.bits - 1)
+    values = [0, sign, 1, 960, 967, 1984, 1991]
+    cases = [
+        ([(a, b)], [(a ^ sign if cls is Negation else a, b ^ sign)])
+        for a, b in product(values, repeat=2)
+    ]
+    check_operation(tmp_path, cls, dt, package, cases)
+
+
+@pytest.mark.parametrize("package", [False, True])
+def test_wide_fixed_saturation(tmp_path, package):
+    dt = DataType((8, 60), overflow_mode=OverflowMode.SATURATION)
+    minimum = -(1 << (dt.bits - 1))
+    check_operation(
+        tmp_path, Absolute, dt, package, [([minimum], [-minimum - 1]), ([-1], [1])]
+    )
+
+
+def check_operation(tmp_path, cls, dt, package, cases, latency=0, integer=None):
+    printer = VhdlPrinter(
+        dt,
+        vhdl_2008=package,
+        integer_bits=integer[0] if integer else 32,
+        integer_signed=integer[1] if integer else True,
+    )
+    kind = SignalType.INTEGER if integer else SignalType.ALGORITHM
+    inputs = [Input(signal_type=kind) for _ in range(2 if cls in BINARY else 1)]
+    operation = cls(*inputs, latency=latency, execution_time=1)
+    operation.graph_id = "operation0"
+    pe = ProcessingElement(
+        ProcessCollection([OperatorProcess(0, operation)], 8), entity_name="dut"
+    )
+    code = (
+        printer.print_ProcessingElement_integer(pe, fp_backend="amd")
+        if integer
+        else printer.print_ProcessingElement(pe, fp_backend="amd")
+    )
+    (tmp_path / "dut.vhdl").write_text(code)
+    sources = []
+    if dt.is_complex:
+        (tmp_path / "types.vhdl").write_text(printer.print_types())
+        sources.append("types.vhdl")
+    sources.append("dut.vhdl")
+    dtype = printer._dt.for_signal_type(kind)
+    bits = dtype.bits
+    mask = (1 << bits) - 1
+
+    def scalar(value):
+        word = f'std_logic_vector\'(b"{value & mask:0{bits}b}")'
+        if not package:
+            return f"{dtype.scalar_type_str.split('(')[0]}({word})"
+        if dt.num_repr == NumRepresentation.FLOATING_POINT:
+            return f"to_float({word}, {dt.exp_bits}, {dt.man_bits})"
+        function = "to_sfixed" if dt.is_signed else "to_ufixed"
+        return f"{function}({word}, {dt.int_bits - 1}, {-dt.frac_bits})"
+
+    def value(raw):
+        return (
+            f"(re => {scalar(raw[0])}, im => {scalar(raw[1])})"
+            if dt.is_complex
+            else scalar(raw)
+        )
+
+    checks = []
+    for arguments, expected in cases:
+        checks.extend(f"a{i} <= {value(raw)};" for i, raw in enumerate(arguments))
+        if latency:
+            checks.extend(
+                ["clk <= '0'; wait for 1 ns; clk <= '1'; wait for 1 ns;"] * latency
+            )
+        else:
+            checks.append("wait for 1 ns;")
+        for port, raw in enumerate(expected):
+            components = (
+                [(".re", raw[0]), (".im", raw[1])] if dt.is_complex else [("", raw)]
+            )
+            for field, component in components:
+                expression = (
+                    f"to_slv(result{port}{field})"
+                    if package
+                    else f"std_logic_vector(result{port}{field})"
+                )
+                checks.append(
+                    f'assert {expression} = b"{component & mask:0{bits}b}" report "{cls.__name__} output {port}{field}" severity failure;'
+                )
+    declarations = [f"signal a{i} : {dtype.type_str};" for i in range(len(inputs))]
+    declarations += [
+        f"signal result{i} : {dtype.type_str};" for i in range(operation.output_count)
+    ]
+    mapping = [f"p_{i}_in => a{i}" for i in range(len(inputs))] + [
+        f"p_{i}_out => result{i}" for i in range(operation.output_count)
+    ]
+    simulate(
+        tmp_path,
+        sources,
+        f"""library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+use ieee.fixed_pkg.all;
+use ieee.float_pkg.all;
+{"use work.types.all;" if dt.is_complex else ""}
+entity tb is end;
+architecture sim of tb is
+    {chr(10).join(declarations)}
+    signal clk : std_logic := '0';
+begin
+    dut : entity work.dut port map (
+        clk => clk, en => '1', schedule_cnt => "000", {", ".join(mapping)});
+    process begin
+        {chr(10).join(checks)}
+        report "PASS";
+        wait;
+    end process;
+end;
+""",
+    )

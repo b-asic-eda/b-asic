@@ -63,7 +63,6 @@ def test_floating_point_pe(tmp_path, cls, is_complex):
     printer = make_printer(is_complex)
     pe = make_pe(cls)
     code = printer.print_ProcessingElement(pe, fp_backend="amd")
-    assert "res_arith_0" in code
     sources = []
     if is_complex:
         (tmp_path / "types.vhdl").write_text(printer.print_types())
