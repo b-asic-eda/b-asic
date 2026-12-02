@@ -341,12 +341,22 @@ class _VhdlDataType(DataType):
                 for process in pe.processes
                 for p in process.operation.inputs
             ]
-            if any(
-                dt.num_repr != NumRepresentation.FIXED_POINT or dt.is_complex
-                for dt in formats
-            ):
-                raise NotImplementedError(
-                    "VHDL comparisons require real fixed-point operands"
+            if any(dt.is_complex for dt in formats):
+                raise NotImplementedError("VHDL comparisons require real operands")
+            floating = [
+                dt for dt in formats if dt.num_repr == NumRepresentation.FLOATING_POINT
+            ]
+            if floating:
+                if len(floating) != len(formats):
+                    raise NotImplementedError(
+                        "Floating-point comparisons cannot share a PE with integer or boolean comparisons"
+                    )
+                # Expose packed words even when the algorithm uses float_pkg.
+                return _VhdlDataType(
+                    floating[0].wl,
+                    num_repr=NumRepresentation.FLOATING_POINT,
+                    integer_bits=self.integer_bits,
+                    integer_signed=self.integer_signed,
                 )
             # Both operands of each comparison have the same binary point.
             # Compare their raw words, with sign/zero extension at the mux, so
@@ -362,7 +372,7 @@ class _VhdlDataType(DataType):
     def high(self) -> int:
         # Doc-string inherited
         if self.vhdl_2008 and not self.is_complex:
-            return self.wl[0] - 1
+            return self.wl[0] - int(self.num_repr == NumRepresentation.FIXED_POINT)
         return super().high
 
     @property

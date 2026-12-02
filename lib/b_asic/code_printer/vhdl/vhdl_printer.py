@@ -382,7 +382,12 @@ class VhdlPrinter(Printer):
     def print_types(self) -> str:
         f = io.StringIO()
         common.b_asic_preamble(f)
-        common.ieee_header(f, fixed_pkg=self.vhdl_2008)
+        common.ieee_header(
+            f,
+            fixed_pkg=self.vhdl_2008,
+            float_pkg=self.vhdl_2008
+            and self._dt.num_repr == NumRepresentation.FLOATING_POINT,
+        )
 
         common.write(f, 0, "package types is")
         common.write(f, 1, "type complex is record")
@@ -453,7 +458,12 @@ class VhdlPrinter(Printer):
         if streams:
             f.write(streaming.fifo_source(arch.entity_name))
         common.b_asic_preamble(f)
-        common.ieee_header(f, fixed_pkg=self.vhdl_2008)
+        common.ieee_header(
+            f,
+            fixed_pkg=self.vhdl_2008,
+            float_pkg=self.vhdl_2008
+            and self._dt.num_repr == NumRepresentation.FLOATING_POINT,
+        )
         if self.is_complex:
             common.package_header(f, "types")
 
@@ -509,7 +519,12 @@ class VhdlPrinter(Printer):
             kwargs = {**kwargs, "std_logic_vector": False}
         f = io.StringIO()
         common.b_asic_preamble(f)
-        common.ieee_header(f, fixed_pkg=self.vhdl_2008)
+        common.ieee_header(
+            f,
+            fixed_pkg=self.vhdl_2008,
+            float_pkg=self.vhdl_2008
+            and self._dt.num_repr == NumRepresentation.FLOATING_POINT,
+        )
         if self.is_complex:
             common.package_header(f, "types")
 
@@ -596,7 +611,12 @@ class VhdlPrinter(Printer):
         # Generate and return VHDL code for the PE
         f = io.StringIO()
         common.b_asic_preamble(f)
-        common.ieee_header(f, fixed_pkg=self.vhdl_2008)
+        common.ieee_header(
+            f,
+            fixed_pkg=self.vhdl_2008,
+            float_pkg=self.vhdl_2008
+            and self._dt.num_repr == NumRepresentation.FLOATING_POINT,
+        )
         if self.is_complex:
             common.package_header(f, "types")
         pe_control_cycle = self._resolve_control_cycle(pe, self._pe_control_cycle)
@@ -832,6 +852,59 @@ class VhdlPrinter(Printer):
         """Compare boolean inputs and produce a boolean result."""
         return self._print_comparison(pe)
 
+    def print_Comparison_floating_point_real(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        """Compare IEEE-like sign/exponent/fraction words; NaNs are unspecified."""
+        declarations, code = io.StringIO(), io.StringIO()
+        common.signal_declaration(
+            declarations, "res_arith_0, comparison_equal", "std_logic"
+        )
+        sign = self.bits - 1
+        both_zero = (
+            f"unsigned(op_0({sign - 1} downto 0)) = 0 and "
+            f"unsigned(op_1({sign - 1} downto 0)) = 0"
+        )
+        common.write(
+            code,
+            1,
+            f"comparison_equal <= '1' when op_0 = op_1 or ({both_zero}) else '0';",
+        )
+        used = {process.operation.comparison_type for process in pe.processes}
+        if used - {ComparisonType.EQUAL, ComparisonType.NOT_EQUAL}:
+            common.signal_declaration(declarations, "comparison_less", "std_logic")
+            common.signal_declaration(
+                declarations,
+                "comparison_key_0, comparison_key_1",
+                f"unsigned({sign} downto 0)",
+            )
+            # Negative words reverse their magnitude ordering. Non-negative
+            # words sort above them by setting the key's most significant bit.
+            for index in range(2):
+                common.write(
+                    code,
+                    1,
+                    f"comparison_key_{index} <= unsigned(not op_{index}) "
+                    f"when op_{index}({sign}) = '1' else "
+                    f"unsigned('1' & op_{index}({sign - 1} downto 0));",
+                )
+            common.write(
+                code,
+                1,
+                "comparison_less <= '1' when comparison_equal = '0' and "
+                "comparison_key_0 < comparison_key_1 else '0';",
+            )
+        expressions = {
+            ComparisonType.LESS_THAN: "comparison_less",
+            ComparisonType.LESS_THAN_OR_EQUAL: "comparison_less or comparison_equal",
+            ComparisonType.GREATER_THAN: "not (comparison_less or comparison_equal)",
+            ComparisonType.GREATER_THAN_OR_EQUAL: "not comparison_less",
+            ComparisonType.EQUAL: "comparison_equal",
+            ComparisonType.NOT_EQUAL: "not comparison_equal",
+        }
+        self._print_comparison_selection(pe, expressions, code)
+        return [(1, 0)], (declarations.getvalue(), code.getvalue())
+
     print_LessThan_integer = print_Comparison_integer
     print_LessThanOrEqual_integer = print_Comparison_integer
     print_GreaterThan_integer = print_Comparison_integer
@@ -890,6 +963,17 @@ class VhdlPrinter(Printer):
                 ComparisonType.EQUAL: "comparison_equal",
                 ComparisonType.NOT_EQUAL: "not comparison_equal",
             }
+        self._print_comparison_selection(pe, expressions, code)
+        return [(1, 0)], (declarations.getvalue(), code.getvalue())
+
+    @staticmethod
+    def _print_comparison_selection(
+        pe: "ProcessingElement",
+        expressions: dict[ComparisonType, str],
+        code: io.StringIO,
+    ) -> None:
+        """Select a predicate for either a dedicated or shared comparator."""
+        used = {process.operation.comparison_type for process in pe.processes}
         if len(used) == 1:
             common.write(code, 1, f"res_arith_0 <= {expressions[next(iter(used))]};")
         else:
@@ -902,7 +986,6 @@ class VhdlPrinter(Printer):
                         code, 3, f'{expressions[predicate]} when b"{selection}",'
                     )
             common.write(code, 3, "'-' when others;")
-        return [(1, 0)], (declarations.getvalue(), code.getvalue())
 
     def print_Select_integer(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
         """Select integer data using a boolean condition."""

@@ -111,6 +111,7 @@ def ieee_header(
     std_logic_1164: bool = True,
     numeric_std: bool = True,
     fixed_pkg: bool = False,
+    float_pkg: bool = False,
 ) -> None:
     """
     Write the standard IEEE VHDL use header.
@@ -127,6 +128,8 @@ def ieee_header(
         Include the numeric_std header.
     fixed_pkg : bool, default: False
         Include the fixed_pkg header.
+    float_pkg : bool, default: False
+        Include the float_pkg header.
     """
     write(f, 0, "library ieee;")
     if std_logic_1164:
@@ -135,6 +138,8 @@ def ieee_header(
         write(f, 0, "use ieee.numeric_std.all;")
     if fixed_pkg:
         write(f, 0, "use ieee.fixed_pkg.all;")
+    if float_pkg:
+        write(f, 0, "use ieee.float_pkg.all;")
     blank(f)
 
 
