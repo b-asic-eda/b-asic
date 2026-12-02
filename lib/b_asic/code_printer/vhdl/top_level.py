@@ -518,6 +518,8 @@ def _write_interconnect(
         if source_dt.type_str != target_dt.type_str:
             target_type = target_dt.type_str.split("(")[0]
             source_type = source_dt.type_str.split("(")[0]
+            if source_type == "float" and target_type == "std_logic_vector":
+                return f"to_slv({source})"
             if source_dt.is_boolean:
                 return (
                     f"{target_type}(resize(unsigned'(0 => {source}), {target_dt.bits}))"
