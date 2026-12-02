@@ -522,6 +522,14 @@ def _write_interconnect(
                 return (
                     f"{target_type}(resize(unsigned'(0 => {source}), {target_dt.bits}))"
                 )
+            if source_type in {"sfixed", "ufixed"} and target_type in {
+                "signed",
+                "unsigned",
+            }:
+                # Comparators consume raw words. Preserve the binary point and
+                # extend using the source's sign, including unsigned fixed data.
+                source_type = "signed" if source_dt.is_signed else "unsigned"
+                source = f"to_slv({source})"
             return f"{target_type}(resize({source_type}({source}), {target_dt.bits}))"
         return source
 
