@@ -8,7 +8,7 @@ import apytypes as apy
 import numpy as np
 
 from b_asic.code_printer.util import bin_str, time_bin_str
-from b_asic.code_printer.vhdl import common, memory_io
+from b_asic.code_printer.vhdl import common, control, memory_io
 from b_asic.code_printer.vhdl.util import schedule_time_type
 from b_asic.data_type import _VhdlDataType
 from b_asic.process import OperatorProcess
@@ -122,7 +122,7 @@ def _declarative_region_common(
         )
 
     # Define control signals
-    for name, entry in pe.control_table.items():
+    for name, entry in control.pe_control_table(pe, dt).items():
         if isinstance(next(iter(entry.values.values())), bool):
             vhdl_type = "std_logic"
             default_value = "'0'"
@@ -152,7 +152,11 @@ def _statement_region_common(
     if (
         n_in > 0
         or n_out > 0
-        or (pipeline_control_signals and not external_control and pe.control_table)
+        or (
+            pipeline_control_signals
+            and not external_control
+            and control.pe_control_table(pe, dt)
+        )
     ):
         common.synchronous_process_prologue(f)
         common.write(f, 3, "if en = '1' then")
@@ -184,7 +188,7 @@ def _statement_region_common(
                     )
 
         if pipeline_control_signals and not external_control:
-            for name in pe.control_table:
+            for name in control.pe_control_table(pe, dt):
                 common.write(f, 4, f"{name} <= {name}_comb;")
 
         common.write(f, 3, "end if;")
@@ -203,7 +207,9 @@ def _statement_region_common(
 
     # Generate control signals
     control_cycle = {} if control_cycle is None else control_cycle
-    for name, entry in () if external_control else pe.control_table.items():
+    for name, entry in (
+        () if external_control else control.pe_control_table(pe, dt).items()
+    ):
         ctrl_target = f"{name}_comb" if pipeline_control_signals else name
         if entry.is_static:
             val = entry.get_static_value()
