@@ -862,43 +862,15 @@ class VhdlPrinter(Printer):
     ) -> tuple[WLS, CODE]:
         """Compare IEEE-like sign/exponent/fraction words; NaNs are unspecified."""
         declarations, code = io.StringIO(), io.StringIO()
-        common.signal_declaration(
-            declarations, "res_arith_0, comparison_equal", "std_logic"
-        )
-        sign = self.bits - 1
-        both_zero = (
-            f"unsigned(op_0({sign - 1} downto 0)) = 0 and "
-            f"unsigned(op_1({sign - 1} downto 0)) = 0"
-        )
-        common.write(
-            code,
-            1,
-            f"comparison_equal <= '1' when op_0 = op_1 or ({both_zero}) else '0';",
-        )
+        common.signal_declaration(declarations, "res_arith_0", "std_logic")
         used = {process.operation.comparison_type for process in pe.processes}
-        if used - {ComparisonType.EQUAL, ComparisonType.NOT_EQUAL}:
-            common.signal_declaration(declarations, "comparison_less", "std_logic")
-            common.signal_declaration(
-                declarations,
-                "comparison_key_0, comparison_key_1",
-                f"unsigned({sign} downto 0)",
-            )
-            # Negative words reverse their magnitude ordering. Non-negative
-            # words sort above them by setting the key's most significant bit.
-            for index in range(2):
-                common.write(
-                    code,
-                    1,
-                    f"comparison_key_{index} <= unsigned(not op_{index}) "
-                    f"when op_{index}({sign}) = '1' else "
-                    f"unsigned('1' & op_{index}({sign - 1} downto 0));",
-                )
-            common.write(
-                code,
-                1,
-                "comparison_less <= '1' when comparison_equal = '0' and "
-                "comparison_key_0 < comparison_key_1 else '0';",
-            )
+        self._print_float_ordering(
+            declarations,
+            code,
+            "op_0",
+            "op_1",
+            ordered=bool(used - {ComparisonType.EQUAL, ComparisonType.NOT_EQUAL}),
+        )
         expressions = {
             ComparisonType.LESS_THAN: "comparison_less",
             ComparisonType.LESS_THAN_OR_EQUAL: "comparison_less or comparison_equal",
@@ -909,6 +881,51 @@ class VhdlPrinter(Printer):
         }
         self._print_comparison_selection(pe, expressions, code)
         return [(1, 0)], (declarations.getvalue(), code.getvalue())
+
+    def _print_float_ordering(
+        self,
+        declarations: io.StringIO,
+        code: io.StringIO,
+        first: str,
+        second: str,
+        *,
+        ordered: bool = True,
+    ) -> None:
+        """Compare sign/exponent/fraction keys, treating both signed zeros as equal."""
+        common.signal_declaration(declarations, "comparison_equal", "std_logic")
+        sign = self.bits - 1
+        both_zero = (
+            f"unsigned({first}({sign - 1} downto 0)) = 0 and "
+            f"unsigned({second}({sign - 1} downto 0)) = 0"
+        )
+        common.write(
+            code,
+            1,
+            f"comparison_equal <= '1' when {first} = {second} or ({both_zero}) else '0';",
+        )
+        if ordered:
+            common.signal_declaration(declarations, "comparison_less", "std_logic")
+            common.signal_declaration(
+                declarations,
+                "comparison_key_0, comparison_key_1",
+                f"unsigned({sign} downto 0)",
+            )
+            # Negative words reverse their magnitude ordering. Non-negative
+            # words sort above them by setting the key's most significant bit.
+            for index, operand in enumerate((first, second)):
+                common.write(
+                    code,
+                    1,
+                    f"comparison_key_{index} <= unsigned(not {operand}) "
+                    f"when {operand}({sign}) = '1' else "
+                    f"unsigned('1' & {operand}({sign - 1} downto 0));",
+                )
+            common.write(
+                code,
+                1,
+                "comparison_less <= '1' when comparison_equal = '0' and "
+                "comparison_key_0 < comparison_key_1 else '0';",
+            )
 
     print_LessThan_integer = print_Comparison_integer
     print_LessThanOrEqual_integer = print_Comparison_integer
@@ -1036,6 +1053,170 @@ class VhdlPrinter(Printer):
     # ------------------------------
     # Fixed-point operation printers
     # ------------------------------
+
+    def _scalar_to_bits(self, value: str) -> str:
+        return f"to_slv({value})" if self.vhdl_2008 else f"std_logic_vector({value})"
+
+    def _scalar_from_bits(self, value: str) -> str:
+        if self.vhdl_2008:
+            if self._dt.num_repr == NumRepresentation.FLOATING_POINT:
+                return f"to_float({value}, {self.exp_bits}, {self.man_bits})"
+            function = "to_sfixed" if self._dt.is_signed else "to_ufixed"
+            return f"{function}({value}, {self.int_bits - 1}, {-self.frac_bits})"
+        return f"{self.scalar_type_name}({value})"
+
+    def _write_value_result(
+        self,
+        declarations: io.StringIO,
+        code: io.StringIO,
+        components: list[str],
+        port: int = 0,
+    ) -> None:
+        common.signal_declaration(declarations, f"res_overflow_{port}", self.type_str)
+        value = (
+            f"(re => {components[0]}, im => {components[1]})"
+            if self.is_complex
+            else components[0]
+        )
+        common.write(code, 1, f"res_overflow_{port} <= {value};")
+
+    def print_Negation_fixed_point_real(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        return self._print_fixed_signs(negate_real=True)
+
+    def print_Negation_fixed_point_complex(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        return self._print_fixed_signs(negate_real=True, negate_imag=True)
+
+    def print_Negation_integer(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+        return self._print_fixed_signs(negate_real=True)
+
+    def print_ComplexConjugate_fixed_point_real(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        return self._print_fixed_signs()
+
+    def print_ComplexConjugate_fixed_point_complex(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        return self._print_fixed_signs(negate_imag=True)
+
+    def print_CopySign_fixed_point_real(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        return self._print_fixed_signs(copy_sign=True)
+
+    def print_Absolute_fixed_point_real(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        return self._print_fixed_signs(absolute=True)
+
+    def _print_fixed_signs(
+        self,
+        *,
+        negate_real: bool = False,
+        negate_imag: bool = False,
+        absolute: bool = False,
+        copy_sign: bool = False,
+    ) -> tuple[WLS, CODE]:
+        """Widen before negating so the most-negative input can saturate correctly."""
+        declarations, code = io.StringIO(), io.StringIO()
+        parts = (
+            (("_re", ".re", negate_real), ("_im", ".im", negate_imag))
+            if self.is_complex
+            else (("", "", negate_real),)
+        )
+        components = []
+        minimum = -(1 << (self.bits - 1)) if self._dt.is_signed else 0
+        maximum = (1 << (self.bits - int(self._dt.is_signed))) - 1
+        for suffix, field, negate in parts:
+            operand = f"sign_operand{suffix}"
+            result = f"sign_result{suffix}"
+            word = f"sign_word{suffix}"
+            common.signal_declaration(
+                declarations, f"{operand}, {result}", signed_type(self.bits + 1)
+            )
+            common.signal_declaration(declarations, word, self._slv_type_str)
+            source_type = "signed" if self._dt.is_signed else "unsigned"
+            source = f"signed(resize({source_type}({self._scalar_to_bits(f'op_0{field}')}), {self.bits + 1}))"
+            common.write(code, 1, f"{operand} <= {source};")
+            value = f"-{operand}" if negate else operand
+            if absolute:
+                value = f"abs({operand})"
+            if copy_sign and self._dt.is_signed:
+                common.signal_declaration(
+                    declarations, "copy_sign_word", self._slv_type_str
+                )
+                common.write(
+                    code, 1, f"copy_sign_word <= {self._scalar_to_bits('op_1')};"
+                )
+                value = (
+                    f"-{operand} when {operand}({self.bits}) /= "
+                    f"copy_sign_word({self.bits - 1}) else {operand}"
+                )
+            common.write(code, 1, f"{result} <= {value};")
+            value = f"std_logic_vector({result}({self.bits - 1} downto 0))"
+            if self._dt.overflow_mode == OverflowMode.SATURATION:
+                value = (
+                    f'b"{bin_str(maximum, self.bits)}" when {result} > signed\'(b"{bin_str(maximum, self.bits + 1)}") else '
+                    f'b"{bin_str(minimum, self.bits)}" when {result} < signed\'(b"{bin_str(minimum, self.bits + 1)}") else {value}'
+                )
+            common.write(code, 1, f"{word} <= {value};")
+            components.append(self._scalar_from_bits(word))
+        self._write_value_result(declarations, code, components)
+        return [], (declarations.getvalue(), code.getvalue())
+
+    def print_Min_fixed_point_real(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+        return self._print_ordered_values("min")
+
+    def print_Max_fixed_point_real(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+        return self._print_ordered_values("max")
+
+    def print_Comparator_fixed_point_real(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        return self._print_ordered_values("sort")
+
+    def print_Min_floating_point_real(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        return self._print_ordered_values("min")
+
+    def print_Max_floating_point_real(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        return self._print_ordered_values("max")
+
+    def print_Comparator_floating_point_real(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        return self._print_ordered_values("sort")
+
+    def _print_ordered_values(self, mode: str) -> tuple[WLS, CODE]:
+        """Select unchanged input words; Comparator outputs minimum then maximum."""
+        declarations, code = io.StringIO(), io.StringIO()
+        if self._dt.num_repr == NumRepresentation.FLOATING_POINT:
+            common.signal_declaration(
+                declarations, "ordered_a, ordered_b", self._slv_type_str
+            )
+            common.write(code, 1, f"ordered_a <= {self._scalar_to_bits('op_0')};")
+            common.write(code, 1, f"ordered_b <= {self._scalar_to_bits('op_1')};")
+            self._print_float_ordering(declarations, code, "ordered_a", "ordered_b")
+            ascending = "comparison_less = '1' or comparison_equal = '1'"
+            descending = "comparison_less = '0'"
+        else:
+            ascending, descending = "op_0 <= op_1", "op_0 >= op_1"
+        condition = descending if mode == "max" else ascending
+        self._write_value_result(
+            declarations, code, [f"op_0 when {condition} else op_1"]
+        )
+        if mode == "sort":
+            self._write_value_result(
+                declarations, code, [f"op_1 when {condition} else op_0"], port=1
+            )
+        return [], (declarations.getvalue(), code.getvalue())
 
     def print_Constant_fixed_point_real(
         self, pe: "ProcessingElement"
@@ -2041,14 +2222,12 @@ class VhdlPrinter(Printer):
     def print_Negation_floating_point_real(
         self, pe: "ProcessingElement"
     ) -> tuple[WLS, CODE]:
-        declarations, code = io.StringIO(), io.StringIO()
-        common.signal_declaration(declarations, "res_arith_0", self._slv_type_str)
-        common.write(
-            code,
-            1,
-            f"res_arith_0 <= (not op_0({self.bits - 1})) & op_0({self.bits - 2} downto 0);",
-        )
-        return [self._dt.wl], (declarations.getvalue(), code.getvalue())
+        return self._print_fp_signs(negate_real=True)
+
+    def print_Absolute_floating_point_real(
+        self, pe: "ProcessingElement"
+    ) -> tuple[WLS, CODE]:
+        return self._print_fp_signs(absolute=True)
 
     def print_Negation_floating_point_complex(
         self, pe: "ProcessingElement"
@@ -2070,35 +2249,46 @@ class VhdlPrinter(Printer):
     ) -> tuple[WLS, CODE]:
         if self._fp_backend != "amd":
             return self.print_default()
-        declarations, code = io.StringIO(), io.StringIO()
-        common.signal_declaration(declarations, "res_arith_0", self._slv_type_str)
-        common.write(
-            code,
-            1,
-            f"res_arith_0 <= op_1({self.bits - 1}) & op_0({self.bits - 2} downto 0);",
-        )
-        return [self._dt.wl], (declarations.getvalue(), code.getvalue())
+        return self._print_fp_signs(copy_sign=True)
 
     def _print_fp_signs(
-        self, *, negate_real: bool = False, negate_imag: bool = False
+        self,
+        *,
+        negate_real: bool = False,
+        negate_imag: bool = False,
+        absolute: bool = False,
+        copy_sign: bool = False,
     ) -> tuple[WLS, CODE]:
         """Change IEEE sign bits without changing NaN payloads or magnitudes."""
         declarations, code = io.StringIO(), io.StringIO()
         parts = (("_re", ".re", negate_real), ("_im", ".im", negate_imag))
         if not self.is_complex:
             parts = (("", "", negate_real),)
+        components = []
+        if copy_sign:
+            common.signal_declaration(declarations, "fp_sign_word", self._slv_type_str)
+            common.write(code, 1, f"fp_sign_word <= {self._scalar_to_bits('op_1')};")
         for suffix, field, negate in parts:
+            operand = f"fp_word{suffix}"
+            result = f"fp_result{suffix}"
             common.signal_declaration(
-                declarations, f"res_arith_0{suffix}", self._slv_type_str
+                declarations, f"{operand}, {result}", self._slv_type_str
             )
-            operand = f"op_0{field}"
+            common.write(
+                code, 1, f"{operand} <= {self._scalar_to_bits(f'op_0{field}')};"
+            )
             value = (
                 f"(not {operand}({self.bits - 1})) & {operand}({self.bits - 2} downto 0)"
                 if negate
                 else operand
             )
-            common.write(code, 1, f"res_arith_0{suffix} <= {value};")
-        return [self._dt.wl], (declarations.getvalue(), code.getvalue())
+            if absolute or copy_sign:
+                sign = "'0'" if absolute else f"fp_sign_word({self.bits - 1})"
+                value = f"{sign} & {operand}({self.bits - 2} downto 0)"
+            common.write(code, 1, f"{result} <= {value};")
+            components.append(self._scalar_from_bits(result))
+        self._write_value_result(declarations, code, components)
+        return [], (declarations.getvalue(), code.getvalue())
 
     def print_MADS_floating_point_real(
         self, pe: "ProcessingElement"
