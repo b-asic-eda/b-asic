@@ -16,6 +16,7 @@ from b_asic.utils import _fixed_point_bits
 
 if TYPE_CHECKING:
     from b_asic.architecture import ControlTable, Memory, ProcessingElement
+    from b_asic.resources import _ForwardBackwardTable
 
 
 @dataclass
@@ -199,6 +200,27 @@ def register_output_sources(memory: "Memory") -> list[dict[int, int]]:
     return sources
 
 
+def register_output_codes(sources: dict[int, int]) -> dict[int, int]:
+    """Assign selector codes in register order; an unused port bypasses input 0."""
+    registers = sorted(set(sources.values())) or [-1]
+    return {register: code for code, register in enumerate(registers)}
+
+
+def register_back_edge_codes(
+    table: "_ForwardBackwardTable",
+) -> tuple[dict[tuple[int, int], int], dict[int, int]]:
+    """Return codes by edge and by active cycle; zero is reserved for normal shift."""
+    scheduled = {}
+    for time, entry in enumerate(table):
+        if len(entry.back_edge_to) > 1:
+            raise ValueError("Only one back edge per cycle is supported")
+        if entry.back_edge_to:
+            scheduled[time] = next(iter(entry.back_edge_to.items()))
+    edges = sorted(set(scheduled.values()))
+    codes = {edge: code for code, edge in enumerate(edges, start=1)}
+    return codes, {time: codes[edge] for time, edge in scheduled.items()}
+
+
 def memory_controls(memory: "Memory", options: dict) -> list[Control]:
     schedule_time = memory.schedule_time
     if memory._memory_type == "RAM":
@@ -267,41 +289,36 @@ def memory_controls(memory: "Memory", options: dict) -> list[Control]:
             "Memory assignment must be performed before generating register-based code."
         )
     output_sources = register_output_sources(memory)
-    back_edges = {
-        (source, target)
-        for entry in table
-        for source, target in entry.back_edge_to.items()
-    }
-    back_table = {edge: index + 1 for index, edge in enumerate(back_edges)}
-    back_bits = selector_bits(len(back_edges) + 1)
-    back_registered = bool(options.get("pipeline_back_edge_mux", False))
-    output_registered = bool(options.get("pipeline_output_mux", False))
-    back_values = ["0" * back_bits for _ in range(schedule_time)]
-    for time, entry in enumerate(table):
-        if entry.back_edge_to:
-            if len(entry.back_edge_to) != 1:
-                raise ValueError("Only one back edge per cycle is supported")
-            edge = next(iter(entry.back_edge_to.items()))
+    back_codes, back_schedule = register_back_edge_codes(table)
+    result = []
+    if back_codes:
+        back_bits = selector_bits(len(back_codes) + 1)
+        back_registered = bool(options.get("pipeline_back_edge_mux", False))
+        back_values = ["0" * back_bits] * schedule_time
+        for time, code in back_schedule.items():
             back_values[(time - int(back_registered)) % schedule_time] = bin_str(
-                back_table[edge], back_bits
+                code, back_bits
             )
-    result = [
-        Control(
-            f"{memory.entity_name}_ctrl_back_edge",
-            "ctrl_back_edge",
-            f"unsigned({back_bits - 1} downto 0)",
-            back_bits,
-            back_values,
-            back_registered,
-        ),
-    ]
+        result.append(
+            Control(
+                f"{memory.entity_name}_ctrl_back_edge",
+                "ctrl_back_edge",
+                f"unsigned({back_bits - 1} downto 0)",
+                back_bits,
+                back_values,
+                back_registered,
+            )
+        )
+    output_registered = bool(options.get("pipeline_output_mux", False))
     for port, sources in enumerate(output_sources):
-        registers = sorted(set(sources.values())) or [-1]
-        output_bits = selector_bits(len(registers))
+        output_codes = register_output_codes(sources)
+        if len(output_codes) == 1:
+            continue
+        output_bits = selector_bits(len(output_codes))
         output_values = ["0" * output_bits for _ in range(schedule_time)]
         for time, register in sources.items():
             output_values[(time - int(output_registered)) % schedule_time] = bin_str(
-                registers.index(register), output_bits
+                output_codes[register], output_bits
             )
         name = "ctrl_output" if memory.output_count == 1 else f"ctrl_output_{port}"
         result.append(
