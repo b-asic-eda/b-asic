@@ -22,7 +22,7 @@ end entity r2bf;
 architecture rtl of r2bf is
 
     -- Component declaration
-    component addsub0 is
+    component addsub0
         port (
             clk : in std_logic;
             en : in std_logic;
@@ -32,9 +32,9 @@ architecture rtl of r2bf is
             p_1_in : in signed(15 downto 0);
             p_0_out : out signed(15 downto 0)
         );
-    end component addsub0;
+    end component;
 
-    component input0 is
+    component input0
         port (
             clk : in std_logic;
             en : in std_logic;
@@ -42,9 +42,9 @@ architecture rtl of r2bf is
             p_0_in : in std_logic_vector(11 downto 0);
             p_0_out : out signed(15 downto 0)
         );
-    end component input0;
+    end component;
 
-    component output0 is
+    component output0
         port (
             clk : in std_logic;
             en : in std_logic;
@@ -52,9 +52,9 @@ architecture rtl of r2bf is
             p_0_in : in signed(15 downto 0);
             p_0_out : out std_logic_vector(11 downto 0)
         );
-    end component output0;
+    end component;
 
-    component mem0 is
+    component mem0
         port (
             clk : in std_logic;
             en : in std_logic;
@@ -62,16 +62,16 @@ architecture rtl of r2bf is
             p_0_in : in signed(15 downto 0);
             p_0_out : out signed(15 downto 0)
         );
-    end component mem0;
+    end component;
 
-    component mem1 is
+    component mem1
         port (
             clk : in std_logic;
             en : in std_logic;
             p_0_in : in signed(15 downto 0);
             p_0_out : out signed(15 downto 0)
         );
-    end component mem1;
+    end component;
 
     -- Component interconnect and schedule counter signals
     -- addsub0 signals
@@ -95,17 +95,17 @@ architecture rtl of r2bf is
 
     signal schedule_cnt : unsigned(0 downto 0) := (others => '0');
 
+    signal addsub0_is_add : std_logic;
+    signal mem0_ctrl_back_edge : std_logic_vector(0 downto 0);
+    signal addsub0_1_sel : std_logic_vector(0 downto 0);
     -- Control signals
-    type control_rom_type is array (0 to 1) of std_logic_vector(2 downto 0);
+    type control_rom_type is array (0 to 1) of std_logic_vector(0 downto 0);
     constant control_rom : control_rom_type := (
-        0 => "111",
-        1 => "000",
+        0 => "1",
+        1 => "0",
         others => (others => '-')
     );
-    signal control_word_reg : std_logic_vector(2 downto 0) := control_rom(1);
-    alias addsub0_is_add : std_logic is control_word_reg(2);
-    alias mem0_ctrl_back_edge : std_logic_vector(0 downto 0) is control_word_reg(1 downto 1);
-    alias addsub0_1_sel : std_logic_vector(0 downto 0) is control_word_reg(0 downto 0);
+    signal control_word_reg : std_logic_vector(0 downto 0) := control_rom(1);
 
     -- Internal signals for pipelined I/O
     signal en_internal : std_logic;
@@ -204,6 +204,9 @@ begin
     end process schedule_cnt_proc;
 
     -- Centralized control
+    addsub0_is_add <= control_word_reg(0);
+    mem0_ctrl_back_edge <= (0 => control_word_reg(0));
+    addsub0_1_sel <= (0 => control_word_reg(0));
     control_rom_proc: process(clk)
     begin
         if rising_edge(clk) then

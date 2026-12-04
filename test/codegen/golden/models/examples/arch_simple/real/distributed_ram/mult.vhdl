@@ -21,11 +21,11 @@ end entity mult;
 
 architecture rtl of mult is
 
+    constant value : signed(2 downto 0) := "011";
     -- Pipeline, operand, and control signals
     signal res_overflow_0_reg_0 : signed(15 downto 0) := (others => '0');
     signal p_0_in_reg_0 : signed(15 downto 0) := (others => '0');
     signal op_0 : signed(15 downto 0);
-    signal value : signed(2 downto 0) := (others => '0');
 
     -- Arithmetic core signals
     signal res_arith_0 : signed(18 downto 0);
@@ -46,8 +46,6 @@ begin
         end if;
     end process;
     op_0 <= p_0_in_reg_0;
-    value <= b"011";
-
     p_0_out <= res_overflow_0_reg_0;
 
     -- Arithmetic core

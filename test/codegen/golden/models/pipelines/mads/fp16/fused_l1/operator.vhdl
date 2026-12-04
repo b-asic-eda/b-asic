@@ -23,13 +23,23 @@ end entity operator;
 
 architecture rtl of operator is
 
+    -- Control signals
+    type local_control_rom_type is array (0 to 15) of std_logic_vector(0 downto 0);
+    constant local_control_rom : local_control_rom_type := (
+        0 => "1",
+        8 => "0",
+        others => (others => '-')
+    );
+    signal local_control_word : std_logic_vector(0 downto 0);
+
+    signal local_decoded_word : std_logic_vector(1 downto 0);
+    alias is_add : std_logic is local_decoded_word(1);
+    alias do_addsub : std_logic is local_decoded_word(0);
     -- Pipeline, operand, and control signals
     signal res_overflow_0_reg_0 : std_logic_vector(15 downto 0) := (others => '0');
     signal op_0 : std_logic_vector(15 downto 0);
     signal op_1 : std_logic_vector(15 downto 0);
     signal op_2 : std_logic_vector(15 downto 0);
-    signal is_add : std_logic := '0';
-    signal do_addsub : std_logic := '0';
 
     -- Arithmetic core signals
     component fp_fma
@@ -62,6 +72,8 @@ architecture rtl of operator is
 
 begin
 
+    local_decoded_word <= local_control_word(0) & local_control_word(0);
+    local_control_word <= local_control_rom(to_integer(schedule_cnt));
     -- Pipeline registers, operands, and control
     process(clk)
     begin
@@ -74,18 +86,6 @@ begin
     op_0 <= p_0_in;
     op_1 <= p_1_in;
     op_2 <= p_2_in;
-    with schedule_cnt select
-        is_add <=
-            '1' when "0000",
-            '0' when "1000",
-            '-' when others;
-
-    with schedule_cnt select
-        do_addsub <=
-            '1' when "0000",
-            '0' when "1000",
-            '-' when others;
-
     p_0_out <= res_overflow_0_reg_0;
 
     -- Arithmetic core

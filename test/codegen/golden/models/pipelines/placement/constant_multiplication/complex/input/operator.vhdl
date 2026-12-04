@@ -23,13 +23,13 @@ end entity operator;
 
 architecture rtl of operator is
 
+    constant value : signed(3 downto 0) := "0101";
     -- Pipeline, operand, and control signals
     signal p_0_in_reg_0 : complex := (re => (others => '0'), im => (others => '0'));
     signal p_0_in_reg_1 : complex := (re => (others => '0'), im => (others => '0'));
     signal p_0_in_reg_2 : complex := (re => (others => '0'), im => (others => '0'));
     signal p_0_in_reg_3 : complex := (re => (others => '0'), im => (others => '0'));
     signal op_0 : complex;
-    signal value : signed(3 downto 0) := (others => '0');
 
     -- Arithmetic core signals
     signal a, b : signed(7 downto 0);
@@ -53,8 +53,6 @@ begin
         end if;
     end process;
     op_0 <= p_0_in_reg_3;
-    value <= b"0101";
-
     p_0_out <= res_overflow_0;
 
     -- Arithmetic core

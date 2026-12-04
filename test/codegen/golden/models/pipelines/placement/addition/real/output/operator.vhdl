@@ -22,6 +22,10 @@ end entity operator;
 
 architecture rtl of operator is
 
+    constant mul_j : std_logic := '0';
+    constant in0_scale : signed(0 downto 0) := "0";
+    constant in1_scale : signed(0 downto 0) := "0";
+    constant out0_scale : signed(0 downto 0) := "0";
     -- Pipeline, operand, and control signals
     signal res_overflow_0_reg_0 : signed(15 downto 0) := (others => '0');
     signal res_overflow_0_reg_1 : signed(15 downto 0) := (others => '0');
@@ -29,10 +33,6 @@ architecture rtl of operator is
     signal res_overflow_0_reg_3 : signed(15 downto 0) := (others => '0');
     signal op_0 : signed(15 downto 0);
     signal op_1 : signed(15 downto 0);
-    signal mul_j : std_logic := '0';
-    signal in0_scale : signed(0 downto 0) := (others => '0');
-    signal in1_scale : signed(0 downto 0) := (others => '0');
-    signal out0_scale : signed(0 downto 0) := (others => '0');
 
     -- Arithmetic core signals
     signal tmp_res : signed(16 downto 0);
@@ -60,14 +60,6 @@ begin
     end process;
     op_0 <= p_0_in;
     op_1 <= p_1_in;
-    mul_j <= '0';
-
-    in0_scale <= b"0";
-
-    in1_scale <= b"0";
-
-    out0_scale <= b"0";
-
     p_0_out <= res_overflow_0_reg_3;
 
     -- Arithmetic core

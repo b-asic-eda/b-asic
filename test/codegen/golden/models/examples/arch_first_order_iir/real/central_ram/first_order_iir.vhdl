@@ -22,7 +22,7 @@ end entity first_order_iir;
 architecture rtl of first_order_iir is
 
     -- Component declaration
-    component adder is
+    component adder
         port (
             clk : in std_logic;
             en : in std_logic;
@@ -31,9 +31,9 @@ architecture rtl of first_order_iir is
             p_1_in : in signed(15 downto 0);
             p_0_out : out signed(15 downto 0)
         );
-    end component adder;
+    end component;
 
-    component input is
+    component input
         port (
             clk : in std_logic;
             en : in std_logic;
@@ -41,9 +41,9 @@ architecture rtl of first_order_iir is
             p_0_in : in std_logic_vector(11 downto 0);
             p_0_out : out signed(15 downto 0)
         );
-    end component input;
+    end component;
 
-    component mult is
+    component mult
         port (
             clk : in std_logic;
             en : in std_logic;
@@ -52,9 +52,9 @@ architecture rtl of first_order_iir is
             p_0_in : in signed(15 downto 0);
             p_0_out : out signed(15 downto 0)
         );
-    end component mult;
+    end component;
 
-    component output is
+    component output
         port (
             clk : in std_logic;
             en : in std_logic;
@@ -62,9 +62,9 @@ architecture rtl of first_order_iir is
             p_0_in : in signed(15 downto 0);
             p_0_out : out std_logic_vector(11 downto 0)
         );
-    end component output;
+    end component;
 
-    component mem0 is
+    component mem0
         port (
             clk : in std_logic;
             en : in std_logic;
@@ -75,7 +75,7 @@ architecture rtl of first_order_iir is
             p_0_in : in signed(15 downto 0);
             p_0_out : out signed(15 downto 0)
         );
-    end component mem0;
+    end component;
 
     -- Component interconnect and schedule counter signals
     -- adder signals
@@ -99,24 +99,24 @@ architecture rtl of first_order_iir is
 
     signal schedule_cnt : unsigned(1 downto 0) := (others => '0');
 
+    signal mult_value : std_logic_vector(54 downto 0);
+    signal mem0_ctrl_write_adr_0 : std_logic_vector(1 downto 0);
+    signal mem0_ctrl_write_en_0 : std_logic;
+    signal mem0_ctrl_read_adr_0 : std_logic_vector(1 downto 0);
+    signal mem0_ctrl_forward : std_logic;
+    signal adder_0_sel : std_logic_vector(0 downto 0);
+    signal adder_1_sel : std_logic_vector(0 downto 0);
+    signal mult_0_sel : std_logic_vector(0 downto 0);
+    signal mem0_0_sel : std_logic_vector(0 downto 0);
     -- Control signals
-    type control_rom_type is array (0 to 3) of std_logic_vector(64 downto 0);
+    type control_rom_type is array (0 to 3) of std_logic_vector(2 downto 0);
     constant control_rom : control_rom_type := (
-        0 => "0010010101111101100001100110100010001111011000001000011--0010000-",
-        1 => "00100101011111011000011001101000100011110110000010000110010011110",
-        2 => "0011010100000100111100110010111011100001001111101111010011000--01",
+        0 => "000",
+        1 => "110",
+        2 => "011",
         others => (others => '-')
     );
-    signal control_word : std_logic_vector(64 downto 0);
-    alias mult_value : std_logic_vector(54 downto 0) is control_word(64 downto 10);
-    alias mem0_ctrl_write_adr_0 : std_logic_vector(1 downto 0) is control_word(9 downto 8);
-    alias mem0_ctrl_write_en_0 : std_logic is control_word(7);
-    alias mem0_ctrl_read_adr_0 : std_logic_vector(1 downto 0) is control_word(6 downto 5);
-    alias mem0_ctrl_forward : std_logic is control_word(4);
-    alias adder_0_sel : std_logic_vector(0 downto 0) is control_word(3 downto 3);
-    alias adder_1_sel : std_logic_vector(0 downto 0) is control_word(2 downto 2);
-    alias mult_0_sel : std_logic_vector(0 downto 0) is control_word(1 downto 1);
-    alias mem0_0_sel : std_logic_vector(0 downto 0) is control_word(0 downto 0);
+    signal control_word : std_logic_vector(2 downto 0);
 
 begin
 
@@ -188,6 +188,15 @@ begin
     end process schedule_cnt_proc;
 
     -- Centralized control
+    mult_value <= '0' & '0' & '1' & control_word(0) & '0' & '1' & '0' & '1' & '0' & (not control_word(0)) & (not control_word(0)) & (not control_word(0)) & (not control_word(0)) & '1' & '0' & (not control_word(0)) & '1' & control_word(0) & control_word(0) & control_word(0) & '0' & (not control_word(0)) & '1' & control_word(0) & '0' & (not control_word(0)) & '1' & '0' & '1' & control_word(0) & control_word(0) & '0' & '1' & control_word(0) & control_word(0) & '0' & (not control_word(0)) & (not control_word(0)) & (not control_word(0)) & '1' & '0' & (not control_word(0)) & '1' & control_word(0) & control_word(0) & control_word(0) & control_word(0) & '0' & '1' & control_word(0) & control_word(0) & control_word(0) & '0' & '1' & (not control_word(0));
+    mem0_ctrl_write_adr_0 <= '0' & control_word(0);
+    mem0_ctrl_write_en_0 <= control_word(1);
+    mem0_ctrl_read_adr_0 <= '0' & (not control_word(1));
+    mem0_ctrl_forward <= control_word(2);
+    adder_0_sel <= (0 => control_word(1));
+    adder_1_sel <= (0 => control_word(1));
+    mult_0_sel <= (0 => control_word(2));
+    mem0_0_sel <= (0 => control_word(0));
     control_word <= control_rom(to_integer(schedule_cnt));
 
     -- Interconnect

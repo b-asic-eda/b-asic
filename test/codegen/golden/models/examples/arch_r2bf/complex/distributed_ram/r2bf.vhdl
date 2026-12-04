@@ -26,7 +26,7 @@ end entity r2bf;
 architecture rtl of r2bf is
 
     -- Component declaration
-    component addsub0 is
+    component addsub0
         port (
             clk : in std_logic;
             en : in std_logic;
@@ -35,9 +35,9 @@ architecture rtl of r2bf is
             p_1_in : in complex;
             p_0_out : out complex
         );
-    end component addsub0;
+    end component;
 
-    component input0 is
+    component input0
         port (
             clk : in std_logic;
             en : in std_logic;
@@ -46,9 +46,9 @@ architecture rtl of r2bf is
             p_0_in_im : in std_logic_vector(7 downto 0);
             p_0_out : out complex
         );
-    end component input0;
+    end component;
 
-    component output0 is
+    component output0
         port (
             clk : in std_logic;
             en : in std_logic;
@@ -57,9 +57,9 @@ architecture rtl of r2bf is
             p_0_out_re : out std_logic_vector(7 downto 0);
             p_0_out_im : out std_logic_vector(7 downto 0)
         );
-    end component output0;
+    end component;
 
-    component mem0 is
+    component mem0
         port (
             clk : in std_logic;
             en : in std_logic;
@@ -67,9 +67,9 @@ architecture rtl of r2bf is
             p_0_in : in complex;
             p_0_out : out complex
         );
-    end component mem0;
+    end component;
 
-    component mem1 is
+    component mem1
         port (
             clk : in std_logic;
             en : in std_logic;
@@ -77,7 +77,7 @@ architecture rtl of r2bf is
             p_0_in : in complex;
             p_0_out : out complex
         );
-    end component mem1;
+    end component;
 
     -- Component interconnect and schedule counter signals
     -- addsub0 signals
@@ -101,9 +101,17 @@ architecture rtl of r2bf is
 
     signal schedule_cnt : unsigned(0 downto 0) := (others => '0');
 
-    -- Multiplexer control signals
-    signal addsub0_1_sel : std_logic_vector(0 downto 0);
+    -- Control signals
+    type addsub0_mux_control_rom_type is array (0 to 1) of std_logic_vector(0 downto 0);
+    constant addsub0_mux_control_rom : addsub0_mux_control_rom_type := (
+        0 => "0",
+        1 => "1",
+        others => (others => '-')
+    );
+    signal addsub0_mux_control_word : std_logic_vector(0 downto 0);
 
+    signal addsub0_mux_decoded_word : std_logic_vector(0 downto 0);
+    alias addsub0_1_sel : std_logic_vector(0 downto 0) is addsub0_mux_decoded_word(0 downto 0);
 begin
 
     -- Component instantiation
@@ -171,13 +179,8 @@ begin
         end if;
     end process schedule_cnt_proc;
 
-    -- Multiplexer control signal generation
-    with schedule_cnt select
-        addsub0_1_sel <=
-            "0" when "0",
-            "1" when "1",
-            "-" when others;
-
+    addsub0_mux_decoded_word <= (0 => addsub0_mux_control_word(0));
+    addsub0_mux_control_word <= addsub0_mux_control_rom(to_integer(schedule_cnt));
     -- Interconnect
     addsub0_0_in <= mem0_0_out;
 

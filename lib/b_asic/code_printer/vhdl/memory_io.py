@@ -3,8 +3,8 @@
 from operator import index
 from typing import TYPE_CHECKING, TextIO
 
-from b_asic.code_printer.util import bin_str, time_bin_str
-from b_asic.code_printer.vhdl import common
+from b_asic.code_printer.util import bin_str
+from b_asic.code_printer.vhdl import common, control
 from b_asic.data_type import _VhdlDataType
 from b_asic.special_operations import MemoryRead, MemoryWrite
 
@@ -84,38 +84,67 @@ def declarations(f: TextIO, pe: "ProcessingElement", dt: _VhdlDataType) -> None:
         common.write(f, 1, f"-- memory_{bank}: memory name {memory_name!r}")
 
 
+def _requests(pe, processes, read):
+    requests = {}
+    for process in processes:
+        offset = 0 if read else (process.operation.input(0).latency_offset or 0)
+        time = (process.start_time + offset) % pe.schedule_time
+        if time in requests:
+            raise ValueError(
+                f"Multiple memory accesses at cycle {time} in {pe.entity_name}"
+            )
+        requests[time] = process.operation.address
+    return requests
+
+
+def scheduled_controls(pe: "ProcessingElement") -> list[control.Control]:
+    result = []
+    banks = interfaces(pe)
+    read = issubclass(pe.operation_type, MemoryRead)
+    for bank, (_, processes) in enumerate(banks):
+        bits = _address_bits(processes)
+        addresses = ["0" * bits] * pe.schedule_time
+        enables = ["0"] * pe.schedule_time
+        for time, address in _requests(pe, processes, read).items():
+            addresses[time] = bin_str(address, bits)
+            enables[time] = "1"
+        for suffix, values, width, vhdl_type in (
+            ("address", addresses, bits, f"std_logic_vector({bits - 1} downto 0)"),
+            ("active", enables, 1, "std_logic"),
+        ):
+            name = f"bank_{bank}_{suffix}"
+            result.append(control.Control(name, name, vhdl_type, width, values))
+    if read and len(banks) > 1:
+        bits = len(banks).bit_length()
+        values = ["0" * bits] * pe.schedule_time
+        for bank, (_, processes) in enumerate(banks):
+            for process in processes:
+                time = (
+                    process.start_time + process.operation.latency
+                ) % pe.schedule_time
+                values[time] = bin_str(bank + 1, bits)
+        result.append(
+            control.Control(
+                "return_bank",
+                "return_bank",
+                f"unsigned({bits - 1} downto 0)",
+                bits,
+                values,
+            )
+        )
+    return result
+
+
 def statements(f: TextIO, pe: "ProcessingElement", dt: _VhdlDataType) -> None:
     if not is_memory_io(pe):
         return
     banks = interfaces(pe)
     read = issubclass(pe.operation_type, MemoryRead)
     parts = ("_re", "_im") if dt.is_complex else ("",)
-    for bank, (_, processes) in enumerate(banks):
+    for bank in range(len(banks)):
         prefix = f"p_memory_{bank}"
-        bits = _address_bits(processes)
-        requests = {}
-        for process in processes:
-            offset = 0 if read else (process.operation.input(0).latency_offset or 0)
-            time = (process.start_time + offset) % pe.schedule_time
-            if time in requests:
-                raise ValueError(
-                    f"Multiple memory accesses at cycle {time} in {pe.entity_name}"
-                )
-            requests[time] = process.operation.address
-        common.write(f, 1, "with schedule_cnt select")
-        common.write(f, 2, f"{prefix}_address <=")
-        for time, address in sorted(requests.items()):
-            common.write(
-                f,
-                3,
-                f'"{bin_str(address, bits)}" when "{time_bin_str(time, pe.schedule_time)}",',
-            )
-        common.write(f, 3, "(others => '0') when others;")
-        active = " or ".join(
-            f'schedule_cnt = "{time_bin_str(time, pe.schedule_time)}"'
-            for time in sorted(requests)
-        )
-        common.write(f, 1, f"{prefix}_enable <= en when {active} else '0';")
+        common.write(f, 1, f"{prefix}_address <= bank_{bank}_address;")
+        common.write(f, 1, f"{prefix}_enable <= en and bank_{bank}_active;")
         if not read:
             for part in parts:
                 common.write(f, 1, f"{prefix}_0_out{part} <= p_0_out{part};")
@@ -125,17 +154,9 @@ def statements(f: TextIO, pe: "ProcessingElement", dt: _VhdlDataType) -> None:
             if len(banks) == 1:
                 common.write(f, 1, f"p_0_in{part} <= p_memory_0_0_in{part};")
                 continue
-            common.write(f, 1, "with schedule_cnt select")
+            common.write(f, 1, "with to_integer(return_bank) select")
             common.write(f, 2, f"p_0_in{part} <=")
-            for bank, (_, processes) in enumerate(banks):
-                for process in processes:
-                    time = (
-                        process.start_time + process.operation.latency
-                    ) % pe.schedule_time
-                    common.write(
-                        f,
-                        3,
-                        f'p_memory_{bank}_0_in{part} when "{time_bin_str(time, pe.schedule_time)}",',
-                    )
+            for bank in range(len(banks)):
+                common.write(f, 3, f"p_memory_{bank}_0_in{part} when {bank + 1},")
             common.write(f, 3, "(others => '-') when others;")
     common.blank(f)

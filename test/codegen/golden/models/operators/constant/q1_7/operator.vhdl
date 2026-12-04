@@ -20,8 +20,8 @@ end entity operator;
 
 architecture rtl of operator is
 
+    constant value : unsigned(7 downto 0) := "01010000";
     -- Pipeline, operand, and control signals
-    signal value : unsigned(7 downto 0) := (others => '0');
 
     -- Arithmetic core signals
     signal res_overflow_0 : signed(7 downto 0);
@@ -29,8 +29,6 @@ architecture rtl of operator is
 begin
 
     -- Pipeline registers, operands, and control
-    value <= b"01010000";
-
     p_0_out <= res_overflow_0;
 
     -- Arithmetic core

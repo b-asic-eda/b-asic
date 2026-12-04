@@ -22,7 +22,7 @@ end entity simple;
 architecture rtl of simple is
 
     -- Component declaration
-    component adder is
+    component adder
         port (
             clk : in std_logic;
             en : in std_logic;
@@ -31,9 +31,9 @@ architecture rtl of simple is
             p_1_in : in signed(15 downto 0);
             p_0_out : out signed(15 downto 0)
         );
-    end component adder;
+    end component;
 
-    component input is
+    component input
         port (
             clk : in std_logic;
             en : in std_logic;
@@ -41,9 +41,9 @@ architecture rtl of simple is
             p_0_in : in std_logic_vector(11 downto 0);
             p_0_out : out signed(15 downto 0)
         );
-    end component input;
+    end component;
 
-    component mult is
+    component mult
         port (
             clk : in std_logic;
             en : in std_logic;
@@ -51,9 +51,9 @@ architecture rtl of simple is
             p_0_in : in signed(15 downto 0);
             p_0_out : out signed(15 downto 0)
         );
-    end component mult;
+    end component;
 
-    component output is
+    component output
         port (
             clk : in std_logic;
             en : in std_logic;
@@ -61,9 +61,9 @@ architecture rtl of simple is
             p_0_in : in signed(15 downto 0);
             p_0_out : out std_logic_vector(11 downto 0)
         );
-    end component output;
+    end component;
 
-    component mem0 is
+    component mem0
         port (
             clk : in std_logic;
             en : in std_logic;
@@ -71,7 +71,7 @@ architecture rtl of simple is
             p_0_in : in signed(15 downto 0);
             p_0_out : out signed(15 downto 0)
         );
-    end component mem0;
+    end component;
 
     -- Component interconnect and schedule counter signals
     -- adder signals
@@ -95,20 +95,20 @@ architecture rtl of simple is
 
     signal schedule_cnt : unsigned(2 downto 0) := (others => '0');
 
+    signal mem0_ctrl_back_edge : std_logic_vector(0 downto 0);
+    signal adder_1_sel : std_logic_vector(0 downto 0);
+    signal mem0_0_sel : std_logic_vector(0 downto 0);
     -- Control signals
-    type control_rom_type is array (0 to 7) of std_logic_vector(2 downto 0);
+    type control_rom_type is array (0 to 7) of std_logic_vector(1 downto 0);
     constant control_rom : control_rom_type := (
-        0 => "00-",
-        1 => "0-1",
-        2 => "1--",
-        3 => "01-",
-        4 => "0-0",
+        0 => "00",
+        1 => "10",
+        2 => "-1",
+        3 => "10",
+        4 => "00",
         others => (others => '-')
     );
-    signal control_word_reg : std_logic_vector(2 downto 0) := control_rom(4);
-    alias mem0_ctrl_back_edge : std_logic_vector(0 downto 0) is control_word_reg(2 downto 2);
-    alias adder_1_sel : std_logic_vector(0 downto 0) is control_word_reg(1 downto 1);
-    alias mem0_0_sel : std_logic_vector(0 downto 0) is control_word_reg(0 downto 0);
+    signal control_word_reg : std_logic_vector(1 downto 0) := control_rom(4);
 
     -- Internal signals for pipelined I/O
     signal en_internal : std_logic;
@@ -207,6 +207,9 @@ begin
     end process schedule_cnt_proc;
 
     -- Centralized control
+    mem0_ctrl_back_edge <= (0 => control_word_reg(0));
+    adder_1_sel <= (0 => control_word_reg(1));
+    mem0_0_sel <= (0 => control_word_reg(1));
     control_rom_proc: process(clk)
     begin
         if rising_edge(clk) then

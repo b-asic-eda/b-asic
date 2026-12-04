@@ -23,6 +23,18 @@ end entity operator;
 
 architecture rtl of operator is
 
+    -- Control signals
+    type local_control_rom_type is array (0 to 7) of std_logic_vector(0 downto 0);
+    constant local_control_rom : local_control_rom_type := (
+        1 => "0",
+        5 => "1",
+        others => (others => '-')
+    );
+    signal local_control_word : std_logic_vector(0 downto 0);
+
+    signal local_decoded_word : std_logic_vector(3 downto 0);
+    signal local_decoded_word_signed : signed(3 downto 0);
+    alias value : signed(3 downto 0) is local_decoded_word_signed(3 downto 0);
     -- Pipeline, operand, and control signals
     signal res_overflow_0_reg_0 : signed(15 downto 0) := (others => '0');
     signal res_overflow_1_reg_0 : signed(15 downto 0) := (others => '0');
@@ -30,7 +42,6 @@ architecture rtl of operator is
     signal p_1_in_reg_0 : signed(15 downto 0) := (others => '0');
     signal op_0 : signed(15 downto 0);
     signal op_1 : signed(15 downto 0);
-    signal value : signed(3 downto 0) := (others => '0');
 
     -- Arithmetic core signals
     signal u0 : signed(16 downto 0);
@@ -51,6 +62,9 @@ architecture rtl of operator is
 
 begin
 
+    local_decoded_word <= local_control_word(0) & local_control_word(0) & (not local_control_word(0)) & (not local_control_word(0));
+    local_decoded_word_signed <= signed(local_decoded_word);
+    local_control_word <= local_control_rom(to_integer(schedule_cnt));
     -- Pipeline registers, operands, and control
     process(clk)
     begin
@@ -65,12 +79,6 @@ begin
     end process;
     op_0 <= p_0_in_reg_0;
     op_1 <= p_1_in_reg_0;
-    with schedule_cnt select
-        value <=
-            b"0011" when "001",
-            b"1100" when "101",
-            (others => '-') when others;
-
     p_0_out <= res_overflow_0_reg_0;
     p_1_out <= res_overflow_1_reg_0;
 
