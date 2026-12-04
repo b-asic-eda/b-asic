@@ -152,6 +152,10 @@ Rows with ``*`` group rule families with generated variants;
      - ``arithmetic``, ``negations``
      - ``a + (-b)``
      - ``a - b``
+   * - ``arithmetic.subtract_negation``
+     - ``arithmetic``, ``negations``
+     - ``a - (-b)``
+     - ``a + b``
    * - ``arithmetic.negated_difference``
      - ``arithmetic``, ``negations``
      - ``-(a - b)``
@@ -252,6 +256,10 @@ Rows with ``*`` group rule families with generated variants;
      - ``arithmetic``, ``sharing``
      - ``(a*b, (-a)*b)``
      - ``(u, -u)``, where ``u=a*b`` is computed once
+   * - ``complex.absolute_conjugate``
+     - ``arithmetic``, ``complex``
+     - ``abs(conj(x))``
+     - ``abs(x)``
    * - ``complex.double_conjugate``
      - ``arithmetic``, ``complex``
      - ``conj(conj(x))``
