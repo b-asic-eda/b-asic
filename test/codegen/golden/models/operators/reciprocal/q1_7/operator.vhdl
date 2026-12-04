@@ -27,11 +27,9 @@ architecture rtl of operator is
     signal op_0 : signed(7 downto 0);
 
     -- Arithmetic core signals
-    signal unity : signed(14 downto 0);
-    signal a : signed(7 downto 0);
-    signal tmp_res : signed(14 downto 0);
-    signal res_arith_0 : signed(14 downto 0);
-    signal res_quant_0 : signed(7 downto 0);
+    constant unity : signed(15 downto 0) := (14 => '1', others => '0');
+    signal res_arith_0 : signed(15 downto 0);
+    signal res_quant_0 : signed(15 downto 0);
     signal res_overflow_0 : signed(7 downto 0);
 
 begin
@@ -50,13 +48,10 @@ begin
     p_0_out <= res_overflow_0_reg_0;
 
     -- Arithmetic core
-    a <= op_0;
-    unity <= to_signed(16384, 15);
-    tmp_res <= unity / a when a /= 0 else (others => '0');
-    res_arith_0 <= shift_left(resize(tmp_res, 15), 7);
+    res_arith_0 <= unity / op_0 when op_0 /= 0 else (others => '0');
 
-    -- Quantization of out0: truncation
-    res_quant_0 <= res_arith_0(14 downto 7);
+    -- Quantization of out0: truncation, no fractional bits removed
+    res_quant_0 <= res_arith_0(15 downto 0);
 
     -- Overflow handling of out0: wrapping
     res_overflow_0 <= res_quant_0(7 downto 0);

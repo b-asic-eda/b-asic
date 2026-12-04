@@ -1958,46 +1958,49 @@ class VhdlPrinter(Printer):
 
     def print_MADS_fixed_point_real(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
         declarations, code = io.StringIO(), io.StringIO()
+        # Align both terms at the finer binary point before adding a guard bit.
+        frac = max(self.frac_bits, 2 * self.frac_bits)
+        product_shift = frac - 2 * self.frac_bits
+        accumulator_shift = frac - self.frac_bits
+        width = 1 + max(2 * self.bits + product_shift, self.bits + accumulator_shift)
+        raw_type = "signed" if self._dt.is_signed else "unsigned"
+        wide_type = f"{raw_type}({width - 1} downto 0)"
+        common.signal_declaration(declarations, "product, accumulator", wide_type)
+        common.signal_declaration(
+            declarations, "res_arith_0", self.get_scalar_type(width)
+        )
 
-        mul_res_bits = 2 * self.bits
-        common.signal_declaration(
-            declarations,
-            "mul_res",
-            f"{self.type_name}({mul_res_bits - 1} downto 0)",
-        )
-        common.signal_declaration(declarations, "mul_res_quant", self.type_str)
-        common.signal_declaration(
-            declarations, "op_b", f"{self.type_name}({mul_res_bits} downto 0)"
-        )
-        common.signal_declaration(
-            declarations, "tmp_res", f"{self.type_name}({mul_res_bits + 1} downto 0)"
-        )
-        common.signal_declaration(
-            declarations, "add_res", f"{self.type_name}({mul_res_bits} downto 0)"
-        )
-        common.signal_declaration(declarations, "res_arith_0", self.type_str)
-
-        common.write(code, 1, "mul_res <= op_1 * op_2;")
+        operands = [
+            f"{raw_type}(op_{i})" if self.vhdl_2008 else f"op_{i}" for i in range(3)
+        ]
+        product = f"resize({operands[1]} * {operands[2]}, {width})"
+        if product_shift:
+            product = f"shift_left({product}, {product_shift})"
+        accumulator = f"resize({operands[0]}, {width})"
+        if accumulator_shift:
+            accumulator = f"shift_left({accumulator}, {accumulator_shift})"
+        common.write(code, 1, f"product <= {product};")
         common.write(
             code,
             1,
-            f"mul_res_quant <= resize(mul_res, {self.bits});",
-        )
-        common.write(
-            code,
-            1,
-            f"op_b <= resize(mul_res, {mul_res_bits + 1}) when is_add = '1' else not resize(mul_res, {mul_res_bits + 1});",
-        )
-        common.write(code, 1, "tmp_res <= (op_0 & '1') + (op_b & not is_add);")
-        common.write(code, 1, f"add_res <= tmp_res({mul_res_bits + 1} downto 1);")
-        common.write(
-            code,
-            1,
-            "res_arith_0 <= resize(add_res, res_arith_0'length) when do_addsub = '1' else mul_res_quant;",
+            f"accumulator <= {accumulator} when do_addsub = '1' else (others => '0');",
         )
 
-        wls = [self._dt.wl]
-        return wls, (declarations.getvalue(), code.getvalue())
+        # Subtracting from zero implements the negative product-only mode too.
+        addition = "accumulator + product"
+        subtraction = "accumulator - product"
+        if self.vhdl_2008:
+            addition = f"{self.type_name}({addition})"
+            subtraction = f"{self.type_name}({subtraction})"
+        common.write(code, 1, "res_arith_0 <=")
+        if not self._dt.is_signed and self._dt.overflow_mode == OverflowMode.SATURATION:
+            common.write(
+                code,
+                2,
+                "(others => '0') when is_add = '0' and accumulator < product else",
+            )
+        common.write(code, 2, f"{addition} when is_add = '1' else {subtraction};")
+        return [(width - frac, frac)], (declarations.getvalue(), code.getvalue())
 
     def print_SymmetricTwoportAdaptor_fixed_point_real(
         self, pe: "ProcessingElement"
@@ -2170,29 +2173,36 @@ class VhdlPrinter(Printer):
         self, pe: "ProcessingElement"
     ) -> tuple[WLS, CODE]:
         declarations, code = io.StringIO(), io.StringIO()
-        tmp_res_bits = self.int_bits + 2 * self.frac_bits
-        res_bits = self.int_bits + 2 * self.frac_bits
+        frac = self.frac_bits
+        if frac < 0:
+            # At this resolution even the largest reciprocal truncates to zero.
+            common.signal_declaration(declarations, "res_arith_0", self.type_str)
+            common.write(code, 1, "res_arith_0 <= (others => '0');")
+            return [self._dt.wl], (declarations.getvalue(), code.getvalue())
 
-        common.signal_declaration(declarations, "unity", signed_type(tmp_res_bits))
-        common.signal_declaration(declarations, "a", self.type_str)
-        common.signal_declaration(declarations, "tmp_res", signed_type(tmp_res_bits))
-        common.signal_declaration(declarations, "res_arith_0", signed_type(res_bits))
-
-        common.write(code, 1, "a <= op_0;")
+        # Dividing 2**(2*frac) by the raw operand yields a quotient with
+        # frac fractional bits. Keep its guard bits for the shared output cast.
+        width = max(self.bits, 2 * frac + 1 + int(self._dt.is_signed))
+        raw_type = "signed" if self._dt.is_signed else "unsigned"
+        common.constant_declaration(
+            declarations,
+            "unity",
+            f"{raw_type}({width - 1} downto 0)",
+            f"({2 * frac} => '1', others => '0')",
+        )
+        common.signal_declaration(
+            declarations, "res_arith_0", self.get_scalar_type(width)
+        )
+        operand = f"{raw_type}(op_0)" if self.vhdl_2008 else "op_0"
+        quotient = f"unity / {operand}"
+        if self.vhdl_2008:
+            quotient = f"{self.type_name}({quotient})"
         common.write(
             code,
             1,
-            f"unity <= to_signed({2 ** (2 * self.frac_bits)}, {tmp_res_bits});",
+            f"res_arith_0 <= {quotient} when {operand} /= 0 else (others => '0');",
         )
-        common.write(code, 1, "tmp_res <= unity / a when a /= 0 else (others => '0');")
-        common.write(
-            code,
-            1,
-            f"res_arith_0 <= shift_left(resize(tmp_res, {res_bits}), {self.frac_bits});",
-        )
-
-        wls = [(self.int_bits, 2 * self.frac_bits)]
-        return wls, (declarations.getvalue(), code.getvalue())
+        return [(width - frac, frac)], (declarations.getvalue(), code.getvalue())
 
     # ------------------------------------------------------------------
     # Floating-point operations
