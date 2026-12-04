@@ -54,6 +54,8 @@ def _equal(left: Any, right: Any) -> bool:
             _equal(a, b) for a, b in zip(left, right, strict=True)
         )
     try:
+        if isinstance(left, np.ndarray) or isinstance(right, np.ndarray):
+            return np.array_equal(left, right)
         return bool(np.all(left == right))
     except (TypeError, ValueError):
         return False
@@ -824,9 +826,12 @@ def _bind_match(
                 and output_port not in exposed
             ):
                 return None
+    snapshot = None
     for indices, bound_inputs in _input_bindings(
         template_nodes, operations, input_names
     ):
+        if snapshot is None:
+            snapshot = _snapshot(operations)
         match = RewriteMatch(
             rule,
             MappingProxyType(dict(operations)),
@@ -834,7 +839,7 @@ def _bind_match(
             MappingProxyType(bound_outputs),
             MappingProxyType(indices),
             graph,
-            _snapshot(operations),
+            snapshot,
         )
         if rule.condition is None or rule.condition(match):
             return match
@@ -1271,18 +1276,17 @@ def _find(
             return _node_matches(rule, pattern, operation)
         return cached_node_matches(rule, pattern, operation)
 
-    host_operations = tuple(dict.fromkeys(graph.operations))
+    # Keep host traversal order. Binding still inspects the original ports,
+    # including boundary sources and consumers outside the selected region.
+    host_operations = tuple(
+        dict.fromkeys(op for op in graph.operations if op.graph_id in within)
+    )
     order = {op: index for index, op in enumerate(host_operations)}
     operations_by_type: dict[type[Operation], list[Operation]] = {}
     for operation in host_operations:
-        if operation.graph_id in within:
-            operations_by_type.setdefault(type(operation), []).append(operation)
+        operations_by_type.setdefault(type(operation), []).append(operation)
     available_types = {kind: len(ops) for kind, ops in operations_by_type.items()}
-    anchor_types = {
-        type(op)
-        for op in host_operations
-        if op.graph_id in within and op.graph_id in targets
-    }
+    anchor_types = {type(op) for op in host_operations if op.graph_id in targets}
     network = None
     result = []
     for rule in rules:
@@ -1338,8 +1342,7 @@ def _find(
             input_names=rule._compiled.inputs,
             candidates=candidates,
             node_match=lambda host, pattern, rule=rule, anchor=anchor: (
-                host["operation"].graph_id in within
-                and (
+                (
                     pattern["operation"] is not anchor
                     or host["operation"].graph_id in targets
                 )
@@ -1365,10 +1368,6 @@ def _find(
             operations = {
                 alias: inverse[operation] for alias, operation in pattern_nodes.items()
             }
-            if operations[rule.anchor].graph_id not in targets or any(
-                op.graph_id not in within for op in operations.values()
-            ):
-                continue
             key = tuple(op.graph_id for op in operations.values())
             if key in seen:
                 continue
