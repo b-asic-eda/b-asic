@@ -55,6 +55,14 @@ the implemented quantization modes, wrapping and saturation, shared arithmetic
 controls, scaling, and pipeline placement. Unsupported quantization modes are
 tested as explicit errors rather than approved as incomplete code.
 
+The operator timing tests in ``test_pipelines.py`` include combinational and
+multi-cycle pipelines, input-only/output-only/balanced register placement,
+and the symmetric two-port adaptor's internal arithmetic stages at latencies
+zero through five. Shared add/subtract units exercise per-control availability
+cycles and registered control, including wraparound at the schedule boundary.
+Floating-point MADS cases vary port latency offsets and output latency to cover
+both fused and chained multiplier/add-subtract backends in FP16 and FP32.
+
 The complete-example tests reuse the simple arithmetic, first-order IIR filter,
 and radix-2 butterfly architecture fixtures. Each is generated with real and
 complex data, centralized and distributed RAM control, and pipelined centralized
@@ -105,6 +113,11 @@ Adding cases
   golden-model paths. Use a fresh-operation factory, such as a class or
   ``functools.partial``, rather than sharing mutable operation instances.
 * Extend ``VHDL_QUANTIZATION_MODES`` when a new cast implementation is added.
+* In ``test_pipelines.py``, extend ``PIPELINE_OPERATORS`` and ``PIPELINE_LEVELS``
+  for pipeline-depth cases, ``REGISTER_PLACEMENTS`` for input/output splits,
+  ``CONTROL_CYCLES`` for per-control offsets, or ``MADS_TIMINGS`` for port
+  latency offsets. The shared PE builder applies explicit port offsets after
+  setting the base latency, so they are not reset during setup.
 * In ``test_examples.py``, add an architecture fixture name to ``EXAMPLES``, a
   data format to ``FORMATS``, or storage/printer options to ``CONFIGURATIONS``.
   The parameterized test takes care of generating and comparing the whole
