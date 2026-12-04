@@ -458,15 +458,21 @@ async def control_trace(dut):
     await Timer(1, unit="ns")
     dut.rst.value = 0
     trace = []
+    enabled_cycles = 0
     for cycle in range(40):
         dut.clk.value = 0
-        dut.en.value = int(cycle not in (13, 14, 27))
+        enabled = cycle not in (13, 14, 27)
+        dut.en.value = int(enabled)
         dut.input_0_in.value = cycle % 8
         await Timer(1, unit="ns")
         dut.clk.value = 1
         await Timer(1, unit="ns")
-        if cycle >= 10:
-            trace.append(str(dut.output_0_out.value))
+        if enabled:
+            enabled_cycles += 1
+        # arch_simple produces out0 after five enabled edges. Between
+        # outputs the shared adder need not agree across control modes.
+        if enabled_cycles % 5 == 0:
+            trace.append(str(int(dut.output_0_out.value)))
     Path(os.environ["CONTROL_TRACE"]).write_text("\n".join(trace))
 
 

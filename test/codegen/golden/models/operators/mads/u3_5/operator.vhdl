@@ -35,13 +35,9 @@ architecture rtl of operator is
     signal op_2 : unsigned(7 downto 0);
 
     -- Arithmetic core signals
-    signal mul_res : unsigned(15 downto 0);
-    signal mul_res_quant : unsigned(7 downto 0);
-    signal op_b : unsigned(16 downto 0);
-    signal tmp_res : unsigned(17 downto 0);
-    signal add_res : unsigned(16 downto 0);
-    signal res_arith_0 : unsigned(7 downto 0);
-    signal res_quant_0 : unsigned(7 downto 0);
+    signal product, accumulator : unsigned(16 downto 0);
+    signal res_arith_0 : unsigned(16 downto 0);
+    signal res_quant_0 : unsigned(11 downto 0);
     signal res_overflow_0 : unsigned(7 downto 0);
 
 begin
@@ -64,15 +60,13 @@ begin
     p_0_out <= res_overflow_0_reg_0;
 
     -- Arithmetic core
-    mul_res <= op_1 * op_2;
-    mul_res_quant <= resize(mul_res, 8);
-    op_b <= resize(mul_res, 17) when is_add = '1' else not resize(mul_res, 17);
-    tmp_res <= (op_0 & '1') + (op_b & not is_add);
-    add_res <= tmp_res(17 downto 1);
-    res_arith_0 <= resize(add_res, res_arith_0'length) when do_addsub = '1' else mul_res_quant;
+    product <= resize(op_1 * op_2, 17);
+    accumulator <= shift_left(resize(op_0, 17), 5) when do_addsub = '1' else (others => '0');
+    res_arith_0 <=
+        accumulator + product when is_add = '1' else accumulator - product;
 
-    -- Quantization of out0: truncation, no fractional bits removed
-    res_quant_0 <= res_arith_0(7 downto 0);
+    -- Quantization of out0: truncation
+    res_quant_0 <= res_arith_0(16 downto 5);
 
     -- Overflow handling of out0: wrapping
     res_overflow_0 <= res_quant_0(7 downto 0);
