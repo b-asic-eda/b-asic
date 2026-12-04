@@ -3,6 +3,7 @@ import pytest
 from b_asic.architecture import Architecture, Memory
 from b_asic.code_printer import VhdlPrinter
 from b_asic.code_printer.test import cocotb_test, get_runner
+from b_asic.code_printer.vhdl import control
 from b_asic.data_type import DataType
 
 
@@ -64,8 +65,11 @@ def test_r4bf_register_memory_simulate(tmp_path, arch_r4bf, pipeline_control):
         assert not code.endswith("\n\n")
         assert "shift_reg_type" in code
         assert "schedule_cnt" not in code
-        assert "ctrl_back_edge" in code
-        assert "ctrl_output" in code
+        assert ("ctrl_back_edge" in code) == any(
+            entry.back_edge_to for entry in memory._forward_backward_table
+        )
+        (sources,) = control.register_output_sources(memory)
+        assert ("ctrl_output" in code) == (len(set(sources.values())) > 1)
 
     runner = get_runner()
     runner.build(
