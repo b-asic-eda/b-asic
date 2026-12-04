@@ -104,7 +104,9 @@ def check_constant_encodings(
         sources.append("types.vhdl")
     sources.append("constants.vhdl")
     controls = (
-        control.pe_controls(pe, 0, {}, registered, data_type=printer._dt)
+        control.dynamic_controls(
+            control.pe_controls(pe, 0, {}, registered, data_type=printer._dt)
+        )
         if external
         else []
     )
