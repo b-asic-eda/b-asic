@@ -5,6 +5,7 @@ from itertools import permutations, product
 from typing import TYPE_CHECKING, cast
 
 from b_asic.core_operations import (
+    Absolute,
     Addition,
     ComplexConjugate,
     Constant,
@@ -341,6 +342,19 @@ def _prefer_real_right_operand(match: RewriteMatch) -> bool:
 
 
 def _complex_rewrites() -> Iterator[RewriteRule]:
+    yield RewriteRule(
+        "complex.absolute_conjugate",
+        _build_template(("x",), lambda x: Absolute(ComplexConjugate(x), name="root")),
+        lambda match: _build_template(
+            ("x",),
+            lambda x: Absolute(
+                x, name="root", real_valued=cast(Absolute, match.anchor).real_valued
+            ),
+        ),
+        # The replacement retains the absolute's real_valued setting.
+        node_match=lambda pattern, candidate: _equal(pattern.params, candidate.params),
+        preserve={"root": "root"},
+    )
     yield RewriteRule.from_builders(
         "complex.double_conjugate",
         inputs=("x",),
@@ -644,6 +658,16 @@ def _build_default_registry() -> RewriteRegistry:
             inputs=("a", "b"),
             pattern=lambda a, b: Addition(a, Negation(b), name="root"),
             replacement=lambda a, b: Subtraction(a, b, name="root"),
+            preserve={"root": "root"},
+        ),
+        collections=("arithmetic", "negations"),
+    )
+    result.register(
+        RewriteRule.from_builders(
+            "arithmetic.subtract_negation",
+            inputs=("a", "b"),
+            pattern=lambda a, b: Subtraction(a, Negation(b), name="root"),
+            replacement=lambda a, b: Addition(a, b, name="root"),
             preserve={"root": "root"},
         ),
         collections=("arithmetic", "negations"),

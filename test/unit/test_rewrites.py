@@ -8,6 +8,7 @@ import pytest
 
 from b_asic import (
     SFG,
+    Absolute,
     Addition,
     ComplexConjugate,
     Constant,
@@ -3060,6 +3061,31 @@ def test_complex_operation_cancellation(operation, rule, sign):
     assert not result.find_by_type(operation)
     assert result.evaluate(2 + 3j) == sign * (2 + 3j)
     assert result.evaluate(2 + 3j) == graph.evaluate(2 + 3j)
+
+
+def test_subtract_negation():
+    a, b = Input(), Input()
+    graph = SFG([a, b], [Output(Subtraction(a, Negation(b), name="sum"))])
+
+    result = graph.transform("negations")
+
+    assert isinstance(result.find_by_name("sum")[0], Addition)
+    assert not result.find_by_type(Negation)
+    assert result.evaluate(2, 5) == graph.evaluate(2, 5) == 7
+
+
+@pytest.mark.parametrize(
+    ("real_valued", "expected"), [(None, 5), (False, 5), (True, 3)]
+)
+def test_absolute_conjugate(real_valued, expected):
+    x = Input()
+    graph = SFG([x], [Output(Absolute(ComplexConjugate(x), real_valued=real_valued))])
+
+    result = graph.transform("complex")
+
+    assert not result.find_by_type(ComplexConjugate)
+    assert result.find_by_type(Absolute)[0].real_valued is real_valued
+    assert result.evaluate(3 + 4j) == graph.evaluate(3 + 4j) == expected
 
 
 @pytest.mark.parametrize("operation", [Addition, Subtraction, Multiplication])
