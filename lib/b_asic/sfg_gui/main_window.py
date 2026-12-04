@@ -283,6 +283,13 @@ class SFGMainWindow(QMainWindow):
         self._check_show_names.setChecked(True)
         self._ui.view_menu.addAction(self._check_show_names)
 
+        self._show_port_names = True
+        self._check_show_port_names = QAction("SFG &port names", self)
+        self._check_show_port_names.setCheckable(True)
+        self._check_show_port_names.setChecked(True)
+        self._check_show_port_names.toggled.connect(self.view_port_names)
+        self._ui.view_menu.addAction(self._check_show_port_names)
+
         self._ui.view_menu.addSeparator()
 
         # Toggle toolbar
@@ -383,6 +390,13 @@ class SFGMainWindow(QMainWindow):
         for operation in self._drag_operation_scenes:
             operation.label.setOpacity(self._show_names)
             operation.show_name = self._show_names
+
+    def view_port_names(self, visible: bool) -> None:
+        """Toggle SFG interface labels without changing connection geometry."""
+        self._show_port_names = visible
+        for button in self._drag_buttons.values():
+            for port in button.port_list:
+                port.name_label.setVisible(visible and bool(port.name_label.text()))
 
     def _save_work(self) -> None:
         if not self.sfg_widget.sfg:
@@ -927,6 +941,7 @@ class SFGMainWindow(QMainWindow):
             attr_button.setParent(None)
             attr_button_scene = self._scene.addWidget(attr_button)
             attr_button.add_ports()
+            button_width, button_height = attr_button.width(), attr_button.height()
             self._ports[attr_button] = attr_button.port_list
             automatic_position = position is None
             if automatic_position:

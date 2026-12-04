@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from qtpy.QtCore import QPointF, QRectF, Qt, Signal
 from qtpy.QtGui import QPen
-from qtpy.QtWidgets import QGraphicsObject
+from qtpy.QtWidgets import QGraphicsObject, QGraphicsSimpleTextItem
 
 from b_asic.gui_utils.theme import current_theme
 from b_asic.port import InputPort
@@ -32,11 +32,29 @@ class PortButton(QGraphicsObject):
         self.port = port
         self.pressed = False
         self._direction_override: int | None = None
+        self.name_label = QGraphicsSimpleTextItem(self)
+        self.name_label.setFont(operation_button.font())
+        self.name_label.setBrush(current_theme().text)
+        self.name_label.setAcceptedMouseButtons(Qt.NoButton)
+        self.name_label.setZValue(3)
         self.setZValue(2)
         self.setCursor(Qt.CrossCursor)
         self.setAcceptHoverEvents(True)
-        kind = "Input" if isinstance(port, InputPort) else "Output"
-        self.setToolTip(f"{kind} {port.index}: click or drag to connect")
+        self.set_port_name("")
+
+    def set_port_name(self, name: str) -> None:
+        """Update the interface label and connection tooltip."""
+        self.name_label.setText(name)
+        self.name_label.setVisible(bool(name) and self._window._show_port_names)
+        kind = "Input" if isinstance(self.port, InputPort) else "Output"
+        suffix = f" ({name})" if name else ""
+        self.setToolTip(f"{kind} {self.port.index}{suffix}: click or drag to connect")
+
+    def position_name(self) -> None:
+        """Place the name just inside the operation, beside its terminal."""
+        bounds = self.name_label.boundingRect()
+        x = PORT_STUB + 6 if self.direction < 0 else -PORT_STUB - 6 - bounds.width()
+        self.name_label.setPos(x, -bounds.height() / 2)
 
     @property
     def operation(self) -> "Operation":
