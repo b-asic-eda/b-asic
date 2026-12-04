@@ -122,3 +122,61 @@ def test_register_storage_selector_stages(back_registered, output_registered):
         assert actual.registered == registered
         shift = int(registered)
         assert actual.values == base.values[shift:] + base.values[:shift]
+
+    # The wraparound at cycle 0 holds register 1; cycles 1 and 6 feed it
+    # back to register 0. Check the encoding against the actual datapath.
+    assert reference[0].values == ["10", "01", "00", "00", "00", "00", "01", "00"]
+    assert reference[1].values == ["0", "0", "0", "0", "1", "0", "0", "0"]
+    printer = VhdlPrinter(DataType(8))
+    for external in (False, True):
+        code = printer.print_Memory(
+            memory,
+            _external_control=external,
+            compress_control_columns=False,
+            pipeline_back_edge_mux=back_registered,
+            pipeline_output_mux=output_registered,
+        )
+        assert re.search(r"when 1 =>\s+shift_reg\(0\) <= shift_reg\(1\);", code)
+        assert re.search(r"when 2 =>\s+shift_reg\(1\) <= shift_reg\(1\);", code)
+        assert "shift_reg(0) when 0," in code
+        assert "shift_reg(1) when 1," in code
+        if not external:
+            assert scheduled_rows(code) == {
+                t: back + output
+                for t, (back, output) in enumerate(
+                    zip(scheduled[0].values, scheduled[1].values, strict=True)
+                )
+            }
+
+
+@pytest.mark.parametrize("delay", [0, 1])
+@pytest.mark.parametrize("external", [False, True])
+def test_register_storage_without_selectors(delay, external):
+    memory = Memory(
+        ProcessCollection([PlainMemoryVariable(0, 0, {0: delay}, "v")], 4),
+        memory_type="register",
+        entity_name="storage",
+        read_ports=2,
+        write_ports=1,
+        assign=True,
+    )
+    assert control.memory_controls(memory, {}) == []
+    code = VhdlPrinter(DataType(8)).print_Memory(
+        memory,
+        _external_control=external,
+        pipeline_back_edge_mux=True,
+        pipeline_output_mux=True,
+    )
+    assert "ctrl_" not in code
+    assert "mux_sel" not in code
+    assert "schedule_cnt_int" not in code
+    assert "control_rom" not in code
+    assert "p_1_out <= p_0_in;" in code  # Unused read port keeps its bypass.
+    if delay:
+        assert "if en = '1' then" in code
+        assert "shift_reg(0) <= p_0_in;" in code
+        assert "p_0_out <= shift_reg(0);" in code
+    else:
+        assert "process(" not in code
+        assert "shift_reg" not in code
+        assert "p_0_out <= p_0_in;" in code

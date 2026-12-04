@@ -102,19 +102,12 @@ def architecture(
 
     output_sources = control.register_output_sources(memory)
     output_mux_tables = [
-        {reg: index for index, reg in enumerate(sorted(set(sources.values())) or [-1])}
-        for sources in output_sources
+        control.register_output_codes(sources) for sources in output_sources
     ]
-
-    # Back-edge register indices
-    back_edges: set[tuple[int, int]] = {
-        (frm, to)
-        for entry in forward_backward_table
-        for frm, to in entry.back_edge_to.items()
-    }
-    back_edge_table: dict[tuple[int, int], int] = {
-        edge: i + 1 for i, edge in enumerate(back_edges)
-    }
+    back_edge_table, back_schedule = control.register_back_edge_codes(
+        forward_backward_table
+    )
+    has_output_mux = any(len(codes) > 1 for codes in output_mux_tables)
 
     #
     # Architecture declarative region begin
@@ -133,8 +126,8 @@ def architecture(
         local_table.declarations(f)
     decoded_control = external_control or local_table is not None
 
-    # Schedule time counter
-    if not decoded_control:
+    needs_counter = not decoded_control and (bool(back_edge_table) or has_output_mux)
+    if needs_counter:
         common.write(f, 1, "-- Schedule counter")
         common.signal_declaration(
             f,
@@ -144,35 +137,40 @@ def architecture(
         )
 
     # Shift register
-    common.write(f, 1, "-- Shift register", start="\n")
-    data_type = (
-        f"std_logic_vector({dt.high} downto 0)" if std_logic_vector else dt.type_str
-    )
-    common.type_declaration(
-        f,
-        name="shift_reg_type",
-        alias=f"array(0 to {reg_cnt}-1) of {data_type}",
-    )
-    common.signal_declaration(
-        f,
-        name="shift_reg",
-        signal_type="shift_reg_type",
-        name_pad=18,
-        default_value=f"(others => {dt.init_val})",
-    )
+    if reg_cnt:
+        common.write(f, 1, "-- Shift register", start="\n")
+        data_type = (
+            f"std_logic_vector({dt.high} downto 0)" if std_logic_vector else dt.type_str
+        )
+        common.type_declaration(
+            f,
+            name="shift_reg_type",
+            alias=f"array(0 to {reg_cnt}-1) of {data_type}",
+        )
+        common.signal_declaration(
+            f,
+            name="shift_reg",
+            signal_type="shift_reg_type",
+            name_pad=18,
+            default_value=f"(others => {dt.init_val})",
+        )
 
     # Back edge mux decoder
-    common.write(f, 1, "-- Back-edge mux select signal", start="\n")
-    common.signal_declaration(
-        f,
-        name="back_edge_mux_sel",
-        signal_type=f"integer range 0 to {len(back_edges)}",
-        name_pad=18,
-    )
+    if back_edge_table:
+        common.write(f, 1, "-- Back-edge mux select signal", start="\n")
+        common.signal_declaration(
+            f,
+            name="back_edge_mux_sel",
+            signal_type=f"integer range 0 to {len(back_edge_table)}",
+            name_pad=18,
+        )
 
     # Output mux selector
-    common.write(f, 1, "-- Output mux select signal", start="\n")
+    if has_output_mux:
+        common.write(f, 1, "-- Output mux select signal", start="\n")
     for port, output_mux_table in enumerate(output_mux_tables):
+        if len(output_mux_table) == 1:
+            continue
         selector = "out_mux_sel" if memory.output_count == 1 else f"out_mux_sel_{port}"
         common.signal_declaration(
             f,
@@ -190,108 +188,35 @@ def architecture(
 
     # Schedule counter logic
     # Convert external unsigned schedule_cnt to integer
-    if not decoded_control:
+    if needs_counter:
         common.write(
             f, 1, "-- Convert unsigned schedule counter to integer", start="\n"
         )
         common.write(f, 1, "schedule_cnt_int <= to_integer(schedule_cnt);")
 
-    # Shift register back-edge decoding
-    common.write(f, 1, "-- Shift register back-edge decoding", start="\n")
-    if decoded_control:
-        common.write(f, 1, "back_edge_mux_sel <= to_integer(ctrl_back_edge);")
-    elif pipeline_back_edge_mux:
-        common.synchronous_process_prologue(
-            f, clk="clk", name="shift_reg_back_edge_decode_proc"
-        )
-        common.write(f, 3, "if en = '1' then")
-        common.write(f, 4, "case schedule_cnt_int is")
-        for time, entry in enumerate(forward_backward_table):
-            if entry.back_edge_to:
-                assert len(entry.back_edge_to) == 1
-                for src, dst in entry.back_edge_to.items():
-                    mux_idx = back_edge_table[(src, dst)]
-                    time_val = (time - 1) % schedule_time
-                    common.write_lines(
-                        f,
-                        [
-                            (5, f"when {time_val} =>"),
-                            (6, f"-- ({src} -> {dst})"),
-                            (6, f"back_edge_mux_sel <= {mux_idx};"),
-                        ],
-                    )
-        common.write_lines(
-            f,
-            [
-                (5, "when others =>"),
-                (6, "back_edge_mux_sel <= 0;"),
-                (4, "end case;"),
-                (3, "end if;"),
-            ],
-        )
-        common.synchronous_process_epilogue(
-            f,
-            clk="clk",
-            name="shift_reg_back_edge_decode_proc",
-        )
-    else:
-        common.write(f, 1, "with schedule_cnt_int select")
-        common.write(f, 2, "back_edge_mux_sel <=")
-        for time, entry in enumerate(forward_backward_table):
-            if entry.back_edge_to:
-                assert len(entry.back_edge_to) == 1
-                for src, dst in entry.back_edge_to.items():
-                    mux_idx = back_edge_table[(src, dst)]
-                    time_val = time % schedule_time
-                    common.write(
-                        f, 3, f"{mux_idx} when {time_val}, -- ({src} -> {dst})"
-                    )
-        common.write(f, 3, "0 when others;")
-
-    # Shift register multiplexer logic
-    common.write(f, 1, "-- Multiplexers for shift register", start="\n")
-    common.synchronous_process_prologue(f, clk="clk", name="shift_reg_proc")
-    if sync_rst:
-        common.write(f, 3, "if rst = '1' then")
-        for reg_idx in range(reg_cnt):
-            common.write(f, 4, f"shift_reg({reg_idx}) <= {dt.init_val};")
-        common.write(f, 3, "elsif en = '1' then")
-    else:
-        common.write(f, 3, "if en = '1' then")
+    if back_edge_table:
+        common.write(f, 1, "-- Shift register back-edge decoding", start="\n")
+        if decoded_control:
+            common.write(f, 1, "back_edge_mux_sel <= to_integer(ctrl_back_edge);")
+        else:
+            _write_selector_decode(
+                f,
+                "back_edge_mux_sel",
+                back_schedule,
+                schedule_time,
+                pipeline_back_edge_mux,
+            )
 
     if reg_cnt:
-        common.write(f, 3, "-- Default case")
-        common.write(f, 3, "shift_reg(0) <= p_0_in;")
-    for reg_idx in range(1, reg_cnt):
-        common.write(f, 3, f"shift_reg({reg_idx}) <= shift_reg({reg_idx - 1});")
-    common.write(f, 3, "case back_edge_mux_sel is")
-    for edge, mux_sel in back_edge_table.items():
-        common.write_lines(
-            f,
-            [
-                (4, f"when {mux_sel} =>"),
-                (5, f"shift_reg({edge[1]}) <= shift_reg({edge[0]});"),
-            ],
-        )
-    common.write_lines(
-        f,
-        [
-            (4, "when others => null;"),
-            (3, "end case;"),
-        ],
-    )
-
-    common.write(f, 3, "end if;")
-
-    common.synchronous_process_epilogue(
-        f,
-        clk="clk",
-        name="shift_reg_proc",
-    )
+        _write_shift_register(f, reg_cnt, dt.init_val, sync_rst, back_edge_table)
 
     for port, (sources, output_mux_table) in enumerate(
         zip(output_sources, output_mux_tables, strict=True)
     ):
+        if len(output_mux_table) == 1:
+            source = _register_source(next(iter(output_mux_table)))
+            common.write(f, 1, f"p_{port}_out <= {source};", start="\n")
+            continue
         selector = "out_mux_sel" if memory.output_count == 1 else f"out_mux_sel_{port}"
         control_port = (
             "ctrl_output" if memory.output_count == 1 else f"ctrl_output_{port}"
@@ -300,49 +225,83 @@ def architecture(
         common.write(f, 1, "-- Output multiplexer decoding logic", start="\n")
         if decoded_control:
             common.write(f, 1, f"{selector} <= to_integer({control_port});")
-        elif pipeline_output_mux:
-            decode_entries = [
-                ((time - 1) % schedule_time, output_mux_table[register])
-                for time, register in sources.items()
-            ]
-            common.synchronous_process_prologue(f, clk="clk", name=f"{selector}_proc")
-            common.write(f, 3, "if en = '1' then")
-            common.write(f, 4, "case schedule_cnt_int is")
-            for time_val, sel in decode_entries:
-                common.write(f, 5, f"when {time_val} =>")
-                common.write(f, 6, f"{selector} <= {sel};")
-            common.write_lines(
-                f,
-                [
-                    (5, "when others =>"),
-                    (6, f"{selector} <= 0;"),
-                    (4, "end case;"),
-                    (3, "end if;"),
-                ],
-            )
-            common.synchronous_process_epilogue(
-                f,
-                clk="clk",
-                name=f"{selector}_proc",
-            )
         else:
-            decode_entries = [
-                (time, output_mux_table[register]) for time, register in sources.items()
-            ]
-            common.write(f, 1, "with schedule_cnt_int select")
-            common.write(f, 2, f"{selector} <=")
-            for time_val, sel in decode_entries:
-                common.write(f, 3, f"{sel} when {time_val},")
-            common.write(f, 3, "0 when others;")
+            codes = {
+                time: output_mux_table[register] for time, register in sources.items()
+            }
+            _write_selector_decode(
+                f, selector, codes, schedule_time, pipeline_output_mux
+            )
 
         # Output multiplexer logic
         common.write(f, 1, "-- Output multiplexer", start="\n")
-        mux_items = list(output_mux_table.items())
         common.write(f, 1, f"with {selector} select")
         common.write(f, 2, f"p_{port}_out <=")
-        for reg_i, mux_i in mux_items:
-            rhs = f"p_{-1 - reg_i}_in" if reg_i < 0 else f"shift_reg({reg_i})"
-            common.write(f, 3, f"{rhs} when {mux_i},")
+        for register, code in output_mux_table.items():
+            common.write(f, 3, f"{_register_source(register)} when {code},")
         common.write(f, 3, f"{dt.init_val} when others;")
 
     common.write(f, 0, "end architecture rtl;", start="\n")
+
+
+def _register_source(register: int) -> str:
+    return f"p_{-1 - register}_in" if register < 0 else f"shift_reg({register})"
+
+
+def _write_selector_decode(
+    f: TextIO, selector: str, codes: dict[int, int], period: int, registered: bool
+) -> None:
+    """Decode a stand-alone mux when no local or external control word is supplied."""
+    if not registered:
+        common.write(f, 1, "with schedule_cnt_int select")
+        common.write(f, 2, f"{selector} <=")
+        for time, code in sorted(codes.items()):
+            common.write(f, 3, f"{code} when {time},")
+        common.write(f, 3, "0 when others;")
+        return
+
+    name = f"{selector}_proc"
+    common.synchronous_process_prologue(f, clk="clk", name=name)
+    common.write(f, 3, "if en = '1' then")
+    common.write(f, 4, "case schedule_cnt_int is")
+    for time, code in sorted(codes.items()):
+        common.write(f, 5, f"when {(time - 1) % period} => {selector} <= {code};")
+    common.write_lines(
+        f,
+        [
+            (5, f"when others => {selector} <= 0;"),
+            (4, "end case;"),
+            (3, "end if;"),
+        ],
+    )
+    common.synchronous_process_epilogue(f, clk="clk", name=name)
+
+
+def _write_shift_register(
+    f: TextIO,
+    reg_cnt: int,
+    init_val: str,
+    sync_rst: bool,
+    back_edges: dict[tuple[int, int], int],
+) -> None:
+    common.synchronous_process_prologue(f, clk="clk", name="shift_reg_proc")
+    if sync_rst:
+        common.write(f, 3, "if rst = '1' then")
+        for register in range(reg_cnt):
+            common.write(f, 4, f"shift_reg({register}) <= {init_val};")
+        common.write(f, 3, "elsif en = '1' then")
+    else:
+        common.write(f, 3, "if en = '1' then")
+
+    common.write(f, 4, "shift_reg(0) <= p_0_in;")
+    for register in range(1, reg_cnt):
+        common.write(f, 4, f"shift_reg({register}) <= shift_reg({register - 1});")
+    if back_edges:
+        common.write(f, 4, "case back_edge_mux_sel is")
+        for (src, dst), code in back_edges.items():
+            common.write(f, 5, f"when {code} =>")
+            common.write(f, 6, f"shift_reg({dst}) <= shift_reg({src});")
+        common.write(f, 5, "when others => null;")
+        common.write(f, 4, "end case;")
+    common.write(f, 3, "end if;")
+    common.synchronous_process_epilogue(f, clk="clk", name="shift_reg_proc")
