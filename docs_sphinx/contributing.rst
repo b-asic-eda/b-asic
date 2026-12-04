@@ -42,9 +42,10 @@ Code-generation golden models
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The tests in ``test/codegen/golden`` compare generated VHDL against readable,
-version-controlled files in ``test/codegen/golden/models``. They run as part of
-the normal test suite and need only the development/test installation, not
-cocotb, VUnit, an HDL simulator, a vendor IP tool, or an optional solver::
+version-controlled files in ``test/codegen/golden/models``. The comparison tests
+run as part of the normal test suite and need only the development/test
+installation, not cocotb, VUnit, an HDL simulator, a vendor IP tool, or an
+optional solver::
 
    pytest test/codegen/golden
 
@@ -70,6 +71,24 @@ control with register storage and registered I/O. Every generated file is
 compared, including the top level, processing elements, memories, complex types
 package when needed, and VHDL language-server configuration. The compile order
 is saved separately as ``compile_order.txt`` and compared too.
+
+Analyzing the golden VHDL
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+``test_vhdl_analysis.py`` discovers every checked-in VHDL model and analyzes
+each design independently with NVC and GHDL when available on ``PATH``. If both
+are installed, both run; an unavailable analyzer is reported as a skip. Run
+just these checks with::
+
+   pytest test/codegen/golden/test_vhdl_analysis.py -rs
+
+Analysis uses VHDL-2008, follows ``compile_order.txt`` for complete examples,
+and loads ``types.vhdl`` before standalone complex operators. Each case and
+analyzer gets a fresh temporary work library, leaving the golden files
+untouched. A compilation failure is a test failure, with the analyzer's stdout
+and stderr included in the report. These checks do not elaborate or simulate
+the design, so floating-point vendor IP implementations are not required.
+New golden-model directories are discovered automatically.
 
 Reviewing and approving changes
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
