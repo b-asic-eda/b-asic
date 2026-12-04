@@ -116,6 +116,18 @@ Contributions are very welcome.
 Bug reports, feature requests, and pull requests are all appreciated.
 See the [contributing guide](https://b-asic-eda.github.io/b-asic/contributing.html) for how to set up a development environment, run tests, and build the docs.
 
+Code-generation regression tests compare generated VHDL with checked-in golden
+models, without requiring an HDL simulator:
+
+```bash
+pytest test/codegen/golden
+```
+
+For intentional output changes, rerun the affected tests with `--update-golden`,
+review the golden-file diff, and commit the updated models with the change.
+See the [golden-test workflow](docs_sphinx/contributing.rst#code-generation-golden-models)
+for selecting cases and extending the parameter tables.
+
 ## License
 
 B-ASIC is distributed under the [MIT license](LICENSE).

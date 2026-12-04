@@ -13,6 +13,15 @@ from test.fixtures.sfg import *
 from test.fixtures.signal import signal, signals  # noqa: F401
 
 
+def pytest_addoption(parser):
+    parser.getgroup("codegen").addoption(
+        "--update-golden",
+        action="store_true",
+        default=False,
+        help="Replace the selected code-generation golden files with current output.",
+    )
+
+
 @pytest.fixture
 def datadir(tmpdir, request):
     filepath = Path(request.module.__file__)

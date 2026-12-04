@@ -1,0 +1,11 @@
+standard = "1993"
+
+[libraries]
+lib.files = [
+    'mem0.vhdl',
+    'adder.vhdl',
+    'input.vhdl',
+    'mult.vhdl',
+    'output.vhdl',
+    'simple.vhdl',
+]
