@@ -38,6 +38,82 @@ The test suite can be run using `pytest <https://docs.pytest.org/>`_::
 
    pytest
 
+Code-generation golden models
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The tests in ``test/codegen/golden`` compare generated VHDL against readable,
+version-controlled files in ``test/codegen/golden/models``. They run as part of
+the normal test suite and need only the development/test installation, not
+cocotb, VUnit, an HDL simulator, a vendor IP tool, or an optional solver::
+
+   pytest test/codegen/golden
+
+The operator tests cover signed and unsigned fixed-point formats, real and
+complex arithmetic, several word lengths, and floating-point generation
+(including AMD IP instantiations and VHDL-2008 complex types). They also cover
+the implemented quantization modes, wrapping and saturation, shared arithmetic
+controls, scaling, and pipeline placement. Unsupported quantization modes are
+tested as explicit errors rather than approved as incomplete code.
+
+The complete-example tests reuse the simple arithmetic, first-order IIR filter,
+and radix-2 butterfly architecture fixtures. Each is generated with real and
+complex data, centralized and distributed RAM control, and pipelined centralized
+control with register storage and registered I/O. Every generated file is
+compared, including the top level, processing elements, memories, complex types
+package when needed, and VHDL language-server configuration. The compile order
+is saved separately as ``compile_order.txt`` and compared too.
+
+Reviewing and approving changes
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A normal run never creates or updates golden files. A missing model, an added
+or removed generated file, or any changed text causes a failure. The failure
+shows unified diffs and the temporary directory containing the actual output.
+Inspect those files to decide whether the change is intended.
+
+Use ordinary pytest node IDs or ``-k`` expressions to select affected cases.
+For example, check and then approve only the real fixed-point adder::
+
+   pytest test/codegen/golden/test_operators.py -k addition-q1_7
+   pytest test/codegen/golden/test_operators.py -k addition-q1_7 --update-golden
+   git diff -- test/codegen/golden/models
+   pytest test/codegen/golden
+
+To regenerate all models intentionally::
+
+   pytest test/codegen/golden --update-golden
+
+The update option writes only the selected cases and removes obsolete files
+within those cases. Review the diff before committing the models together with
+the code change. New models are untracked files, so also check ``git status``
+and inspect/add those files; they do not appear in an ordinary ``git diff`` yet.
+Do not pass ``--update-golden`` in CI.
+
+Only timestamp and package-version inputs to the VHDL preamble are fixed by a
+test-scoped fixture. The rest of the generated text, including whitespace and
+the final newline, is compared unchanged. CRLF and LF line endings are treated
+equally so models work on Windows as well as Unix. Example resources are ordered
+before generation to avoid differences caused by fixture sets; the emitted
+statements are not sorted or filtered.
+
+Adding cases
+^^^^^^^^^^^^
+
+* In ``test_operators.py``, extend ``FIXED_FORMATS`` or ``FLOAT_FORMATS`` for a
+  numeric format, and ``FIXED_OPERATORS`` or ``FLOAT_OPERATORS`` for an operator
+  factory and its supported format names. Names are used in both pytest IDs and
+  golden-model paths. Use a fresh-operation factory, such as a class or
+  ``functools.partial``, rather than sharing mutable operation instances.
+* Extend ``VHDL_QUANTIZATION_MODES`` when a new cast implementation is added.
+* In ``test_examples.py``, add an architecture fixture name to ``EXAMPLES``, a
+  data format to ``FORMATS``, or storage/printer options to ``CONFIGURATIONS``.
+  The parameterized test takes care of generating and comparing the whole
+  design. Keep fixtures deterministic and avoid optional solvers.
+* Run the new cases with ``--update-golden``, inspect the files, and commit them.
+
+These are output regression tests, not a substitute for the existing HDL
+compilation and numerical simulation tests in ``test/codegen``.
+
 Building the documentation
 --------------------------
 The documentation can be built using `Sphinx <https://www.sphinx-doc.org/>`_::
