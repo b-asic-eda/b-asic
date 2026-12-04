@@ -71,6 +71,42 @@ define {precision} @math({precision} %x) {{
     assert sfg.evaluate(-9.0) == 3.0
 
 
+@pytest.mark.parametrize(("precision", "suffix"), [("float", "f32"), ("double", "f64")])
+@pytest.mark.parametrize(
+    ("intrinsic", "inputs", "expected"),
+    [
+        ("fma", (2.0, -3.0, 4.0), -2.0),
+        ("fmuladd", (2.0, -3.0, 4.0), -2.0),
+        ("copysign", (2.0, -0.0), -2.0),
+        ("minnum", (2.0, -3.0), -3.0),
+        ("maxnum", (2.0, -3.0), 2.0),
+        ("minimum", (0.0, -0.0), -0.0),
+        ("maximum", (-0.0, 0.0), 0.0),
+    ],
+)
+def test_multi_operand_intrinsics(precision, suffix, intrinsic, inputs, expected):
+    types = ", ".join([precision] * len(inputs))
+    args = ", ".join(f"{precision} %x{i}" for i in range(len(inputs)))
+    symbol = f"@llvm.{intrinsic}.{suffix}"
+    graph = llvm_to_sfg(f"""
+declare {precision} {symbol}({types})
+define {precision} @kernel({args}) {{
+  %result = call {precision} {symbol}({args})
+  ret {precision} %result
+}}
+""")
+    result = graph.evaluate(*inputs)
+    assert result == expected
+    assert math.copysign(1, result) == math.copysign(1, expected)
+    if intrinsic in {"minimum", "maximum", "minnum", "maxnum"}:
+        for operands in [(math.nan, 2.0), (2.0, math.nan)]:
+            result = graph.evaluate(*operands)
+            if intrinsic in {"minimum", "maximum"}:
+                assert math.isnan(result)
+            else:
+                assert result == 2.0
+
+
 @pytest.mark.parametrize("value", ["undef", "poison"])
 def test_undefined_values_are_rejected(value):
     with (

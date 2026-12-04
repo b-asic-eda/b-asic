@@ -416,8 +416,11 @@ Supported LLVM and diagnostics
 The selected function must have an acyclic control-flow graph, scalar
 ``float``/``double``, integer, or boolean ``i1`` arguments or configured pointers,
 and a scalar floating-point, integer, boolean, or ``void`` return. Supported arithmetic
-instructions are ``fadd``, ``fsub``, ``fmul``, ``fdiv``, ``fneg``, and calls to
-``llvm.sqrt.f32``, ``llvm.sqrt.f64``, ``llvm.fabs.f32``, or ``llvm.fabs.f64``.
+instructions are ``fadd``, ``fsub``, ``fmul``, ``fdiv``, ``fneg``, and calls to the
+``f32`` and ``f64`` variants of ``llvm.sqrt``, ``llvm.fabs``, ``llvm.copysign``,
+``llvm.fma``, ``llvm.fmuladd``, ``llvm.minnum``, ``llvm.maxnum``, ``llvm.minimum``,
+and ``llvm.maximum``. Multiply-add calls become a single MAD operation; simulation
+does not guarantee fused rounding.
 All scalar ``fcmp`` predicates, ``select``, ``br``, ``phi``, and boolean ``i1``
 ``and``/``or``/``xor`` are supported. Unreachable blocks are rejected.
 Constant-address ``getelementptr``, scalar ``load``, and scalar ``store`` are
@@ -429,7 +432,7 @@ Integer constants become signed Python integers, preserving their exact values.
 LLVM bit widths and overflow wrapping are not reproduced in simulation.
 Integer arrays, other integer arithmetic, integer comparisons and bitwise logic,
 casts, vectors, aggregates, undefined/poison values, cyclic control
-flow, and other calls (including fused multiply-add) are unsupported.
+flow, and other calls are unsupported.
 
 Each unsupported construct in the selected function produces an
 :class:`~b_asic.llvm.LLVMImportWarning`, followed by

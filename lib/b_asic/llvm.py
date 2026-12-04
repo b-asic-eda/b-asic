@@ -25,10 +25,14 @@ from b_asic._llvm_memory import (
 )
 from b_asic.comparison_operations import Comparison, Select
 from b_asic.core_operations import (
+    MAD,
     Absolute,
     Addition,
     Constant,
+    CopySign,
     Division,
+    Max,
+    Min,
     Multiplication,
     Negation,
     SquareRoot,
@@ -62,10 +66,19 @@ _BINARY = {
     "fdiv": Division,
 }
 _INTRINSICS = {
-    "llvm.sqrt.f32": SquareRoot,
-    "llvm.sqrt.f64": SquareRoot,
-    "llvm.fabs.f32": Absolute,
-    "llvm.fabs.f64": Absolute,
+    f"llvm.{name}.{suffix}": (operation, arity)
+    for name, operation, arity in (
+        ("sqrt", SquareRoot, 1),
+        ("fabs", Absolute, 1),
+        ("fma", MAD, 3),
+        ("fmuladd", MAD, 3),
+        ("copysign", CopySign, 2),
+        ("minnum", Min, 2),
+        ("maxnum", Max, 2),
+        ("minimum", Min, 2),
+        ("maximum", Max, 2),
+    )
+    for suffix in ("f32", "f64")
 }
 _FLOAT_TYPES = {"float", "double"}
 _VALUE_TYPES = {*_FLOAT_TYPES, "i1"}
@@ -214,7 +227,8 @@ def llvm_to_sfg(
     Notes
     -----
     Supports scalar ``float``/``double``, integer, and boolean ``i1`` interfaces,
-    ``fadd``, ``fsub``, ``fmul``, ``fdiv``, ``fneg``, and ``llvm.sqrt``/``llvm.fabs``.
+    ``fadd``, ``fsub``, ``fmul``, ``fdiv``, ``fneg``, and scalar sqrt, fabs, fma/fmuladd,
+    copysign, minnum/maxnum, and minimum/maximum intrinsics.
     Integers use ``SignalType.INTEGER`` and support assignment, ``add``, and
     ``sub`` only, including selection through select/phi nodes.
     Floating-point comparisons, boolean logic, selects, and acyclic branches/phi
@@ -298,7 +312,7 @@ def _function_to_sfg(
             supported = (
                 operands[-1].name in _INTRINSICS
                 and operands[-1].value_kind.name == "function"
-                and len(operands) == 2
+                and len(operands) - 1 == _INTRINSICS[operands[-1].name][1]
             )
             data_operands = operands[:-1]
         else:
@@ -429,6 +443,32 @@ def _function_to_sfg(
             ordered, result, true if predicate.startswith("u") else false, inst.name
         )
 
+    def intrinsic(symbol, args, name):
+        operation, _ = _INTRINSICS[symbol]
+        if operation not in (Min, Max):
+            return operation(*args, name=name)
+
+        a, b = args
+        result = operation(a, b)
+        if symbol.split(".")[1] in {"minimum", "maximum"}:
+            # Equal zeros must select -0 for minimum and +0 for maximum.
+            sign_a = CopySign(Constant(1.0), a)
+            preferred = Comparison(
+                "<" if operation is Min else ">", sign_a, Constant(0.0)
+            )
+            result = choose(Comparison("==", a, b), choose(preferred, a, b), result)
+            # Propagate either NaN, independent of operand order.
+            return choose(
+                Comparison("==", a, a),
+                choose(Comparison("==", b, b), result, b),
+                a,
+                name,
+            )
+        # minnum/maxnum prefer the number if just one operand is NaN.
+        return choose(
+            Comparison("==", a, a), choose(Comparison("==", b, b), result, a), b, name
+        )
+
     def merge(incoming):
         # Incoming edge predicates are mutually exclusive. The fallback is
         # observed only when its block is reached; enclosing merges guard it.
@@ -537,15 +577,15 @@ def _function_to_sfg(
                 values[inst] = memory.load(inst)
             elif opcode == "store":
                 memory.store(inst, source(operands[0]))
+            elif opcode == "call":
+                values[inst] = intrinsic(
+                    operands[-1].name, [source(arg) for arg in operands[:-1]], inst.name
+                )
             elif opcode != "getelementptr":
-                if opcode == "call":
-                    operation = _INTRINSICS[operands[-1].name]
-                elif opcode == "fneg":
-                    operation = Negation
-                else:
-                    operation = _BINARY[opcode]
-                args = operands[:-1] if opcode == "call" else operands
-                values[inst] = operation(*(source(arg) for arg in args), name=inst.name)
+                operation = Negation if opcode == "fneg" else _BINARY[opcode]
+                values[inst] = operation(
+                    *(source(arg) for arg in operands), name=inst.name
+                )
         states[block] = memory.current.copy()
     memory.current = merged_state([(path, state) for path, _, state in returns])
     outputs = (
