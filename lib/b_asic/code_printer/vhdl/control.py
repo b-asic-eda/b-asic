@@ -1,6 +1,6 @@
 """Schedule-indexed control words for generated architectures."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, TextIO
 
 import apytypes as apy
@@ -312,15 +312,18 @@ def memory_controls(memory: "Memory", options: dict) -> list[Control]:
 def mux_controls(
     schedule_time: int, pe_mux_info: list, mem_mux_info: list, registered: bool
 ) -> list[Control]:
-    result = []
-    muxes = [
-        (pe.entity_name, port, assignments) for pe, port, assignments in pe_mux_info
-    ]
-    muxes += [
-        (memory.entity_name, port, assignments)
-        for memory, port, assignments in mem_mux_info
-    ]
-    for name, port, assignments in muxes:
+    groups = mux_controls_by_unit(
+        schedule_time, [*pe_mux_info, *mem_mux_info], registered
+    )
+    return [item for group in groups.values() for item in group]
+
+
+def mux_controls_by_unit(
+    schedule_time: int, muxes: list, registered: bool
+) -> dict[str, list[Control]]:
+    groups = {}
+    for unit, port, assignments in muxes:
+        name = unit.entity_name
         sources = unique_sources(assignments)
         if len(sources) < 2:
             continue
@@ -330,7 +333,7 @@ def mux_controls(
             values[(time - int(registered)) % schedule_time] = bin_str(
                 sources.index(source), bits
             )
-        result.append(
+        groups.setdefault(name, []).append(
             Control(
                 f"{name}_{port}_sel",
                 "",
@@ -340,15 +343,162 @@ def mux_controls(
                 registered,
             )
         )
-    return result
+    return groups
+
+
+@dataclass
+class CompressedColumns:
+    rows: list[str]
+    fields: dict[str, list[str]]
+
+
+def compress_columns(
+    controls: list[Control], period: int, prefix: str
+) -> CompressedColumns:
+    # Each stored column has two masks: cycles requiring zero and requiring one.
+    # Don't-care cycles constrain neither mask.
+    stored: list[tuple[int, int]] = []
+    fields = {}
+    for item in controls:
+        word = prefix + ("control_word_reg" if item.registered else "control_word")
+        parts = []
+        for column in zip(*item.values, strict=True):
+            ones = int("".join(column).replace("-", "0"), 2)
+            zeros = int("".join("1" if bit == "0" else "0" for bit in column), 2)
+            if not ones or not zeros:
+                parts.append("'1'" if ones else "'0'")
+                continue
+            for index, (old_zeros, old_ones) in enumerate(stored):
+                if not (zeros & old_ones or ones & old_zeros):
+                    stored[index] = (old_zeros | zeros, old_ones | ones)
+                    break
+            else:
+                index = len(stored)
+                stored.append((zeros, ones))
+            parts.append(f"{word}({index})")
+        fields[item.name] = parts
+
+    # Stored index zero is the rightmost bit in the VHDL word.
+    columns = [format(ones, f"0{period}b") for _, ones in reversed(stored)]
+    rows = ["".join(row) for row in zip(*columns, strict=True)]
+    return CompressedColumns(rows, fields)
+
+
+class LocalControlTable:
+    """One schedule ROM and typed field aliases for a local control group."""
+
+    def __init__(
+        self, controls, period: int, prefix: str = "local_", *, compress: bool = True
+    ):
+        self.items = [
+            replace(item, name=item.port or item.name)
+            for item in dynamic_controls(controls)
+        ]
+        self.period = period
+        self.prefix = prefix
+        self.word = prefix + "decoded_word"
+        self.compressed = (
+            compress_columns(self.items, period, prefix) if compress else None
+        )
+        # VHDL object aliases cannot cast their target. Provide a wire-only
+        # view for each numeric array type actually consumed by this unit.
+        self.numeric_types = sorted(
+            {
+                item.vhdl_type.split("(")[0]
+                for item in self.items
+                if item.vhdl_type.startswith(("signed(", "unsigned("))
+            }
+        )
+
+    def declarations(self, f: TextIO) -> None:
+        if not self.items:
+            return
+        declarations(
+            f,
+            self.items,
+            self.period,
+            prefix=self.prefix,
+            compressed=self.compressed,
+            declare_fields=False,
+        )
+        high = sum(item.bits for item in self.items) - 1
+        common.signal_declaration(f, self.word, f"std_logic_vector({high} downto 0)")
+        for kind in self.numeric_types:
+            common.signal_declaration(
+                f, f"{self.word}_{kind}", f"{kind}({high} downto 0)"
+            )
+        for item in self.items:
+            low = high - item.bits + 1
+            kind = item.vhdl_type.split("(")[0]
+            word = f"{self.word}_{kind}" if kind in self.numeric_types else self.word
+            index = str(high) if kind == "std_logic" else f"{high} downto {low}"
+            common.write(
+                f, 1, f"alias {item.name} : {item.vhdl_type} is {word}({index});"
+            )
+            high = low - 1
+
+    def statements(
+        self, f: TextIO, en_sig: str = "en", counter: str = "schedule_cnt"
+    ) -> None:
+        if not self.items:
+            return
+        if self.compressed is None:
+            high = sum(item.bits for item in self.items) - 1
+            parts = []
+            for item in self.items:
+                word = self.prefix + (
+                    "control_word_reg" if item.registered else "control_word"
+                )
+                low = high - item.bits + 1
+                parts.append(f"{word}({high} downto {low})")
+                high = low - 1
+            expression = " & ".join(parts)
+        else:
+            parts = [bit for field in self.compressed.fields.values() for bit in field]
+            expression = " & ".join(parts) if len(parts) > 1 else f"(0 => {parts[0]})"
+        common.write(f, 1, f"{self.word} <= {expression};")
+        for kind in self.numeric_types:
+            common.write(f, 1, f"{self.word}_{kind} <= {kind}({self.word});")
+        if self.compressed is None or self.compressed.rows:
+            statements(
+                f,
+                self.items,
+                en_sig,
+                self.period,
+                prefix=self.prefix,
+                counter=counter,
+                reset=False,
+            )
 
 
 def declarations(
-    f: TextIO, controls: list[Control], schedule_time: int, *, prefix: str = ""
+    f: TextIO,
+    controls: list[Control],
+    schedule_time: int,
+    *,
+    prefix: str = "",
+    compressed: CompressedColumns | None = None,
+    declare_fields: bool = True,
 ) -> None:
     if not controls:
         return
-    width = sum(item.bits for item in controls)
+    if compressed is None:
+        rows = [
+            "".join(item.values[t] for item in controls) for t in range(schedule_time)
+        ]
+    else:
+        if declare_fields:
+            for item in controls:
+                signal_type = (
+                    "std_logic"
+                    if item.vhdl_type == "std_logic"
+                    else f"std_logic_vector({item.bits - 1} downto 0)"
+                )
+                common.signal_declaration(f, item.name, signal_type)
+        rows = compressed.rows
+        if not rows:
+            return
+    width = len(rows[0])
     depth = 2 ** max(1, (schedule_time - 1).bit_length())
     common.write(f, 1, "-- Control signals")
     common.write(
@@ -357,8 +507,7 @@ def declarations(
         f"type {prefix}control_rom_type is array (0 to {depth - 1}) of std_logic_vector({width - 1} downto 0);",
     )
     common.write(f, 1, f"constant {prefix}control_rom : {prefix}control_rom_type := (")
-    for time in range(schedule_time):
-        word = "".join(item.values[time] for item in controls)
+    for time, word in enumerate(rows):
         common.write(f, 2, f'{time} => "{word}",')
     common.write(f, 2, "others => (others => '-')")
     common.write(f, 1, ");")
@@ -373,6 +522,9 @@ def declarations(
             f"std_logic_vector({width - 1} downto 0)",
             default_value=f"{prefix}control_rom({schedule_time - 1})",
         )
+    if compressed is not None or not declare_fields:
+        common.blank(f)
+        return
     high = width - 1
     for item in controls:
         word = prefix + ("control_word_reg" if item.registered else "control_word")
@@ -404,7 +556,17 @@ def statements(
     *,
     prefix: str = "",
     counter: str = "schedule_cnt",
+    compressed: CompressedColumns | None = None,
+    reset: bool = True,
 ) -> None:
+    if compressed is not None:
+        for item in controls:
+            expression = " & ".join(compressed.fields[item.name])
+            if item.bits == 1 and item.vhdl_type != "std_logic":
+                expression = f"(0 => {expression})"
+            common.write(f, 1, f"{item.name} <= {expression};")
+        if not compressed.rows:
+            return
     if not controls:
         return
     if any(not item.registered for item in controls):
@@ -413,13 +575,16 @@ def statements(
         )
     if any(item.registered for item in controls):
         common.synchronous_process_prologue(f, name=f"{prefix}control_rom_proc")
-        common.write(f, 3, "if rst = '1' then")
-        common.write(
-            f,
-            4,
-            f"{prefix}control_word_reg <= {prefix}control_rom({schedule_time - 1});",
-        )
-        common.write(f, 3, f"elsif {en_sig} = '1' then")
+        if reset:
+            common.write(f, 3, "if rst = '1' then")
+            common.write(
+                f,
+                4,
+                f"{prefix}control_word_reg <= {prefix}control_rom({schedule_time - 1});",
+            )
+        branch = "elsif" if reset else "if"
+        enabled = "true" if en_sig == "'1'" else f"{en_sig} = '1'"
+        common.write(f, 3, f"{branch} {enabled} then")
         common.write(
             f,
             4,

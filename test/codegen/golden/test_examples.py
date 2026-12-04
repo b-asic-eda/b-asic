@@ -22,11 +22,11 @@ FORMATS = {
     "complex": DataType((2, 6), is_complex=True),
 }
 CONFIGURATIONS = {
-    "central_ram": ("RAM", {}),
+    "central_ram": ("RAM", {"centralize_control": True}),
     "distributed_ram": ("RAM", {"centralize_control": False}),
     "pipelined_register": (
         "register",
-        {"pipeline_control": True, "io_registers": True},
+        {"centralize_control": True, "pipeline_control": True, "io_registers": True},
     ),
 }
 

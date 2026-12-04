@@ -96,21 +96,21 @@ architecture rtl of first_order_iir is
 
     signal schedule_cnt : unsigned(1 downto 0) := (others => '0');
 
+    signal mult_value : std_logic_vector(54 downto 0);
+    signal mem0_ctrl_output : std_logic_vector(0 downto 0);
+    signal adder_0_sel : std_logic_vector(0 downto 0);
+    signal adder_1_sel : std_logic_vector(0 downto 0);
+    signal mult_0_sel : std_logic_vector(0 downto 0);
+    signal mem0_0_sel : std_logic_vector(0 downto 0);
     -- Control signals
-    type control_rom_type is array (0 to 3) of std_logic_vector(59 downto 0);
+    type control_rom_type is array (0 to 3) of std_logic_vector(2 downto 0);
     constant control_rom : control_rom_type := (
-        0 => "001001010111110110000110011010001000111101100000100001111110",
-        1 => "00110101000001001111001100101110111000010011111011110100--01",
-        2 => "00100101011111011000011001101000100011110110000010000111000-",
+        0 => "110",
+        1 => "001",
+        2 => "010",
         others => (others => '-')
     );
-    signal control_word_reg : std_logic_vector(59 downto 0) := control_rom(2);
-    alias mult_value : std_logic_vector(54 downto 0) is control_word_reg(59 downto 5);
-    alias mem0_ctrl_output : std_logic_vector(0 downto 0) is control_word_reg(4 downto 4);
-    alias adder_0_sel : std_logic_vector(0 downto 0) is control_word_reg(3 downto 3);
-    alias adder_1_sel : std_logic_vector(0 downto 0) is control_word_reg(2 downto 2);
-    alias mult_0_sel : std_logic_vector(0 downto 0) is control_word_reg(1 downto 1);
-    alias mem0_0_sel : std_logic_vector(0 downto 0) is control_word_reg(0 downto 0);
+    signal control_word_reg : std_logic_vector(2 downto 0) := control_rom(2);
 
     -- Internal signals for pipelined I/O
     signal en_internal : std_logic;
@@ -210,6 +210,12 @@ begin
     end process schedule_cnt_proc;
 
     -- Centralized control
+    mult_value <= '0' & '0' & '1' & control_word_reg(0) & '0' & '1' & '0' & '1' & '0' & control_word_reg(1) & control_word_reg(1) & control_word_reg(1) & control_word_reg(1) & '1' & '0' & control_word_reg(1) & '1' & control_word_reg(0) & control_word_reg(0) & control_word_reg(0) & '0' & control_word_reg(1) & '1' & control_word_reg(0) & '0' & control_word_reg(1) & '1' & '0' & '1' & control_word_reg(0) & control_word_reg(0) & '0' & '1' & control_word_reg(0) & control_word_reg(0) & '0' & control_word_reg(1) & control_word_reg(1) & control_word_reg(1) & '1' & '0' & control_word_reg(1) & '1' & control_word_reg(0) & control_word_reg(0) & control_word_reg(0) & control_word_reg(0) & '0' & '1' & control_word_reg(0) & control_word_reg(0) & control_word_reg(0) & '0' & '1' & control_word_reg(1);
+    mem0_ctrl_output <= (0 => control_word_reg(1));
+    adder_0_sel <= (0 => control_word_reg(2));
+    adder_1_sel <= (0 => control_word_reg(2));
+    mult_0_sel <= (0 => control_word_reg(2));
+    mem0_0_sel <= (0 => control_word_reg(0));
     control_rom_proc: process(clk)
     begin
         if rising_edge(clk) then

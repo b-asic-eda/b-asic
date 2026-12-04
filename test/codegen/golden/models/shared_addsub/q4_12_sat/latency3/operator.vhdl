@@ -22,22 +22,34 @@ end entity operator;
 
 architecture rtl of operator is
 
+    constant mul_j : std_logic := '0';
+    -- Control signals
+    type local_control_rom_type is array (0 to 7) of std_logic_vector(1 downto 0);
+    constant local_control_rom : local_control_rom_type := (
+        0 => "01",
+        1 => "00",
+        2 => "00",
+        3 => "00",
+        4 => "10",
+        5 => "00",
+        6 => "00",
+        7 => "00",
+        others => (others => '-')
+    );
+    signal local_control_word_reg : std_logic_vector(1 downto 0) := local_control_rom(7);
+
+    signal local_decoded_word : std_logic_vector(7 downto 0);
+    signal local_decoded_word_signed : signed(7 downto 0);
+    alias is_add : std_logic is local_decoded_word(7);
+    alias in0_scale : signed(1 downto 0) is local_decoded_word_signed(6 downto 5);
+    alias in1_scale : signed(2 downto 0) is local_decoded_word_signed(4 downto 2);
+    alias out0_scale : signed(1 downto 0) is local_decoded_word_signed(1 downto 0);
     -- Pipeline, operand, and control signals
     signal res_overflow_0_reg_0 : signed(15 downto 0) := (others => '0');
     signal p_0_in_reg_0 : signed(15 downto 0) := (others => '0');
     signal p_1_in_reg_0 : signed(15 downto 0) := (others => '0');
     signal op_0 : signed(15 downto 0);
     signal op_1 : signed(15 downto 0);
-    signal is_add : std_logic := '0';
-    signal is_add_comb : std_logic;
-    signal mul_j : std_logic := '0';
-    signal mul_j_comb : std_logic;
-    signal in0_scale : signed(1 downto 0) := (others => '0');
-    signal in0_scale_comb : signed(1 downto 0);
-    signal in1_scale : signed(2 downto 0) := (others => '0');
-    signal in1_scale_comb : signed(2 downto 0);
-    signal out0_scale : signed(1 downto 0) := (others => '0');
-    signal out0_scale_comb : signed(1 downto 0);
 
     -- Arithmetic core signals
     signal res_arith_scaled_in0 : signed(16 downto 0);
@@ -67,6 +79,16 @@ architecture rtl of operator is
 
 begin
 
+    local_decoded_word <= local_control_word_reg(0) & '0' & local_control_word_reg(1) & '0' & local_control_word_reg(1) & '0' & '0' & local_control_word_reg(1);
+    local_decoded_word_signed <= signed(local_decoded_word);
+    local_control_rom_proc: process(clk)
+    begin
+        if rising_edge(clk) then
+            if en = '1' then
+                local_control_word_reg <= local_control_rom(to_integer(schedule_cnt));
+            end if;
+        end if;
+    end process local_control_rom_proc;
     -- Pipeline registers, operands, and control
     process(clk)
     begin
@@ -75,42 +97,11 @@ begin
                 res_overflow_0_reg_0 <= res_overflow_0;
                 p_0_in_reg_0 <= p_0_in;
                 p_1_in_reg_0 <= p_1_in;
-                is_add <= is_add_comb;
-                mul_j <= mul_j_comb;
-                in0_scale <= in0_scale_comb;
-                in1_scale <= in1_scale_comb;
-                out0_scale <= out0_scale_comb;
             end if;
         end if;
     end process;
     op_0 <= p_0_in_reg_0;
     op_1 <= p_1_in_reg_0;
-    with schedule_cnt select
-        is_add_comb <=
-            '1' when "000",
-            '0' when "100",
-            '-' when others;
-
-    mul_j_comb <= '0';
-
-    with schedule_cnt select
-        in0_scale_comb <=
-            b"00" when "000",
-            b"01" when "100",
-            (others => '-') when others;
-
-    with schedule_cnt select
-        in1_scale_comb <=
-            b"000" when "000",
-            b"010" when "100",
-            (others => '-') when others;
-
-    with schedule_cnt select
-        out0_scale_comb <=
-            b"00" when "000",
-            b"01" when "100",
-            (others => '-') when others;
-
     p_0_out <= res_overflow_0_reg_0;
 
     -- Arithmetic core

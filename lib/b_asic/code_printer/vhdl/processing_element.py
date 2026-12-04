@@ -59,18 +59,27 @@ def architecture(
     pipeline_control_signals: bool = False,
     external_control: bool = False,
     controls=(),
+    compress_control_columns: bool = True,
 ) -> None:
     common.write(f, 0, f"architecture rtl of {pe.entity_name} is", end="\n\n")
-    control.local_constants(f, controls)
+    io_controls = memory_io.scheduled_controls(pe)
+    control.local_constants(f, [*controls, *io_controls])
+    local_controls = [*io_controls] if external_control else [*controls, *io_controls]
+    local_table = control.LocalControlTable(
+        local_controls, pe.schedule_time, compress=compress_control_columns
+    )
+    local_table.declarations(f)
+    decoded_control = external_control or bool(controls)
     common.write(f, 1, "-- Pipeline, operand, and control signals")
     n_in, n_out = register_split
     _declarative_region_common(
-        f, pe, dt, n_in, n_out, pipeline_control_signals, external_control
+        f, pe, dt, n_in, n_out, pipeline_control_signals, decoded_control
     )
     memory_io.declarations(f, pe, dt)
     common.write(f, 1, "-- Arithmetic core signals", start="\n")
     common.write(f, 0, core_code[0])
     common.write(f, 0, "begin", end="\n\n")
+    local_table.statements(f)
     memory_io.statements(f, pe, dt)
     common.write(f, 1, "-- Pipeline registers, operands, and control")
     _statement_region_common(
@@ -81,7 +90,7 @@ def architecture(
         n_out,
         control_cycle,
         pipeline_control_signals,
-        external_control,
+        decoded_control,
     )
     common.write(f, 1, "-- Arithmetic core", start="\n")
     common.write(f, 0, core_code[1].removeprefix("\n"))

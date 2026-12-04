@@ -328,7 +328,7 @@ def test_unfolded_control_periods(centralized, registered):
         assert "memory_control_rom(to_integer(memory_schedule_cnt))" in code
     else:
         assert "schedule_cnt => memory_schedule_cnt" in code
-        assert "with memory_schedule_cnt select" in code
+        assert "_mux_control_rom(to_integer(memory_schedule_cnt))" in code
 
 
 def test_unfolded_memory_muxes_use_producer_operations():

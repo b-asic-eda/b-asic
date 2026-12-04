@@ -23,11 +23,23 @@ end entity mult;
 
 architecture rtl of mult is
 
+    -- Control signals
+    type local_control_rom_type is array (0 to 3) of std_logic_vector(1 downto 0);
+    constant local_control_rom : local_control_rom_type := (
+        0 => "10",
+        1 => "10",
+        2 => "01",
+        others => (others => '-')
+    );
+    signal local_control_word : std_logic_vector(1 downto 0);
+
+    signal local_decoded_word : std_logic_vector(54 downto 0);
+    signal local_decoded_word_signed : signed(54 downto 0);
+    alias value : signed(54 downto 0) is local_decoded_word_signed(54 downto 0);
     -- Pipeline, operand, and control signals
     signal res_overflow_0_reg_0 : complex := (re => (others => '0'), im => (others => '0'));
     signal p_0_in_reg_0 : complex := (re => (others => '0'), im => (others => '0'));
     signal op_0 : complex;
-    signal value : signed(54 downto 0) := (others => '0');
 
     -- Arithmetic core signals
     signal a, b : signed(7 downto 0);
@@ -38,6 +50,9 @@ architecture rtl of mult is
 
 begin
 
+    local_decoded_word <= '0' & '0' & '1' & local_control_word(0) & '0' & '1' & '0' & '1' & '0' & local_control_word(1) & local_control_word(1) & local_control_word(1) & local_control_word(1) & '1' & '0' & local_control_word(1) & '1' & local_control_word(0) & local_control_word(0) & local_control_word(0) & '0' & local_control_word(1) & '1' & local_control_word(0) & '0' & local_control_word(1) & '1' & '0' & '1' & local_control_word(0) & local_control_word(0) & '0' & '1' & local_control_word(0) & local_control_word(0) & '0' & local_control_word(1) & local_control_word(1) & local_control_word(1) & '1' & '0' & local_control_word(1) & '1' & local_control_word(0) & local_control_word(0) & local_control_word(0) & local_control_word(0) & '0' & '1' & local_control_word(0) & local_control_word(0) & local_control_word(0) & '0' & '1' & local_control_word(1);
+    local_decoded_word_signed <= signed(local_decoded_word);
+    local_control_word <= local_control_rom(to_integer(schedule_cnt));
     -- Pipeline registers, operands, and control
     process(clk)
     begin
@@ -49,13 +64,6 @@ begin
         end if;
     end process;
     op_0 <= p_0_in_reg_0;
-    with schedule_cnt select
-        value <=
-            b"0010010101111101100001100110100010001111011000001000011" when "01",
-            b"0011010100000100111100110010111011100001001111101111010" when "10",
-            b"0010010101111101100001100110100010001111011000001000011" when "00",
-            (others => '-') when others;
-
     p_0_out <= res_overflow_0_reg_0;
 
     -- Arithmetic core

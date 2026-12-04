@@ -104,20 +104,20 @@ architecture rtl of r2bf is
 
     signal schedule_cnt : unsigned(0 downto 0) := (others => '0');
 
+    signal addsub0_is_add : std_logic;
+    signal mem0_ctrl_write_en_0 : std_logic;
+    signal mem0_ctrl_forward : std_logic;
+    signal mem1_ctrl_write_en_0 : std_logic;
+    signal mem1_ctrl_forward : std_logic;
+    signal addsub0_1_sel : std_logic_vector(0 downto 0);
     -- Control signals
-    type control_rom_type is array (0 to 1) of std_logic_vector(5 downto 0);
+    type control_rom_type is array (0 to 1) of std_logic_vector(1 downto 0);
     constant control_rom : control_rom_type := (
-        0 => "011000",
-        1 => "100111",
+        0 => "10",
+        1 => "01",
         others => (others => '-')
     );
-    signal control_word : std_logic_vector(5 downto 0);
-    alias addsub0_is_add : std_logic is control_word(5);
-    alias mem0_ctrl_write_en_0 : std_logic is control_word(4);
-    alias mem0_ctrl_forward : std_logic is control_word(3);
-    alias mem1_ctrl_write_en_0 : std_logic is control_word(2);
-    alias mem1_ctrl_forward : std_logic is control_word(1);
-    alias addsub0_1_sel : std_logic_vector(0 downto 0) is control_word(0 downto 0);
+    signal control_word : std_logic_vector(1 downto 0);
 
 begin
 
@@ -190,6 +190,12 @@ begin
     end process schedule_cnt_proc;
 
     -- Centralized control
+    addsub0_is_add <= control_word(0);
+    mem0_ctrl_write_en_0 <= control_word(1);
+    mem0_ctrl_forward <= control_word(1);
+    mem1_ctrl_write_en_0 <= control_word(0);
+    mem1_ctrl_forward <= control_word(0);
+    addsub0_1_sel <= (0 => control_word(0));
     control_word <= control_rom(to_integer(schedule_cnt));
 
     -- Interconnect

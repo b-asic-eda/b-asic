@@ -101,12 +101,43 @@ architecture rtl of first_order_iir is
 
     signal schedule_cnt : unsigned(1 downto 0) := (others => '0');
 
-    -- Multiplexer control signals
-    signal adder_0_sel : std_logic_vector(0 downto 0);
-    signal adder_1_sel : std_logic_vector(0 downto 0);
-    signal mult_0_sel : std_logic_vector(0 downto 0);
-    signal mem0_0_sel : std_logic_vector(0 downto 0);
+    -- Control signals
+    type adder_mux_control_rom_type is array (0 to 3) of std_logic_vector(0 downto 0);
+    constant adder_mux_control_rom : adder_mux_control_rom_type := (
+        0 => "0",
+        1 => "1",
+        2 => "0",
+        others => (others => '-')
+    );
+    signal adder_mux_control_word : std_logic_vector(0 downto 0);
 
+    signal adder_mux_decoded_word : std_logic_vector(1 downto 0);
+    alias adder_0_sel : std_logic_vector(0 downto 0) is adder_mux_decoded_word(1 downto 1);
+    alias adder_1_sel : std_logic_vector(0 downto 0) is adder_mux_decoded_word(0 downto 0);
+    -- Control signals
+    type mult_mux_control_rom_type is array (0 to 3) of std_logic_vector(0 downto 0);
+    constant mult_mux_control_rom : mult_mux_control_rom_type := (
+        0 => "0",
+        1 => "1",
+        2 => "0",
+        others => (others => '-')
+    );
+    signal mult_mux_control_word : std_logic_vector(0 downto 0);
+
+    signal mult_mux_decoded_word : std_logic_vector(0 downto 0);
+    alias mult_0_sel : std_logic_vector(0 downto 0) is mult_mux_decoded_word(0 downto 0);
+    -- Control signals
+    type mem0_mux_control_rom_type is array (0 to 3) of std_logic_vector(0 downto 0);
+    constant mem0_mux_control_rom : mem0_mux_control_rom_type := (
+        0 => "0",
+        1 => "0",
+        2 => "1",
+        others => (others => '-')
+    );
+    signal mem0_mux_control_word : std_logic_vector(0 downto 0);
+
+    signal mem0_mux_decoded_word : std_logic_vector(0 downto 0);
+    alias mem0_0_sel : std_logic_vector(0 downto 0) is mem0_mux_decoded_word(0 downto 0);
 begin
 
     -- Component instantiation
@@ -174,32 +205,12 @@ begin
         end if;
     end process schedule_cnt_proc;
 
-    -- Multiplexer control signal generation
-    with schedule_cnt select
-        adder_0_sel <=
-            "0" when "00",
-            "1" when "01",
-            "-" when others;
-
-    with schedule_cnt select
-        adder_1_sel <=
-            "0" when "00",
-            "1" when "01",
-            "-" when others;
-
-    with schedule_cnt select
-        mult_0_sel <=
-            "0" when "00",
-            "1" when "01",
-            "0" when "10",
-            "-" when others;
-
-    with schedule_cnt select
-        mem0_0_sel <=
-            "0" when "01",
-            "1" when "10",
-            "-" when others;
-
+    adder_mux_decoded_word <= adder_mux_control_word(0) & adder_mux_control_word(0);
+    adder_mux_control_word <= adder_mux_control_rom(to_integer(schedule_cnt));
+    mult_mux_decoded_word <= (0 => mult_mux_control_word(0));
+    mult_mux_control_word <= mult_mux_control_rom(to_integer(schedule_cnt));
+    mem0_mux_decoded_word <= (0 => mem0_mux_control_word(0));
+    mem0_mux_control_word <= mem0_mux_control_rom(to_integer(schedule_cnt));
     -- Interconnect
     with adder_0_sel select
         adder_0_in <=

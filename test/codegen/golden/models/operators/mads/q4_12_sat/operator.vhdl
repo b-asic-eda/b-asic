@@ -23,6 +23,8 @@ end entity operator;
 
 architecture rtl of operator is
 
+    constant is_add : std_logic := '1';
+    constant do_addsub : std_logic := '1';
     -- Pipeline, operand, and control signals
     signal res_overflow_0_reg_0 : signed(15 downto 0) := (others => '0');
     signal p_0_in_reg_0 : signed(15 downto 0) := (others => '0');
@@ -31,8 +33,6 @@ architecture rtl of operator is
     signal op_0 : signed(15 downto 0);
     signal op_1 : signed(15 downto 0);
     signal op_2 : signed(15 downto 0);
-    signal is_add : std_logic := '0';
-    signal do_addsub : std_logic := '0';
 
     -- Arithmetic core signals
     signal mul_res : signed(31 downto 0);
@@ -61,10 +61,6 @@ begin
     op_0 <= p_0_in_reg_0;
     op_1 <= p_1_in_reg_0;
     op_2 <= p_2_in_reg_0;
-    is_add <= '1';
-
-    do_addsub <= '1';
-
     p_0_out <= res_overflow_0_reg_0;
 
     -- Arithmetic core
