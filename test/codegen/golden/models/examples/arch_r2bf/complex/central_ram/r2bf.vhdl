@@ -111,13 +111,13 @@ architecture rtl of r2bf is
     signal mem1_ctrl_forward : std_logic;
     signal addsub0_1_sel : std_logic_vector(0 downto 0);
     -- Control signals
-    type control_rom_type is array (0 to 1) of std_logic_vector(1 downto 0);
+    type control_rom_type is array (0 to 1) of std_logic_vector(0 downto 0);
     constant control_rom : control_rom_type := (
-        0 => "10",
-        1 => "01",
+        0 => "0",
+        1 => "1",
         others => (others => '-')
     );
-    signal control_word : std_logic_vector(1 downto 0);
+    signal control_word : std_logic_vector(0 downto 0);
 
 begin
 
@@ -191,8 +191,8 @@ begin
 
     -- Centralized control
     addsub0_is_add <= control_word(0);
-    mem0_ctrl_write_en_0 <= control_word(1);
-    mem0_ctrl_forward <= control_word(1);
+    mem0_ctrl_write_en_0 <= (not control_word(0));
+    mem0_ctrl_forward <= (not control_word(0));
     mem1_ctrl_write_en_0 <= control_word(0);
     mem1_ctrl_forward <= control_word(0);
     addsub0_1_sel <= (0 => control_word(0));

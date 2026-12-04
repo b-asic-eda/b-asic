@@ -106,7 +106,7 @@ architecture rtl of simple is
         0 => "011",
         1 => "000",
         2 => "101",
-        3 => "000",
+        3 => "-00",
         4 => "100",
         others => (others => '-')
     );

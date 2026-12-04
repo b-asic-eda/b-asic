@@ -147,6 +147,52 @@ def test_compressed_control_columns():
     assert "flag <= pe_control_word_reg(0);" in code.getvalue()
 
 
+def test_inverse_columns_share_storage_across_timing_domains():
+    # The registered flag supplies the missing third bit, in opposite polarity.
+    controls = [
+        control.Control(
+            "pair", "pair", "unsigned(1 downto 0)", 2, ["01", "10", "--", "01"]
+        ),
+        control.Control("flag", "flag", "std_logic", 1, ["1", "0", "0", "-"], True),
+    ]
+    packed = control.compress_columns(controls, 4, "")
+    assert packed.rows == ["0", "1", "1", "0"]
+    code = StringIO()
+    control.statements(code, controls, "en", 4, compressed=packed)
+    assert "pair <= control_word(0) & (not control_word(0));" in code.getvalue()
+    assert "flag <= (not control_word_reg(0));" in code.getvalue()
+
+    local = control.LocalControlTable(controls, 4)
+    code = StringIO()
+    local.declarations(code)
+    local.statements(code)
+    assert (
+        "signal local_control_word : std_logic_vector(0 downto 0);" in code.getvalue()
+    )
+    assert (
+        "local_decoded_word <= local_control_word(0) & (not local_control_word(0)) & (not local_control_word_reg(0));"
+        in code.getvalue()
+    )
+
+
+@pytest.mark.parametrize("compress", [False, True])
+def test_control_rom_omits_only_unconstrained_rows(compress):
+    controls = [
+        control.Control("select_a", "select_a", "std_logic", 1, list("0-10-1")),
+        control.Control("select_b", "select_b", "std_logic", 1, list("0-01--")),
+    ]
+    packed = control.compress_columns(controls, 6, "") if compress else None
+    code = StringIO()
+    control.declarations(code, controls, 6, compressed=packed)
+    rom = code.getvalue()
+    assert '0 => "00",' in rom
+    partial_word = "-1" if compress else "1-"
+    assert f'5 => "{partial_word}",' in rom
+    assert "1 =>" not in rom
+    assert "4 =>" not in rom
+    assert "others => (others => '-')" in rom
+
+
 def test_central_and_distributed_mux_compression(arch_simple):
     printer = VhdlPrinter(DataType(7))
     code = printer.print_Architecture(arch_simple, centralize_control=True)

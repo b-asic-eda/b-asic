@@ -111,7 +111,7 @@ def architecture(
     compress_control_columns : bool
         Share compatible columns in the local control ROM.
     controls : sequence
-        Scheduled controls for this unit; invariant fields are declared locally.
+        Control ports supplied by the enclosing architecture.
     external_control : bool, default: False
         Receive control signals from the enclosing architecture or generate them locally.
     """

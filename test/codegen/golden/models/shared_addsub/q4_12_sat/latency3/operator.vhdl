@@ -24,19 +24,15 @@ architecture rtl of operator is
 
     constant mul_j : std_logic := '0';
     -- Control signals
-    type local_control_rom_type is array (0 to 7) of std_logic_vector(1 downto 0);
+    type local_control_rom_type is array (0 to 7) of std_logic_vector(0 downto 0);
     constant local_control_rom : local_control_rom_type := (
-        0 => "01",
-        1 => "00",
-        2 => "00",
-        3 => "00",
-        4 => "10",
-        5 => "00",
-        6 => "00",
-        7 => "00",
+        0 => "1",
+        1 => "0",
+        4 => "0",
+        5 => "1",
         others => (others => '-')
     );
-    signal local_control_word_reg : std_logic_vector(1 downto 0) := local_control_rom(7);
+    signal local_control_word_reg : std_logic_vector(0 downto 0) := local_control_rom(7);
 
     signal local_decoded_word : std_logic_vector(7 downto 0);
     signal local_decoded_word_signed : signed(7 downto 0);
@@ -79,7 +75,7 @@ architecture rtl of operator is
 
 begin
 
-    local_decoded_word <= local_control_word_reg(0) & '0' & local_control_word_reg(1) & '0' & local_control_word_reg(1) & '0' & '0' & local_control_word_reg(1);
+    local_decoded_word <= local_control_word_reg(0) & '0' & (not local_control_word_reg(0)) & '0' & (not local_control_word_reg(0)) & '0' & '0' & local_control_word_reg(0);
     local_decoded_word_signed <= signed(local_decoded_word);
     local_control_rom_proc: process(clk)
     begin

@@ -109,14 +109,14 @@ architecture rtl of first_order_iir is
     signal mult_0_sel : std_logic_vector(0 downto 0);
     signal mem0_0_sel : std_logic_vector(0 downto 0);
     -- Control signals
-    type control_rom_type is array (0 to 3) of std_logic_vector(4 downto 0);
+    type control_rom_type is array (0 to 3) of std_logic_vector(2 downto 0);
     constant control_rom : control_rom_type := (
-        0 => "01010",
-        1 => "10110",
-        2 => "00101",
+        0 => "000",
+        1 => "110",
+        2 => "011",
         others => (others => '-')
     );
-    signal control_word : std_logic_vector(4 downto 0);
+    signal control_word : std_logic_vector(2 downto 0);
 
 begin
 
@@ -188,14 +188,14 @@ begin
     end process schedule_cnt_proc;
 
     -- Centralized control
-    mult_value <= '0' & '0' & '1' & control_word(0) & '0' & '1' & '0' & '1' & '0' & control_word(1) & control_word(1) & control_word(1) & control_word(1) & '1' & '0' & control_word(1) & '1' & control_word(0) & control_word(0) & control_word(0) & '0' & control_word(1) & '1' & control_word(0) & '0' & control_word(1) & '1' & '0' & '1' & control_word(0) & control_word(0) & '0' & '1' & control_word(0) & control_word(0) & '0' & control_word(1) & control_word(1) & control_word(1) & '1' & '0' & control_word(1) & '1' & control_word(0) & control_word(0) & control_word(0) & control_word(0) & '0' & '1' & control_word(0) & control_word(0) & control_word(0) & '0' & '1' & control_word(1);
+    mult_value <= '0' & '0' & '1' & control_word(0) & '0' & '1' & '0' & '1' & '0' & (not control_word(0)) & (not control_word(0)) & (not control_word(0)) & (not control_word(0)) & '1' & '0' & (not control_word(0)) & '1' & control_word(0) & control_word(0) & control_word(0) & '0' & (not control_word(0)) & '1' & control_word(0) & '0' & (not control_word(0)) & '1' & '0' & '1' & control_word(0) & control_word(0) & '0' & '1' & control_word(0) & control_word(0) & '0' & (not control_word(0)) & (not control_word(0)) & (not control_word(0)) & '1' & '0' & (not control_word(0)) & '1' & control_word(0) & control_word(0) & control_word(0) & control_word(0) & '0' & '1' & control_word(0) & control_word(0) & control_word(0) & '0' & '1' & (not control_word(0));
     mem0_ctrl_write_adr_0 <= '0' & control_word(0);
-    mem0_ctrl_write_en_0 <= control_word(2);
-    mem0_ctrl_read_adr_0 <= '0' & control_word(3);
-    mem0_ctrl_forward <= control_word(4);
-    adder_0_sel <= (0 => control_word(2));
-    adder_1_sel <= (0 => control_word(2));
-    mult_0_sel <= (0 => control_word(4));
+    mem0_ctrl_write_en_0 <= control_word(1);
+    mem0_ctrl_read_adr_0 <= '0' & (not control_word(1));
+    mem0_ctrl_forward <= control_word(2);
+    adder_0_sel <= (0 => control_word(1));
+    adder_1_sel <= (0 => control_word(1));
+    mult_0_sel <= (0 => control_word(2));
     mem0_0_sel <= (0 => control_word(0));
     control_word <= control_rom(to_integer(schedule_cnt));
 

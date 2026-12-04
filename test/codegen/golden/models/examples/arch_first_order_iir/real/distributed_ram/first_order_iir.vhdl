@@ -100,7 +100,6 @@ architecture rtl of first_order_iir is
     constant adder_mux_control_rom : adder_mux_control_rom_type := (
         0 => "0",
         1 => "1",
-        2 => "0",
         others => (others => '-')
     );
     signal adder_mux_control_word : std_logic_vector(0 downto 0);
@@ -123,7 +122,6 @@ architecture rtl of first_order_iir is
     -- Control signals
     type mem0_mux_control_rom_type is array (0 to 3) of std_logic_vector(0 downto 0);
     constant mem0_mux_control_rom : mem0_mux_control_rom_type := (
-        0 => "0",
         1 => "0",
         2 => "1",
         others => (others => '-')

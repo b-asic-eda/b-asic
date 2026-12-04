@@ -98,10 +98,7 @@ architecture rtl of simple is
     -- Control signals
     type adder_mux_control_rom_type is array (0 to 7) of std_logic_vector(0 downto 0);
     constant adder_mux_control_rom : adder_mux_control_rom_type := (
-        0 => "0",
         1 => "0",
-        2 => "0",
-        3 => "0",
         4 => "1",
         others => (others => '-')
     );
@@ -113,10 +110,7 @@ architecture rtl of simple is
     type mem0_mux_control_rom_type is array (0 to 7) of std_logic_vector(0 downto 0);
     constant mem0_mux_control_rom : mem0_mux_control_rom_type := (
         0 => "0",
-        1 => "0",
         2 => "1",
-        3 => "0",
-        4 => "0",
         others => (others => '-')
     );
     signal mem0_mux_control_word : std_logic_vector(0 downto 0);

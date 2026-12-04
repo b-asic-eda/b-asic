@@ -103,14 +103,14 @@ architecture rtl of first_order_iir is
     signal mult_0_sel : std_logic_vector(0 downto 0);
     signal mem0_0_sel : std_logic_vector(0 downto 0);
     -- Control signals
-    type control_rom_type is array (0 to 3) of std_logic_vector(2 downto 0);
+    type control_rom_type is array (0 to 3) of std_logic_vector(1 downto 0);
     constant control_rom : control_rom_type := (
-        0 => "110",
-        1 => "001",
-        2 => "010",
+        0 => "10",
+        1 => "01",
+        2 => "00",
         others => (others => '-')
     );
-    signal control_word_reg : std_logic_vector(2 downto 0) := control_rom(2);
+    signal control_word_reg : std_logic_vector(1 downto 0) := control_rom(2);
 
     -- Internal signals for pipelined I/O
     signal en_internal : std_logic;
@@ -210,11 +210,11 @@ begin
     end process schedule_cnt_proc;
 
     -- Centralized control
-    mult_value <= '0' & '0' & '1' & control_word_reg(0) & '0' & '1' & '0' & '1' & '0' & control_word_reg(1) & control_word_reg(1) & control_word_reg(1) & control_word_reg(1) & '1' & '0' & control_word_reg(1) & '1' & control_word_reg(0) & control_word_reg(0) & control_word_reg(0) & '0' & control_word_reg(1) & '1' & control_word_reg(0) & '0' & control_word_reg(1) & '1' & '0' & '1' & control_word_reg(0) & control_word_reg(0) & '0' & '1' & control_word_reg(0) & control_word_reg(0) & '0' & control_word_reg(1) & control_word_reg(1) & control_word_reg(1) & '1' & '0' & control_word_reg(1) & '1' & control_word_reg(0) & control_word_reg(0) & control_word_reg(0) & control_word_reg(0) & '0' & '1' & control_word_reg(0) & control_word_reg(0) & control_word_reg(0) & '0' & '1' & control_word_reg(1);
-    mem0_ctrl_output <= (0 => control_word_reg(1));
-    adder_0_sel <= (0 => control_word_reg(2));
-    adder_1_sel <= (0 => control_word_reg(2));
-    mult_0_sel <= (0 => control_word_reg(2));
+    mult_value <= '0' & '0' & '1' & control_word_reg(0) & '0' & '1' & '0' & '1' & '0' & (not control_word_reg(0)) & (not control_word_reg(0)) & (not control_word_reg(0)) & (not control_word_reg(0)) & '1' & '0' & (not control_word_reg(0)) & '1' & control_word_reg(0) & control_word_reg(0) & control_word_reg(0) & '0' & (not control_word_reg(0)) & '1' & control_word_reg(0) & '0' & (not control_word_reg(0)) & '1' & '0' & '1' & control_word_reg(0) & control_word_reg(0) & '0' & '1' & control_word_reg(0) & control_word_reg(0) & '0' & (not control_word_reg(0)) & (not control_word_reg(0)) & (not control_word_reg(0)) & '1' & '0' & (not control_word_reg(0)) & '1' & control_word_reg(0) & control_word_reg(0) & control_word_reg(0) & control_word_reg(0) & '0' & '1' & control_word_reg(0) & control_word_reg(0) & control_word_reg(0) & '0' & '1' & (not control_word_reg(0));
+    mem0_ctrl_output <= (0 => (not control_word_reg(0)));
+    adder_0_sel <= (0 => control_word_reg(1));
+    adder_1_sel <= (0 => control_word_reg(1));
+    mult_0_sel <= (0 => control_word_reg(1));
     mem0_0_sel <= (0 => control_word_reg(0));
     control_rom_proc: process(clk)
     begin

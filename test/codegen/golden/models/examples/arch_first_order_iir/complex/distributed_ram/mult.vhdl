@@ -24,14 +24,14 @@ end entity mult;
 architecture rtl of mult is
 
     -- Control signals
-    type local_control_rom_type is array (0 to 3) of std_logic_vector(1 downto 0);
+    type local_control_rom_type is array (0 to 3) of std_logic_vector(0 downto 0);
     constant local_control_rom : local_control_rom_type := (
-        0 => "10",
-        1 => "10",
-        2 => "01",
+        0 => "0",
+        1 => "0",
+        2 => "1",
         others => (others => '-')
     );
-    signal local_control_word : std_logic_vector(1 downto 0);
+    signal local_control_word : std_logic_vector(0 downto 0);
 
     signal local_decoded_word : std_logic_vector(54 downto 0);
     signal local_decoded_word_signed : signed(54 downto 0);
@@ -50,7 +50,7 @@ architecture rtl of mult is
 
 begin
 
-    local_decoded_word <= '0' & '0' & '1' & local_control_word(0) & '0' & '1' & '0' & '1' & '0' & local_control_word(1) & local_control_word(1) & local_control_word(1) & local_control_word(1) & '1' & '0' & local_control_word(1) & '1' & local_control_word(0) & local_control_word(0) & local_control_word(0) & '0' & local_control_word(1) & '1' & local_control_word(0) & '0' & local_control_word(1) & '1' & '0' & '1' & local_control_word(0) & local_control_word(0) & '0' & '1' & local_control_word(0) & local_control_word(0) & '0' & local_control_word(1) & local_control_word(1) & local_control_word(1) & '1' & '0' & local_control_word(1) & '1' & local_control_word(0) & local_control_word(0) & local_control_word(0) & local_control_word(0) & '0' & '1' & local_control_word(0) & local_control_word(0) & local_control_word(0) & '0' & '1' & local_control_word(1);
+    local_decoded_word <= '0' & '0' & '1' & local_control_word(0) & '0' & '1' & '0' & '1' & '0' & (not local_control_word(0)) & (not local_control_word(0)) & (not local_control_word(0)) & (not local_control_word(0)) & '1' & '0' & (not local_control_word(0)) & '1' & local_control_word(0) & local_control_word(0) & local_control_word(0) & '0' & (not local_control_word(0)) & '1' & local_control_word(0) & '0' & (not local_control_word(0)) & '1' & '0' & '1' & local_control_word(0) & local_control_word(0) & '0' & '1' & local_control_word(0) & local_control_word(0) & '0' & (not local_control_word(0)) & (not local_control_word(0)) & (not local_control_word(0)) & '1' & '0' & (not local_control_word(0)) & '1' & local_control_word(0) & local_control_word(0) & local_control_word(0) & local_control_word(0) & '0' & '1' & local_control_word(0) & local_control_word(0) & local_control_word(0) & '0' & '1' & (not local_control_word(0));
     local_decoded_word_signed <= signed(local_decoded_word);
     local_control_word <= local_control_rom(to_integer(schedule_cnt));
     -- Pipeline registers, operands, and control

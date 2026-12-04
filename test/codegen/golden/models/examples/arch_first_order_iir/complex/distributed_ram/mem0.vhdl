@@ -24,14 +24,14 @@ end entity mem0;
 architecture rtl of mem0 is
 
     -- Control signals
-    type local_control_rom_type is array (0 to 3) of std_logic_vector(3 downto 0);
+    type local_control_rom_type is array (0 to 3) of std_logic_vector(1 downto 0);
     constant local_control_rom : local_control_rom_type := (
-        0 => "0100",
-        1 => "1010",
-        2 => "0011",
+        0 => "01",
+        1 => "10",
+        2 => "11",
         others => (others => '-')
     );
-    signal local_control_word : std_logic_vector(3 downto 0);
+    signal local_control_word : std_logic_vector(1 downto 0);
 
     signal local_decoded_word : std_logic_vector(5 downto 0);
     signal local_decoded_word_unsigned : unsigned(5 downto 0);
@@ -57,7 +57,7 @@ architecture rtl of mem0 is
 
 begin
 
-    local_decoded_word <= '0' & local_control_word(0) & local_control_word(1) & '0' & local_control_word(2) & local_control_word(3);
+    local_decoded_word <= '0' & local_control_word(0) & local_control_word(1) & '0' & (not local_control_word(1)) & (not local_control_word(0));
     local_decoded_word_unsigned <= unsigned(local_decoded_word);
     local_control_word <= local_control_rom(to_integer(schedule_cnt));
 

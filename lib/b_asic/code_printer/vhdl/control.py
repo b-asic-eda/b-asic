@@ -33,7 +33,7 @@ class Control:
         words = set(self.values) - {"-" * self.bits}
         if len(words) > 1:
             return None
-        return next(iter(words), "0" * self.bits)
+        return next(iter(words), "-" * self.bits)
 
 
 def dynamic_controls(controls: list[Control]) -> list[Control]:
@@ -140,6 +140,7 @@ def pe_controls(
     cycles: dict[str, int],
     registered: bool,
     data_type: _VhdlDataType | None = None,
+    operand_ports: dict[str, int] | None = None,
 ) -> list[Control]:
     controls = []
     table = pe.control_table if data_type is None else pe_control_table(pe, data_type)
@@ -160,9 +161,16 @@ def pe_controls(
         else:
             values = ["-" * bits for _ in range(pe.schedule_time)]
             offset = cycles.get(name, input_registers) - int(registered)
+            arrivals = {}
+            if operand_ports and name in operand_ports and name not in cycles:
+                port = operand_ports[name]
+                arrivals = {
+                    p.start_time: p.operation.input_latency_offsets[port]
+                    for p in pe.processes
+                }
             for time, value in entry.values.items():
-                values[(time + offset) % pe.schedule_time] = _encode(
-                    value, bits, entry.frac_bits
+                values[(time + offset + arrivals.get(time, 0)) % pe.schedule_time] = (
+                    _encode(value, bits, entry.frac_bits)
                 )
         controls.append(
             Control(
@@ -352,12 +360,29 @@ class CompressedColumns:
     fields: dict[str, list[str]]
 
 
+def _store_column(
+    stored: list[tuple[int, int]], zeros: int, ones: int
+) -> tuple[int, bool]:
+    """Prefer a direct wire, then an inverter, before widening the ROM."""
+    for inverted in (False, True):
+        required_zero, required_one = (ones, zeros) if inverted else (zeros, ones)
+        for index, (old_zero, old_one) in enumerate(stored):
+            if not (required_zero & old_one or required_one & old_zero):
+                stored[index] = (old_zero | required_zero, old_one | required_one)
+                return index, inverted
+    stored.append((zeros, ones))
+    return len(stored) - 1, False
+
+
 def compress_columns(
     controls: list[Control], period: int, prefix: str
 ) -> CompressedColumns:
     # Each stored column has two masks: cycles requiring zero and requiring one.
     # Don't-care cycles constrain neither mask.
     stored: list[tuple[int, int]] = []
+    # Once placed, a pattern and its exact complement can reuse that choice:
+    # merging later columns only adds constraints, never changes an earlier bit.
+    placements: dict[tuple[int, int], tuple[int, bool]] = {}
     fields = {}
     for item in controls:
         word = prefix + ("control_word_reg" if item.registered else "control_word")
@@ -366,20 +391,31 @@ def compress_columns(
             ones = int("".join(column).replace("-", "0"), 2)
             zeros = int("".join("1" if bit == "0" else "0" for bit in column), 2)
             if not ones or not zeros:
-                parts.append("'1'" if ones else "'0'")
+                bit = "1" if ones else "0" if zeros else "-"
+                parts.append(f"'{bit}'")
                 continue
-            for index, (old_zeros, old_ones) in enumerate(stored):
-                if not (zeros & old_ones or ones & old_zeros):
-                    stored[index] = (old_zeros | zeros, old_ones | ones)
-                    break
-            else:
-                index = len(stored)
-                stored.append((zeros, ones))
-            parts.append(f"{word}({index})")
+            key = (zeros, ones)
+            if key not in placements:
+                index, inverted = _store_column(stored, zeros, ones)
+                placements[key] = (index, inverted)
+                placements[ones, zeros] = (index, not inverted)
+            index, inverted = placements[key]
+            bit = f"{word}({index})"
+            parts.append(f"(not {bit})" if inverted else bit)
         fields[item.name] = parts
 
     # Stored index zero is the rightmost bit in the VHDL word.
-    columns = [format(ones, f"0{period}b") for _, ones in reversed(stored)]
+    columns = []
+    for zeros, ones in reversed(stored):
+        # A cycle remains unconstrained unless at least one consumer needs it.
+        care = format(zeros | ones, f"0{period}b")
+        values = format(ones, f"0{period}b")
+        columns.append(
+            "".join(
+                bit if used == "1" else "-"
+                for bit, used in zip(values, care, strict=True)
+            )
+        )
     rows = ["".join(row) for row in zip(*columns, strict=True)]
     return CompressedColumns(rows, fields)
 
@@ -442,7 +478,15 @@ class LocalControlTable:
     ) -> None:
         if not self.items:
             return
-        if self.compressed is None:
+        if self.compressed is None and all(
+            item.registered == self.items[0].registered for item in self.items
+        ):
+            # A uniform timing domain already provides the complete logical
+            # word; do not split it into adjacent slices just to join it again.
+            expression = self.prefix + (
+                "control_word_reg" if self.items[0].registered else "control_word"
+            )
+        elif self.compressed is None:
             high = sum(item.bits for item in self.items) - 1
             parts = []
             for item in self.items:
@@ -508,7 +552,8 @@ def declarations(
     )
     common.write(f, 1, f"constant {prefix}control_rom : {prefix}control_rom_type := (")
     for time, word in enumerate(rows):
-        common.write(f, 2, f'{time} => "{word}",')
+        if word != "-" * width:
+            common.write(f, 2, f'{time} => "{word}",')
     common.write(f, 2, "others => (others => '-')")
     common.write(f, 1, ");")
     if any(not item.registered for item in controls):

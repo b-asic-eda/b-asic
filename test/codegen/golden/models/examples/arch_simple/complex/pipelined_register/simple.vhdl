@@ -109,7 +109,7 @@ architecture rtl of simple is
     constant control_rom : control_rom_type := (
         0 => "00",
         1 => "10",
-        2 => "01",
+        2 => "-1",
         3 => "10",
         4 => "00",
         others => (others => '-')
