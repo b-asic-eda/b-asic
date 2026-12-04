@@ -5,6 +5,7 @@ Contains a GUI class for drag buttons.
 """
 
 from collections.abc import Sequence
+from math import ceil
 from typing import TYPE_CHECKING
 
 from qtpy.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
@@ -77,6 +78,7 @@ class DragButton(QPushButton):
     ) -> None:
         self.name = operation.name or operation.graph_id
         self._ports: list[PortButton] = []
+        self._sfg_port_margin = PORTHEIGHT
         self.show_name = show_name
         self._window = window
         self.operation = operation
@@ -334,24 +336,63 @@ class DragButton(QPushButton):
         current = self.operation
         if not isinstance(current, SFG):
             return
-        max_ports = max(current.input_count, current.output_count)
-        self.setFixedHeight(
-            max(MINBUTTONSIZE, max_ports * PORTHEIGHT + (max_ports - 1) * GAP)
-        )
+        self._size_sfg_interface()
         proxy = self.graphicsProxyWidget()
         if proxy is not None:
             proxy.resize(self.width(), self.height())
+            proxy.setTransformOriginPoint(proxy.boundingRect().center())
             proxy.update()
         for port in self._ports:
             port.setVisible(True)
             port.update()
         self._position_ports()
+        self._position_label()
         self.update()
         self._window._scene.update()
         self._window._invalidate_sfg(self)
         self._window._update()
         if defer:
             QTimer.singleShot(0, self._refresh_sfg_interface_items)
+
+    def _size_sfg_interface(self) -> None:
+        """Fit boundary names and the central glyph inside an SFG box."""
+        if not isinstance(self.operation, SFG):
+            return
+        widths = [0.0, 0.0]
+        label_height = 0.0
+        for terminal in self._ports:
+            incoming = isinstance(terminal.port, InputPort)
+            operations = (
+                self.operation.input_operations
+                if incoming
+                else self.operation.output_operations
+            )
+            terminal.set_port_name(operations[terminal.port.index].name)
+            if terminal.name_label.text():
+                bounds = terminal.name_label.boundingRect()
+                side = 0 if incoming else 1
+                widths[side] = max(widths[side], bounds.width())
+                label_height = max(label_height, bounds.height())
+
+        max_ports = max(self.operation.input_count, self.operation.output_count)
+        row_spacing = max(PORTHEIGHT + GAP, GRID * ceil(label_height / GRID))
+        self._sfg_port_margin = max(PORTHEIGHT, GRID * ceil(label_height / (2 * GRID)))
+        height = max(
+            MINBUTTONSIZE,
+            2 * self._sfg_port_margin + max(0, max_ports - 1) * row_spacing,
+        )
+        width = MINBUTTONSIZE
+        if any(widths):
+            width = GRID * ceil((2 * max(widths) + MINBUTTONSIZE + 12) / GRID)
+        proxy = self.graphicsProxyWidget()
+        if proxy is not None:
+            proxy.setMinimumSize(0, 0)
+            proxy.setMaximumSize(width, height)
+            proxy.setMinimumSize(width, height)
+            proxy.resize(width, height)
+        self.setFixedSize(width, height)
+        if self._symbol is not None:
+            self._symbol.setPos(width / 2, height / 2)
 
     def _refresh_sfg_interface_items(self) -> None:
         """Refresh newly parented Qt scene items after the native resize pass."""
@@ -560,6 +601,8 @@ class DragButton(QPushButton):
             self._symbol.refresh_theme()
         if self._reflection_marker is not None:
             self._reflection_marker.setPen(QPen(current_theme().border, 1.5))
+        for port in self._ports:
+            port.name_label.setBrush(current_theme().text)
 
     def is_flipped(self) -> bool:
         """Return True if the button is flipped (inputs to the right)."""
@@ -659,6 +702,7 @@ class DragButton(QPushButton):
             self._symbol.setRotation(-self._rotation)
         for port in (*self.operation.inputs, *self.operation.outputs):
             self._ports.append(PortButton("", self, port))
+        self._size_sfg_interface()
         self._position_ports()
 
     def _position_ports(self) -> None:
@@ -676,13 +720,19 @@ class DragButton(QPushButton):
                 if len(ports) == 1:
                     y = self.height() / 2
                 else:
-                    y = PORTHEIGHT + (
-                        self.height() - 2 * PORTHEIGHT
-                    ) * port.port.index / (len(ports) - 1)
+                    margin = (
+                        self._sfg_port_margin
+                        if isinstance(self.operation, SFG)
+                        else PORTHEIGHT
+                    )
+                    y = margin + (self.height() - 2 * margin) * port.port.index / (
+                        len(ports) - 1
+                    )
                 y = GRID * round(y / GRID)
                 left = isinstance(port.port, InputPort) != self.is_flipped()
                 port.set_outward_direction(-1 if left else 1)
                 port.setPos(-PORT_STUB if left else self.width() + PORT_STUB, y)
+                port.position_name()
         self._position_reflection_marker()
         for port in self._ports:
             port.moved.emit()

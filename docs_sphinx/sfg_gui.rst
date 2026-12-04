@@ -59,6 +59,10 @@ older graphs: drag a node or apply **Automatic layout** to align them to this gr
 
 Ports appear as connection points outside each operation box. Click a port to
 start a wire, then click a compatible port to connect it, or drag between ports.
+Nested SFG boxes show the names of their boundary Input and Output operations
+beside the corresponding ports and grow to fit them. Unnamed ports have no label;
+hover over any port to see its direction and index. Use **SFG port names** in the
+View menu to hide or show these labels independently of operation names.
 Click anywhere along a signal to start a branch at that point, then click an
 input port, or drag from the signal to the input. You can also start at an
 unconnected input and finish on a signal. Junction dots mark the selected
@@ -120,14 +124,15 @@ moving the obstruction restores normal routing.
 
 Select operations and press **R** to rotate clockwise by 90 degrees, or
 **Shift+R** to rotate counterclockwise. Rotation is also available in the Edit
-menu and an operation's context menu. Labels stay upright, and saved graphs
+menu and an operation's context menu. Operation labels stay upright, while SFG
+port names turn with their boxes. Saved graphs
 retain rotation as well as position and flip state.
 
 Choose **Flip horizontal** or **Flip vertical** in the Edit menu to mirror each
 selected operation left/right or top/bottom about its own center. Both actions
 have shortcuts **H** and **V**, respectively, and are also available in an
 operation's context menu. The axes follow the canvas,
-including for rotated operations; symbols and labels remain upright. Flips
+including for rotated operations; symbols and operation labels remain upright. Flips
 are preserved when saving and loading graphs.
 
 Operation symbols

@@ -17,6 +17,8 @@ from qtpy.QtWidgets import (
     QVBoxLayout,
 )
 
+from b_asic.special_operations import Input, Output
+
 
 class PropertiesWindow(QDialog):
     def __init__(self, operation, main_window) -> None:
@@ -147,6 +149,7 @@ class PropertiesWindow(QDialog):
         self._window._logger.info(
             "Saving properties of operation: %s", self.operation.name
         )
+        name_changed = self.operation.operation.name != self._edit_name.text()
         self.operation.name = self._edit_name.text()
         self.operation.operation.name = self._edit_name.text()
         self.operation.label.setPlainText(self.operation.name)
@@ -178,4 +181,6 @@ class PropertiesWindow(QDialog):
             }
         )
 
+        if name_changed and isinstance(self.operation.operation, (Input, Output)):
+            self._window._sync_expanded_sfg_interface()
         self.reject()

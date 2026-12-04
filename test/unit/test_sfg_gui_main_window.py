@@ -6,12 +6,14 @@ from graphviz import Digraph
 
 pytest.importorskip("qtpy.QtWidgets", exc_type=ImportError)
 
-from qtpy.QtCore import QSettings, Qt, QThread
+from qtpy.QtCore import QRectF, QSettings, Qt, QThread
+from qtpy.QtGui import QImage, QPainter
 from qtpy.QtWidgets import QDialog, QPushButton
 
 from b_asic.data_type import NumRepresentation
 from b_asic.port import InputPort, OutputPort
 from b_asic.quantization import OverflowMode, QuantizationMode
+from b_asic.sfg import SFG
 from b_asic.sfg_gui import main_window
 from b_asic.sfg_gui.main_window import SFGMainWindow
 from b_asic.sfg_gui.simulation_worker import SimulationWorker
@@ -174,6 +176,109 @@ def test_nested_sfg_can_be_expanded_and_closed(sfg_window, sfg_two_tap_fir, qtbo
 
     assert button.operation.input_count == sfg_two_tap_fir.input_count
     assert button.operation.output_count == sfg_two_tap_fir.output_count
+
+
+def test_nested_sfg_port_names_fit_flip_and_toggle(sfg_window):
+    source = Input(name="a_very_long_input_name")
+    graph = SFG([source], [SFGOutput(source, name="result"), SFGOutput(source)])
+    sfg_window.add_operation(graph)
+    button = sfg_window._drag_buttons[graph]
+    inputs = [p for p in button.port_list if isinstance(p.port, InputPort)]
+    outputs = [p for p in button.port_list if isinstance(p.port, OutputPort)]
+    assert [p.name_label.text() for p in inputs + outputs] == [
+        "a_very_long_input_name",
+        "result",
+        "",
+    ]
+    assert "Input 0 (a_very_long_input_name)" in inputs[0].toolTip()
+    assert "Output 1:" in outputs[1].toolTip()
+    proxy = button.graphicsProxyWidget()
+    symbol_rect = button._symbol.mapRectToItem(proxy, button._symbol.boundingRect())
+
+    for flipped in (False, True):
+        if flipped:
+            button.flip_horizontal()
+        for port in (inputs[0], outputs[0]):
+            rect = port.name_label.mapRectToItem(proxy, port.name_label.boundingRect())
+            assert proxy.boundingRect().contains(rect)
+            assert not rect.intersects(symbol_rect)
+            assert (rect.center().x() < symbol_rect.center().x()) == (
+                isinstance(port.port, InputPort) != flipped
+            )
+
+    def render_label():
+        bounds = inputs[0].name_label.sceneBoundingRect()
+        image = QImage(
+            int(bounds.width()) + 2, int(bounds.height()) + 2, QImage.Format_ARGB32
+        )
+        image.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(image)
+        sfg_window._scene.render(
+            painter, QRectF(image.rect()), bounds.adjusted(-1, -1, 1, 1)
+        )
+        painter.end()
+        return image
+
+    before = render_label()
+    old_size = button.size()
+    sfg_window._check_show_port_names.setChecked(False)
+    assert not inputs[0].name_label.isVisible()
+    assert render_label() != before
+    assert button.size() == old_size
+    sfg_window.add_operation(SFG([source], [SFGOutput(source, name="another")]))
+    new_button = list(sfg_window._drag_buttons.values())[-1]
+    assert not new_button.port_list[0].name_label.isVisible()
+    sfg_window._check_show_port_names.setChecked(True)
+    assert inputs[0].name_label.isVisible()
+    assert new_button.port_list[0].name_label.isVisible()
+    assert not outputs[1].name_label.isVisible()
+
+
+def test_expanded_sfg_port_rename_updates_label_and_size(sfg_window, qtbot):
+    source = Input(name="x")
+    graph = SFG([source], [SFGOutput(source, name="y")])
+    sfg_window.add_operation(graph)
+    button = sfg_window._drag_buttons[graph]
+    outside = Input()
+    sfg_window.add_operation(outside, position=(-300, 72))
+    sfg_window._connect_button(
+        sfg_window._drag_buttons[outside].port_list[0], button.port_list[0]
+    )
+    arrow = next(iter(sfg_window._arrow_ports))
+    initial_width = button.width()
+    qtbot.mouseDClick(button, Qt.MouseButton.LeftButton)
+    expanded = sfg_window._expanded_sfg_windows[button]
+    input_button = next(
+        child
+        for child in expanded._drag_buttons.values()
+        if isinstance(child.operation, Input)
+    )
+    input_button.show_properties_window()
+    properties = input_button._properties_window
+    properties._edit_name.setText("renamed_to_a_much_longer_input")
+    properties.save_properties()
+    port = button.port_list[0]
+    assert port.name_label.text() == "renamed_to_a_much_longer_input"
+    assert "renamed_to_a_much_longer_input" in port.toolTip()
+    assert button.width() > initial_width
+    assert arrow.destination_port_button is port
+    assert arrow.signal.destination is port.port
+    assert arrow.path().currentPosition() == port.anchor()
+
+
+def test_multiline_sfg_port_names_fit_without_overlap(sfg_window):
+    source = Input(name="first\nsecond\nthird\nfourth")
+    other = Input(name="other")
+    graph = SFG([source, other], [SFGOutput(source)])
+    sfg_window.add_operation(graph)
+    button = sfg_window._drag_buttons[graph]
+    proxy = button.graphicsProxyWidget()
+    labels = [
+        port.name_label.mapRectToItem(proxy, port.name_label.boundingRect())
+        for port in button.port_list[:2]
+    ]
+    assert all(proxy.boundingRect().contains(rect) for rect in labels)
+    assert not labels[0].intersects(labels[1])
 
 
 def test_expanded_sfg_retains_removed_operation_after_reopen(
