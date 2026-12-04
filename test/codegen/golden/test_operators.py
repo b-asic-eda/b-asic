@@ -38,7 +38,6 @@ FIXED_FORMATS = {
         quantization_mode=QuantizationMode.MAGNITUDE_TRUNCATION,
         overflow_mode=OverflowMode.SATURATION,
     ),
-    "u3_5": DataType((3, 5), is_signed=False),
     "cq2_6": DataType((2, 6), is_complex=True),
 }
 REAL_FIXED = tuple(name for name, dt in FIXED_FORMATS.items() if not dt.is_complex)
