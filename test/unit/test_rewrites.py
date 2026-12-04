@@ -4,6 +4,7 @@ import logging
 from collections import Counter
 from itertools import permutations
 
+import numpy as np
 import pytest
 
 from b_asic import (
@@ -1382,7 +1383,7 @@ def test_multiplier_orders_respect_repeated_boundary_bindings(swap_left, swap_ri
     assert result.evaluate(2, 3, 7) == graph.evaluate(2, 3, 7) == -8
 
 
-def test_multiplier_order_can_be_selected_by_a_guard():
+def test_multiplier_order_can_be_selected_by_a_guard(monkeypatch):
     rule = RewriteRule.from_builders(
         "test.constant_factor",
         inputs=("a", "b"),
@@ -1393,10 +1394,52 @@ def test_multiplier_order_can_be_selected_by_a_guard():
     source = Input()
     graph = SFG([source], [Output(Multiplication(source, Constant(3)))])
 
+    snapshots = []
+    snapshot = rewrites._snapshot
+
+    def record_snapshot(operations):
+        snapshots.append(tuple(operations))
+        return snapshot(operations)
+
+    monkeypatch.setattr(rewrites, "_snapshot", record_snapshot)
     (match,) = graph.find_rewrites(rule)
 
+    assert len(snapshots) == 1
     assert isinstance(match.inputs["a"].operation, Constant)
     assert graph.apply_rewrites(match).evaluate(7) == 21
+
+
+def test_array_parameter_shape_affects_matching_and_staleness():
+    def pattern(x):
+        node = Negation(x)
+        node.set_param("weights", np.ones(2))
+        return node
+
+    rule = RewriteRule.from_builders(
+        "test.weights", inputs=("x",), pattern=pattern, replacement=Negation
+    )
+    graph = rule.pattern
+    (match,) = graph.find_rewrites(rule)
+    match.anchor.set_param("weights", np.ones((1, 2)))
+
+    assert graph.find_rewrites(rule) == []
+    with pytest.raises(ValueError, match="stale"):
+        graph.apply_rewrites(match)
+
+
+def test_scoped_search_keeps_order_and_checks_external_consumers():
+    source = Input()
+    inner = [Negation(source) for _ in range(4)]
+    graph = SFG(
+        [source], [Output(Negation(node)) for node in inner] + [Output(inner[0])]
+    )
+    rule = "arithmetic.double_negation"
+    region = graph.find_by_type(Negation)
+    expected = [match.anchor for match in graph.find_rewrites(rule)]
+    assert len(expected) == 3
+
+    matches = graph.find_rewrites(rule, within=reversed(region))
+    assert [match.anchor for match in matches] == expected
 
 
 @pytest.mark.parametrize(
