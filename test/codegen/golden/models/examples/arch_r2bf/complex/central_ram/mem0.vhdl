@@ -15,9 +15,7 @@ entity mem0 is
     port (
         clk : in std_logic;
         en : in std_logic;
-        ctrl_write_adr_0 : in unsigned(0 downto 0);
         ctrl_write_en_0 : in std_logic;
-        ctrl_read_adr_0 : in unsigned(0 downto 0);
         ctrl_forward : in std_logic;
         p_0_in : in complex;
         p_0_out : out complex
@@ -26,6 +24,8 @@ end entity mem0;
 
 architecture rtl of mem0 is
 
+    constant ctrl_write_adr_0 : unsigned(0 downto 0) := "0";
+    constant ctrl_read_adr_0 : unsigned(0 downto 0) := "0";
     -- HDL memory description
     type mem_type is array(0 to 0) of complex;
     signal memory : mem_type := (others => (re => (others => '0'), im => (others => '0')));

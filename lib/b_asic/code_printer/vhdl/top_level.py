@@ -72,6 +72,7 @@ def architecture(
     enable_pin: bool = True,
     controls: dict[str, list[control.Control]] | None = None,
     streams: list[streaming.Endpoint] | None = None,
+    external_schedule_counter: bool = True,
 ) -> None:
     controls = controls or {}
     unfolded = arch.memory_schedule_time != arch.schedule_time
@@ -100,6 +101,7 @@ def architecture(
             f,
             dt,
             include_schedule_counter=mem.entity_name not in controls,
+            external_schedule_counter=external_schedule_counter,
             control_ports=[
                 (item.port, item.vhdl_type)
                 for item in controls.get(mem.entity_name, [])
@@ -109,6 +111,19 @@ def architecture(
     arch.write_signal_declarations(f, dt)
     if streams:
         streaming.declarations(f, streams, dt)
+    pe_mux_info, mem_mux_info = _collect_mux_info(arch)
+    if controls:
+        controls = dict(controls)
+        controls[""] = control.mux_controls(
+            arch.memory_schedule_time,
+            [mux for mux in pe_mux_info if mux[0].entity_name in controls],
+            [mux for mux in mem_mux_info if mux[0].entity_name in controls],
+            multiplexer_control_registered,
+        )
+    local_pe_muxes = [mux for mux in pe_mux_info if mux[0].entity_name not in controls]
+    local_mem_muxes = [
+        mux for mux in mem_mux_info if mux[0].entity_name not in controls
+    ]
     all_controls = [item for items in controls.values() for item in items]
     if unfolded:
         pe_controls = [
@@ -139,10 +154,9 @@ def architecture(
         )
 
     # Fetch information about multiplexers needed and declare control signals for them
-    pe_mux_info, mem_mux_info = _collect_mux_info(arch)
-    if not controls:
+    if local_pe_muxes or local_mem_muxes:
         _write_mux_control_signal_declarations(
-            f, pe_mux_info, mem_mux_info, multiplexer_control_registered
+            f, local_pe_muxes, local_mem_muxes, multiplexer_control_registered
         )
 
     common.write(f, 0, "begin", end="\n\n")
@@ -172,6 +186,7 @@ def architecture(
             f,
             en_sig=en_sig,
             include_schedule_counter=mem.entity_name not in controls,
+            external_schedule_counter=external_schedule_counter,
             schedule_counter=memory_counter,
             control_ports=[
                 (item.port, control.port_signal(item))
@@ -197,12 +212,12 @@ def architecture(
         common.blank(f)
 
     # Generate control signals for multiplexers and then connect the top-level
-    if not controls:
+    if local_pe_muxes or local_mem_muxes:
         _write_mux_control_signals(
             f,
             arch.memory_schedule_time,
-            pe_mux_info,
-            mem_mux_info,
+            local_pe_muxes,
+            local_mem_muxes,
             multiplexer_control_registered,
             en_sig,
             enable_pin or bool(streams),

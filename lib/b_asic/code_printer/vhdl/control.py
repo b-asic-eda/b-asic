@@ -27,6 +27,30 @@ class Control:
     values: list[str]
     registered: bool = False
 
+    @property
+    def constant_value(self) -> str | None:
+        """Return the sole scheduled word, ignoring unconstrained cycles."""
+        words = set(self.values) - {"-" * self.bits}
+        if len(words) > 1:
+            return None
+        return next(iter(words), "0" * self.bits)
+
+
+def dynamic_controls(controls: list[Control]) -> list[Control]:
+    return [item for item in controls if item.constant_value is None]
+
+
+def local_constants(f: TextIO, controls) -> None:
+    for item in controls:
+        value = item.constant_value
+        if value is not None:
+            quote = "'" if item.vhdl_type == "std_logic" else '"'
+            common.write(
+                f,
+                1,
+                f"constant {item.port} : {item.vhdl_type} := {quote}{value}{quote};",
+            )
+
 
 def _encode(value, bits: int, frac_bits: int) -> str:
     if isinstance(value, bool):

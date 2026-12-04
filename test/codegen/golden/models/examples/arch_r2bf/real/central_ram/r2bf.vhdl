@@ -28,10 +28,6 @@ architecture rtl of r2bf is
             en : in std_logic;
             schedule_cnt : in unsigned(0 downto 0);
             is_add : in std_logic;
-            mul_j : in std_logic;
-            in0_scale : in signed(0 downto 0);
-            in1_scale : in signed(0 downto 0);
-            out0_scale : in signed(0 downto 0);
             p_0_in : in signed(15 downto 0);
             p_1_in : in signed(15 downto 0);
             p_0_out : out signed(15 downto 0)
@@ -62,9 +58,7 @@ architecture rtl of r2bf is
         port (
             clk : in std_logic;
             en : in std_logic;
-            ctrl_write_adr_0 : in unsigned(0 downto 0);
             ctrl_write_en_0 : in std_logic;
-            ctrl_read_adr_0 : in unsigned(0 downto 0);
             ctrl_forward : in std_logic;
             p_0_in : in signed(15 downto 0);
             p_0_out : out signed(15 downto 0)
@@ -75,9 +69,7 @@ architecture rtl of r2bf is
         port (
             clk : in std_logic;
             en : in std_logic;
-            ctrl_write_adr_0 : in unsigned(0 downto 0);
             ctrl_write_en_0 : in std_logic;
-            ctrl_read_adr_0 : in unsigned(0 downto 0);
             ctrl_forward : in std_logic;
             p_0_in : in signed(15 downto 0);
             p_0_out : out signed(15 downto 0)
@@ -107,25 +99,17 @@ architecture rtl of r2bf is
     signal schedule_cnt : unsigned(0 downto 0) := (others => '0');
 
     -- Control signals
-    type control_rom_type is array (0 to 1) of std_logic_vector(13 downto 0);
+    type control_rom_type is array (0 to 1) of std_logic_vector(5 downto 0);
     constant control_rom : control_rom_type := (
-        0 => "000000101-0000",
-        1 => "10000-00001011",
+        0 => "011000",
+        1 => "100111",
         others => (others => '-')
     );
-    signal control_word : std_logic_vector(13 downto 0);
-    alias addsub0_is_add : std_logic is control_word(13);
-    alias addsub0_mul_j : std_logic is control_word(12);
-    alias addsub0_in0_scale : std_logic_vector(0 downto 0) is control_word(11 downto 11);
-    alias addsub0_in1_scale : std_logic_vector(0 downto 0) is control_word(10 downto 10);
-    alias addsub0_out0_scale : std_logic_vector(0 downto 0) is control_word(9 downto 9);
-    alias mem0_ctrl_write_adr_0 : std_logic_vector(0 downto 0) is control_word(8 downto 8);
-    alias mem0_ctrl_write_en_0 : std_logic is control_word(7);
-    alias mem0_ctrl_read_adr_0 : std_logic_vector(0 downto 0) is control_word(6 downto 6);
-    alias mem0_ctrl_forward : std_logic is control_word(5);
-    alias mem1_ctrl_write_adr_0 : std_logic_vector(0 downto 0) is control_word(4 downto 4);
-    alias mem1_ctrl_write_en_0 : std_logic is control_word(3);
-    alias mem1_ctrl_read_adr_0 : std_logic_vector(0 downto 0) is control_word(2 downto 2);
+    signal control_word : std_logic_vector(5 downto 0);
+    alias addsub0_is_add : std_logic is control_word(5);
+    alias mem0_ctrl_write_en_0 : std_logic is control_word(4);
+    alias mem0_ctrl_forward : std_logic is control_word(3);
+    alias mem1_ctrl_write_en_0 : std_logic is control_word(2);
     alias mem1_ctrl_forward : std_logic is control_word(1);
     alias addsub0_1_sel : std_logic_vector(0 downto 0) is control_word(0 downto 0);
 
@@ -138,10 +122,6 @@ begin
             en => en,
             schedule_cnt => schedule_cnt,
             is_add => addsub0_is_add,
-            mul_j => addsub0_mul_j,
-            in0_scale => signed(addsub0_in0_scale),
-            in1_scale => signed(addsub0_in1_scale),
-            out0_scale => signed(addsub0_out0_scale),
             p_0_in => addsub0_0_in,
             p_1_in => addsub0_1_in,
             p_0_out => addsub0_0_out
@@ -169,9 +149,7 @@ begin
         port map (
             clk => clk,
             en => en,
-            ctrl_write_adr_0 => unsigned(mem0_ctrl_write_adr_0),
             ctrl_write_en_0 => mem0_ctrl_write_en_0,
-            ctrl_read_adr_0 => unsigned(mem0_ctrl_read_adr_0),
             ctrl_forward => mem0_ctrl_forward,
             p_0_in => mem0_0_in,
             p_0_out => mem0_0_out
@@ -181,9 +159,7 @@ begin
         port map (
             clk => clk,
             en => en,
-            ctrl_write_adr_0 => unsigned(mem1_ctrl_write_adr_0),
             ctrl_write_en_0 => mem1_ctrl_write_en_0,
-            ctrl_read_adr_0 => unsigned(mem1_ctrl_read_adr_0),
             ctrl_forward => mem1_ctrl_forward,
             p_0_in => mem1_0_in,
             p_0_out => mem1_0_out
