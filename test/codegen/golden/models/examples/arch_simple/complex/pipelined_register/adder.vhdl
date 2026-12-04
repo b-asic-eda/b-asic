@@ -16,10 +16,6 @@ entity adder is
         clk : in std_logic;
         en : in std_logic;
         schedule_cnt : in unsigned(2 downto 0);
-        mul_j : in std_logic;
-        in0_scale : in signed(0 downto 0);
-        in1_scale : in signed(0 downto 0);
-        out0_scale : in signed(0 downto 0);
         p_0_in : in complex;
         p_1_in : in complex;
         p_0_out : out complex
@@ -28,6 +24,10 @@ end entity adder;
 
 architecture rtl of adder is
 
+    constant mul_j : std_logic := '0';
+    constant in0_scale : signed(0 downto 0) := "0";
+    constant in1_scale : signed(0 downto 0) := "0";
+    constant out0_scale : signed(0 downto 0) := "0";
     -- Pipeline, operand, and control signals
     signal op_0 : complex;
     signal op_1 : complex;

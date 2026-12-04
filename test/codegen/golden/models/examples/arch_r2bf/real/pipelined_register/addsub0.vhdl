@@ -15,10 +15,6 @@ entity addsub0 is
         en : in std_logic;
         schedule_cnt : in unsigned(0 downto 0);
         is_add : in std_logic;
-        mul_j : in std_logic;
-        in0_scale : in signed(0 downto 0);
-        in1_scale : in signed(0 downto 0);
-        out0_scale : in signed(0 downto 0);
         p_0_in : in signed(15 downto 0);
         p_1_in : in signed(15 downto 0);
         p_0_out : out signed(15 downto 0)
@@ -27,6 +23,10 @@ end entity addsub0;
 
 architecture rtl of addsub0 is
 
+    constant mul_j : std_logic := '0';
+    constant in0_scale : signed(0 downto 0) := "0";
+    constant in1_scale : signed(0 downto 0) := "0";
+    constant out0_scale : signed(0 downto 0) := "0";
     -- Pipeline, operand, and control signals
     signal op_0 : signed(15 downto 0);
     signal op_1 : signed(15 downto 0);

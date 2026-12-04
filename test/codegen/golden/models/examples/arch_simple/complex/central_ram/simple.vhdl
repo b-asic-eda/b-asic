@@ -31,10 +31,6 @@ architecture rtl of simple is
             clk : in std_logic;
             en : in std_logic;
             schedule_cnt : in unsigned(2 downto 0);
-            mul_j : in std_logic;
-            in0_scale : in signed(0 downto 0);
-            in1_scale : in signed(0 downto 0);
-            out0_scale : in signed(0 downto 0);
             p_0_in : in complex;
             p_1_in : in complex;
             p_0_out : out complex
@@ -57,7 +53,6 @@ architecture rtl of simple is
             clk : in std_logic;
             en : in std_logic;
             schedule_cnt : in unsigned(2 downto 0);
-            value : in signed(2 downto 0);
             p_0_in : in complex;
             p_0_out : out complex
         );
@@ -78,9 +73,7 @@ architecture rtl of simple is
         port (
             clk : in std_logic;
             en : in std_logic;
-            ctrl_write_adr_0 : in unsigned(0 downto 0);
             ctrl_write_en_0 : in std_logic;
-            ctrl_read_adr_0 : in unsigned(0 downto 0);
             ctrl_forward : in std_logic;
             p_0_in : in complex;
             p_0_out : out complex
@@ -110,24 +103,17 @@ architecture rtl of simple is
     signal schedule_cnt : unsigned(2 downto 0) := (others => '0');
 
     -- Control signals
-    type control_rom_type is array (0 to 7) of std_logic_vector(12 downto 0);
+    type control_rom_type is array (0 to 7) of std_logic_vector(3 downto 0);
     constant control_rom : control_rom_type := (
-        0 => "00000110101-0",
-        1 => "0000011-0000-",
-        2 => "00000110100-1",
-        3 => "0000011-000--",
-        4 => "0000011-0001-",
+        0 => "11-0",
+        1 => "000-",
+        2 => "10-1",
+        3 => "00--",
+        4 => "001-",
         others => (others => '-')
     );
-    signal control_word : std_logic_vector(12 downto 0);
-    alias adder_mul_j : std_logic is control_word(12);
-    alias adder_in0_scale : std_logic_vector(0 downto 0) is control_word(11 downto 11);
-    alias adder_in1_scale : std_logic_vector(0 downto 0) is control_word(10 downto 10);
-    alias adder_out0_scale : std_logic_vector(0 downto 0) is control_word(9 downto 9);
-    alias mult_value : std_logic_vector(2 downto 0) is control_word(8 downto 6);
-    alias mem0_ctrl_write_adr_0 : std_logic_vector(0 downto 0) is control_word(5 downto 5);
-    alias mem0_ctrl_write_en_0 : std_logic is control_word(4);
-    alias mem0_ctrl_read_adr_0 : std_logic_vector(0 downto 0) is control_word(3 downto 3);
+    signal control_word : std_logic_vector(3 downto 0);
+    alias mem0_ctrl_write_en_0 : std_logic is control_word(3);
     alias mem0_ctrl_forward : std_logic is control_word(2);
     alias adder_1_sel : std_logic_vector(0 downto 0) is control_word(1 downto 1);
     alias mem0_0_sel : std_logic_vector(0 downto 0) is control_word(0 downto 0);
@@ -140,10 +126,6 @@ begin
             clk => clk,
             en => en,
             schedule_cnt => schedule_cnt,
-            mul_j => adder_mul_j,
-            in0_scale => signed(adder_in0_scale),
-            in1_scale => signed(adder_in1_scale),
-            out0_scale => signed(adder_out0_scale),
             p_0_in => adder_0_in,
             p_1_in => adder_1_in,
             p_0_out => adder_0_out
@@ -164,7 +146,6 @@ begin
             clk => clk,
             en => en,
             schedule_cnt => schedule_cnt,
-            value => signed(mult_value),
             p_0_in => mult_0_in,
             p_0_out => mult_0_out
         );
@@ -183,9 +164,7 @@ begin
         port map (
             clk => clk,
             en => en,
-            ctrl_write_adr_0 => unsigned(mem0_ctrl_write_adr_0),
             ctrl_write_en_0 => mem0_ctrl_write_en_0,
-            ctrl_read_adr_0 => unsigned(mem0_ctrl_read_adr_0),
             ctrl_forward => mem0_ctrl_forward,
             p_0_in => mem0_0_in,
             p_0_out => mem0_0_out

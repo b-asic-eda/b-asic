@@ -31,10 +31,6 @@ architecture rtl of first_order_iir is
             clk : in std_logic;
             en : in std_logic;
             schedule_cnt : in unsigned(1 downto 0);
-            mul_j : in std_logic;
-            in0_scale : in signed(0 downto 0);
-            in1_scale : in signed(0 downto 0);
-            out0_scale : in signed(0 downto 0);
             p_0_in : in complex;
             p_1_in : in complex;
             p_0_out : out complex
@@ -78,7 +74,6 @@ architecture rtl of first_order_iir is
         port (
             clk : in std_logic;
             en : in std_logic;
-            ctrl_back_edge : in unsigned(0 downto 0);
             ctrl_output : in unsigned(0 downto 0);
             p_0_in : in complex;
             p_0_out : out complex
@@ -108,20 +103,15 @@ architecture rtl of first_order_iir is
     signal schedule_cnt : unsigned(1 downto 0) := (others => '0');
 
     -- Control signals
-    type control_rom_type is array (0 to 3) of std_logic_vector(64 downto 0);
+    type control_rom_type is array (0 to 3) of std_logic_vector(59 downto 0);
     constant control_rom : control_rom_type := (
-        0 => "00000010010101111101100001100110100010001111011000001000011011110",
-        1 => "0000001101010000010011110011001011101110000100111110111101000--01",
-        2 => "0000001001010111110110000110011010001000111101100000100001101000-",
+        0 => "001001010111110110000110011010001000111101100000100001111110",
+        1 => "00110101000001001111001100101110111000010011111011110100--01",
+        2 => "00100101011111011000011001101000100011110110000010000111000-",
         others => (others => '-')
     );
-    signal control_word_reg : std_logic_vector(64 downto 0) := control_rom(2);
-    alias adder_mul_j : std_logic is control_word_reg(64);
-    alias adder_in0_scale : std_logic_vector(0 downto 0) is control_word_reg(63 downto 63);
-    alias adder_in1_scale : std_logic_vector(0 downto 0) is control_word_reg(62 downto 62);
-    alias adder_out0_scale : std_logic_vector(0 downto 0) is control_word_reg(61 downto 61);
-    alias mult_value : std_logic_vector(54 downto 0) is control_word_reg(60 downto 6);
-    alias mem0_ctrl_back_edge : std_logic_vector(0 downto 0) is control_word_reg(5 downto 5);
+    signal control_word_reg : std_logic_vector(59 downto 0) := control_rom(2);
+    alias mult_value : std_logic_vector(54 downto 0) is control_word_reg(59 downto 5);
     alias mem0_ctrl_output : std_logic_vector(0 downto 0) is control_word_reg(4 downto 4);
     alias adder_0_sel : std_logic_vector(0 downto 0) is control_word_reg(3 downto 3);
     alias adder_1_sel : std_logic_vector(0 downto 0) is control_word_reg(2 downto 2);
@@ -171,10 +161,6 @@ begin
             clk => clk,
             en => en_internal,
             schedule_cnt => schedule_cnt,
-            mul_j => adder_mul_j,
-            in0_scale => signed(adder_in0_scale),
-            in1_scale => signed(adder_in1_scale),
-            out0_scale => signed(adder_out0_scale),
             p_0_in => adder_0_in,
             p_1_in => adder_1_in,
             p_0_out => adder_0_out
@@ -214,7 +200,6 @@ begin
         port map (
             clk => clk,
             en => en_internal,
-            ctrl_back_edge => unsigned(mem0_ctrl_back_edge),
             ctrl_output => unsigned(mem0_ctrl_output),
             p_0_in => mem0_0_in,
             p_0_out => mem0_0_out

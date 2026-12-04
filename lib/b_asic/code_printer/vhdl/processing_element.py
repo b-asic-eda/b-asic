@@ -58,8 +58,10 @@ def architecture(
     control_cycle: dict[str, int] | None = None,
     pipeline_control_signals: bool = False,
     external_control: bool = False,
+    controls=(),
 ) -> None:
     common.write(f, 0, f"architecture rtl of {pe.entity_name} is", end="\n\n")
+    control.local_constants(f, controls)
     common.write(f, 1, "-- Pipeline, operand, and control signals")
     n_in, n_out = register_split
     _declarative_region_common(

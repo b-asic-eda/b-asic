@@ -16,7 +16,6 @@ entity mult is
         clk : in std_logic;
         en : in std_logic;
         schedule_cnt : in unsigned(2 downto 0);
-        value : in signed(2 downto 0);
         p_0_in : in complex;
         p_0_out : out complex
     );
@@ -24,6 +23,7 @@ end entity mult;
 
 architecture rtl of mult is
 
+    constant value : signed(2 downto 0) := "011";
     -- Pipeline, operand, and control signals
     signal res_overflow_0_reg_0 : complex := (re => (others => '0'), im => (others => '0'));
     signal p_0_in_reg_0 : complex := (re => (others => '0'), im => (others => '0'));

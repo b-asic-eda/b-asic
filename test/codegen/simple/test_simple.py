@@ -46,9 +46,9 @@ def test_simple_centralized_control(tmp_path, arch_simple):
     assert "-- Component interconnect and schedule counter signals" in top_level
     assert "\n\n    -- Centralized control" in top_level
     assert "alias mem0_ctrl_write_en_0 : std_logic is control_word(" in top_level
-    assert "alias mem0_ctrl_write_adr_0 : std_logic_vector(" in top_level
-    assert "ctrl_write_adr_0 => unsigned(mem0_ctrl_write_adr_0)" in top_level
-    assert "mem0_ctrl_write_adr_0 <=" not in top_level
+    assert "ctrl_write_adr_0" not in top_level
+    memory = (tmp_path / "mem0.vhdl").read_text()
+    assert 'constant ctrl_write_adr_0 : unsigned(0 downto 0) := "0";' in memory
     for component in (*arch_simple.processing_elements, *arch_simple.memories):
         code = (tmp_path / f"{component.entity_name}.vhdl").read_text()
         assert "with schedule_cnt select" not in code.lower()
@@ -67,6 +67,49 @@ def test_simple_centralized_control(tmp_path, arch_simple):
             0
         ]
         assert "schedule_cnt" not in instance
+
+
+@pytest.mark.parametrize("registered", [False, True])
+def test_selective_control(tmp_path, arch_simple, registered):
+    printer = VhdlPrinter(DataType(7))
+    printer.print(
+        arch_simple,
+        path=tmp_path,
+        centralize_control=[*arch_simple.memories, "mult"],
+        pipeline_control=registered,
+    )
+    top = (tmp_path / "simple.vhdl").read_text()
+    assert "alias mem0_ctrl_write_en_0 " in top
+    assert "alias mem0_0_sel " in top
+    assert "signal adder_1_sel " in top
+    assert "mult_value" not in top
+    assert (
+        'constant value : signed(2 downto 0) := "011";'
+        in (tmp_path / "mult.vhdl").read_text()
+    )
+
+    # Selecting a unit with only constant controls needs no ROM.
+    for selection in ([], ["mult"]):
+        assert "control_rom" not in printer.print_Architecture(
+            arch_simple, centralize_control=selection
+        )
+
+
+def test_selective_control_local_ram_counter(tmp_path, arch_simple):
+    printer = VhdlPrinter(DataType(7))
+    printer.print(
+        arch_simple,
+        path=tmp_path,
+        centralize_control=["adder"],
+        external_schedule_counter=False,
+    )
+    top = (tmp_path / "simple.vhdl").read_text()
+    assert "alias adder_1_sel " in top
+    assert "signal mem0_0_sel " in top
+    instance = top.split("mem0_inst:", 1)[1].split(");", 1)[0]
+    assert "rst => rst" in instance
+    assert "schedule_cnt" not in instance
+    assert "schedule_cnt_proc" in (tmp_path / "mem0.vhdl").read_text()
 
 
 def test_simple_distributed_control(tmp_path, arch_simple):

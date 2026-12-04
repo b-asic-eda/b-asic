@@ -32,10 +32,6 @@ architecture rtl of r2bf is
             en : in std_logic;
             schedule_cnt : in unsigned(0 downto 0);
             is_add : in std_logic;
-            mul_j : in std_logic;
-            in0_scale : in signed(0 downto 0);
-            in1_scale : in signed(0 downto 0);
-            out0_scale : in signed(0 downto 0);
             p_0_in : in complex;
             p_1_in : in complex;
             p_0_out : out complex
@@ -69,7 +65,6 @@ architecture rtl of r2bf is
             clk : in std_logic;
             en : in std_logic;
             ctrl_back_edge : in unsigned(0 downto 0);
-            ctrl_output : in unsigned(0 downto 0);
             p_0_in : in complex;
             p_0_out : out complex
         );
@@ -79,8 +74,6 @@ architecture rtl of r2bf is
         port (
             clk : in std_logic;
             en : in std_logic;
-            ctrl_back_edge : in unsigned(0 downto 0);
-            ctrl_output : in unsigned(0 downto 0);
             p_0_in : in complex;
             p_0_out : out complex
         );
@@ -109,22 +102,15 @@ architecture rtl of r2bf is
     signal schedule_cnt : unsigned(0 downto 0) := (others => '0');
 
     -- Control signals
-    type control_rom_type is array (0 to 1) of std_logic_vector(9 downto 0);
+    type control_rom_type is array (0 to 1) of std_logic_vector(2 downto 0);
     constant control_rom : control_rom_type := (
-        0 => "1000010001",
-        1 => "0000000000",
+        0 => "111",
+        1 => "000",
         others => (others => '-')
     );
-    signal control_word_reg : std_logic_vector(9 downto 0) := control_rom(1);
-    alias addsub0_is_add : std_logic is control_word_reg(9);
-    alias addsub0_mul_j : std_logic is control_word_reg(8);
-    alias addsub0_in0_scale : std_logic_vector(0 downto 0) is control_word_reg(7 downto 7);
-    alias addsub0_in1_scale : std_logic_vector(0 downto 0) is control_word_reg(6 downto 6);
-    alias addsub0_out0_scale : std_logic_vector(0 downto 0) is control_word_reg(5 downto 5);
-    alias mem0_ctrl_back_edge : std_logic_vector(0 downto 0) is control_word_reg(4 downto 4);
-    alias mem0_ctrl_output : std_logic_vector(0 downto 0) is control_word_reg(3 downto 3);
-    alias mem1_ctrl_back_edge : std_logic_vector(0 downto 0) is control_word_reg(2 downto 2);
-    alias mem1_ctrl_output : std_logic_vector(0 downto 0) is control_word_reg(1 downto 1);
+    signal control_word_reg : std_logic_vector(2 downto 0) := control_rom(1);
+    alias addsub0_is_add : std_logic is control_word_reg(2);
+    alias mem0_ctrl_back_edge : std_logic_vector(0 downto 0) is control_word_reg(1 downto 1);
     alias addsub0_1_sel : std_logic_vector(0 downto 0) is control_word_reg(0 downto 0);
 
     -- Internal signals for pipelined I/O
@@ -171,10 +157,6 @@ begin
             en => en_internal,
             schedule_cnt => schedule_cnt,
             is_add => addsub0_is_add,
-            mul_j => addsub0_mul_j,
-            in0_scale => signed(addsub0_in0_scale),
-            in1_scale => signed(addsub0_in1_scale),
-            out0_scale => signed(addsub0_out0_scale),
             p_0_in => addsub0_0_in,
             p_1_in => addsub0_1_in,
             p_0_out => addsub0_0_out
@@ -205,7 +187,6 @@ begin
             clk => clk,
             en => en_internal,
             ctrl_back_edge => unsigned(mem0_ctrl_back_edge),
-            ctrl_output => unsigned(mem0_ctrl_output),
             p_0_in => mem0_0_in,
             p_0_out => mem0_0_out
         );
@@ -214,8 +195,6 @@ begin
         port map (
             clk => clk,
             en => en_internal,
-            ctrl_back_edge => unsigned(mem1_ctrl_back_edge),
-            ctrl_output => unsigned(mem1_ctrl_output),
             p_0_in => mem1_0_in,
             p_0_out => mem1_0_out
         );

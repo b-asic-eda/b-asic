@@ -82,6 +82,7 @@ def architecture(
     std_logic_vector: bool = False,
     pipeline_control_signals: bool = False,
     external_control: bool = False,
+    controls=(),
 ) -> None:
     """
     Generate the VHDL architecture for a memory-based storage architecture.
@@ -106,6 +107,8 @@ def architecture(
         If True, use std_logic_vector for data signals. If False, use dt.type_str.
     pipeline_control_signals : bool, default: False
         If True, register the control signals.
+    controls : sequence
+        Scheduled controls for this unit; invariant fields are declared locally.
     external_control : bool, default: False
         Receive control signals from the enclosing architecture or generate them locally.
     """
@@ -125,6 +128,7 @@ def architecture(
     )  # Next power-of-two
 
     common.write(f, 0, f"architecture rtl of {memory.entity_name} is", end="\n\n")
+    control.local_constants(f, controls)
 
     #
     # Architecture declarative region begin

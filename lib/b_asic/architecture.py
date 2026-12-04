@@ -1077,13 +1077,20 @@ class Memory(Resource):
         indent: int = 1,
         control_ports=(),
         include_schedule_counter: bool = True,
+        external_schedule_counter: bool = True,
     ) -> None:
         dt = dt.for_resource(self)
         ports = [
             "clk : in std_logic",
             "en : in std_logic",
         ]
-        if include_schedule_counter:
+        if (
+            include_schedule_counter
+            and self._memory_type == "RAM"
+            and not external_schedule_counter
+        ):
+            ports.insert(1, "rst : in std_logic")
+        elif include_schedule_counter:
             ports.append(f"schedule_cnt : in {schedule_time_type(self.schedule_time)}")
         ports += [f"{port} : in {vhdl_type}" for port, vhdl_type in control_ports]
         ports += [
@@ -1126,12 +1133,19 @@ class Memory(Resource):
         control_ports=(),
         include_schedule_counter: bool = True,
         schedule_counter: str = "schedule_cnt",
+        external_schedule_counter: bool = True,
     ) -> None:
         port_mappings = [
             "clk => clk",
             f"en => {en_sig}",
         ]
-        if include_schedule_counter:
+        if (
+            include_schedule_counter
+            and self._memory_type == "RAM"
+            and not external_schedule_counter
+        ):
+            port_mappings.append("rst => rst")
+        elif include_schedule_counter:
             port_mappings.append(f"schedule_cnt => {schedule_counter}")
         port_mappings += [f"{port} => {signal}" for port, signal in control_ports]
         port_mappings += [
