@@ -23,6 +23,8 @@ end entity operator;
 
 architecture rtl of operator is
 
+    constant is_add : std_logic := '1';
+    constant do_addsub : std_logic := '1';
     -- Pipeline, operand, and control signals
     signal res_overflow_0_reg_0 : signed(15 downto 0) := (others => '0');
     signal p_0_in_reg_0 : signed(15 downto 0) := (others => '0');
@@ -31,18 +33,13 @@ architecture rtl of operator is
     signal op_0 : signed(15 downto 0);
     signal op_1 : signed(15 downto 0);
     signal op_2 : signed(15 downto 0);
-    signal is_add : std_logic := '0';
-    signal do_addsub : std_logic := '0';
 
     -- Arithmetic core signals
-    signal mul_res : signed(31 downto 0);
-    signal mul_res_quant : signed(15 downto 0);
-    signal op_b : signed(32 downto 0);
-    signal tmp_res : signed(33 downto 0);
-    signal add_res : signed(32 downto 0);
-    signal res_arith_0 : signed(15 downto 0);
-    signal res_quant_0 : signed(15 downto 0);
+    signal product, accumulator : signed(32 downto 0);
+    signal res_arith_0 : signed(32 downto 0);
+    signal res_quant_0 : signed(20 downto 0);
     signal res_overflow_0 : signed(15 downto 0);
+    signal pos_overflow_0, neg_overflow_0 : std_logic;
 
 begin
 
@@ -61,24 +58,20 @@ begin
     op_0 <= p_0_in_reg_0;
     op_1 <= p_1_in_reg_0;
     op_2 <= p_2_in_reg_0;
-    is_add <= '1';
-
-    do_addsub <= '1';
-
     p_0_out <= res_overflow_0_reg_0;
 
     -- Arithmetic core
-    mul_res <= op_1 * op_2;
-    mul_res_quant <= resize(mul_res, 16);
-    op_b <= resize(mul_res, 33) when is_add = '1' else not resize(mul_res, 33);
-    tmp_res <= (op_0 & '1') + (op_b & not is_add);
-    add_res <= tmp_res(33 downto 1);
-    res_arith_0 <= resize(add_res, res_arith_0'length) when do_addsub = '1' else mul_res_quant;
+    product <= resize(op_1 * op_2, 33);
+    accumulator <= shift_left(resize(op_0, 33), 12) when do_addsub = '1' else (others => '0');
+    res_arith_0 <=
+        accumulator + product when is_add = '1' else accumulator - product;
 
-    -- Quantization of out0: magnitude truncation, no fractional bits removed
-    res_quant_0 <= res_arith_0(15 downto 0);
+    -- Quantization of out0: magnitude truncation
+    res_quant_0 <= res_arith_0(32 downto 12) + (to_signed(0, 20) & res_arith_0(32));
 
     -- Overflow handling of out0: saturation
-    res_overflow_0 <= res_quant_0(15 downto 0);
+    pos_overflow_0 <= '1' when res_quant_0(20 downto 16) /= (4 downto 0 => res_quant_0(15)) and res_quant_0(20) = '0' else '0';
+    neg_overflow_0 <= '1' when res_quant_0(20 downto 16) /= (4 downto 0 => res_quant_0(15)) and res_quant_0(20) = '1' else '0';
+    res_overflow_0 <= to_signed(32767, 16) when pos_overflow_0 = '1' else to_signed(-32768, 16) when neg_overflow_0 = '1' else res_quant_0(15 downto 0);
 
 end architecture rtl;

@@ -1,6 +1,52 @@
+import re
+
+import pytest
+
 from b_asic.code_printer import VhdlPrinter
 from b_asic.code_printer.test import cocotb_test, get_runner
 from b_asic.data_type import DataType
+
+
+@pytest.mark.parametrize("centralized", [False, True])
+@pytest.mark.parametrize("registered", [False, True])
+@pytest.mark.parametrize("override", [False, True])
+def test_registered_sum_scale_timing(
+    tmp_path, arch_r2bf, centralized, registered, override
+):
+    pe = arch_r2bf.resource_from_name("addsub0")
+    for process in pe.processes:
+        process.operation.out0_scale = process.start_time % 2
+
+    options = {
+        "centralize_control": [pe] if centralized else False,
+        "compress_control_columns": False,
+        "pipeline_pe_control": registered,
+    }
+    if override:
+        options["control_cycle"] = {pe.entity_name: {"out0_scale": 0}}
+    printer = VhdlPrinter(DataType(16))
+    printer.print(arch_r2bf, path=tmp_path, **options)
+    if centralized:
+        code = printer.print_Architecture(arch_r2bf, **options)
+        field = "addsub0_out0_scale"
+        rom = "control_rom"
+    else:
+        code = (tmp_path / "addsub0.vhdl").read_text()
+        field = "out0_scale"
+        rom = "local_control_rom"
+
+    # Decode the actual ROM field rather than assuming a column order.
+    alias = re.search(rf"alias {field} : [^;]+ is \w+\((\d+) downto (\d+)\);", code)
+    assert alias is not None
+    high, low = map(int, alias.groups())
+    rows = code.split(f"constant {rom} :", 1)[1].split(");", 1)[0]
+    entries = re.findall(r'(\d+) => "([01-]+)"', rows)
+    assert len(entries) == 2
+    scale_delay = 0 if override else 1
+    for cycle, word in entries:
+        operation_cycle = (int(cycle) + int(registered) - scale_delay) % 2
+        scale_bits = word[len(word) - high - 1 : len(word) - low]
+        assert int(scale_bits, 2) == operation_cycle
 
 
 def test_r2bf_compile(tmp_path, arch_r2bf):

@@ -14,7 +14,6 @@ entity mem0 is
         clk : in std_logic;
         en : in std_logic;
         ctrl_back_edge : in unsigned(0 downto 0);
-        ctrl_output : in unsigned(0 downto 0);
         p_0_in : in signed(15 downto 0);
         p_0_out : out signed(15 downto 0)
     );
@@ -30,38 +29,25 @@ architecture rtl of mem0 is
     -- Back-edge mux select signal
     signal back_edge_mux_sel  : integer range 0 to 1;
 
-    -- Output mux select signal
-    signal out_mux_sel        : integer range 0 to 0;
-
 begin
 
 
     -- Shift register back-edge decoding
     back_edge_mux_sel <= to_integer(ctrl_back_edge);
-
-    -- Multiplexers for shift register
     shift_reg_proc: process(clk)
     begin
         if rising_edge(clk) then
             if en = '1' then
-            -- Default case
-            shift_reg(0) <= p_0_in;
-            case back_edge_mux_sel is
-                when 1 =>
-                    shift_reg(0) <= shift_reg(0);
-                when others => null;
-            end case;
+                shift_reg(0) <= p_0_in;
+                case back_edge_mux_sel is
+                    when 1 =>
+                        shift_reg(0) <= shift_reg(0);
+                    when others => null;
+                end case;
             end if;
         end if;
     end process shift_reg_proc;
 
-    -- Output multiplexer decoding logic
-    out_mux_sel <= to_integer(ctrl_output);
-
-    -- Output multiplexer
-    with out_mux_sel select
-        p_0_out <=
-            shift_reg(0) when 0,
-            (others => '0') when others;
+    p_0_out <= shift_reg(0);
 
 end architecture rtl;

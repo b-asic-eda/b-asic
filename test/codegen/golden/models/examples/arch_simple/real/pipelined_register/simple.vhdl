@@ -27,10 +27,6 @@ architecture rtl of simple is
             clk : in std_logic;
             en : in std_logic;
             schedule_cnt : in unsigned(2 downto 0);
-            mul_j : in std_logic;
-            in0_scale : in signed(0 downto 0);
-            in1_scale : in signed(0 downto 0);
-            out0_scale : in signed(0 downto 0);
             p_0_in : in signed(15 downto 0);
             p_1_in : in signed(15 downto 0);
             p_0_out : out signed(15 downto 0)
@@ -52,7 +48,6 @@ architecture rtl of simple is
             clk : in std_logic;
             en : in std_logic;
             schedule_cnt : in unsigned(2 downto 0);
-            value : in signed(2 downto 0);
             p_0_in : in signed(15 downto 0);
             p_0_out : out signed(15 downto 0)
         );
@@ -73,7 +68,6 @@ architecture rtl of simple is
             clk : in std_logic;
             en : in std_logic;
             ctrl_back_edge : in unsigned(0 downto 0);
-            ctrl_output : in unsigned(0 downto 0);
             p_0_in : in signed(15 downto 0);
             p_0_out : out signed(15 downto 0)
         );
@@ -101,26 +95,20 @@ architecture rtl of simple is
 
     signal schedule_cnt : unsigned(2 downto 0) := (others => '0');
 
+    signal mem0_ctrl_back_edge : std_logic_vector(0 downto 0);
+    signal adder_1_sel : std_logic_vector(0 downto 0);
+    signal mem0_0_sel : std_logic_vector(0 downto 0);
     -- Control signals
-    type control_rom_type is array (0 to 7) of std_logic_vector(10 downto 0);
+    type control_rom_type is array (0 to 7) of std_logic_vector(1 downto 0);
     constant control_rom : control_rom_type := (
-        0 => "0000011000-",
-        1 => "000001100-1",
-        2 => "000001110--",
-        3 => "0000011001-",
-        4 => "000001100-0",
+        0 => "00",
+        1 => "10",
+        2 => "-1",
+        3 => "10",
+        4 => "00",
         others => (others => '-')
     );
-    signal control_word_reg : std_logic_vector(10 downto 0) := control_rom(4);
-    alias adder_mul_j : std_logic is control_word_reg(10);
-    alias adder_in0_scale : std_logic_vector(0 downto 0) is control_word_reg(9 downto 9);
-    alias adder_in1_scale : std_logic_vector(0 downto 0) is control_word_reg(8 downto 8);
-    alias adder_out0_scale : std_logic_vector(0 downto 0) is control_word_reg(7 downto 7);
-    alias mult_value : std_logic_vector(2 downto 0) is control_word_reg(6 downto 4);
-    alias mem0_ctrl_back_edge : std_logic_vector(0 downto 0) is control_word_reg(3 downto 3);
-    alias mem0_ctrl_output : std_logic_vector(0 downto 0) is control_word_reg(2 downto 2);
-    alias adder_1_sel : std_logic_vector(0 downto 0) is control_word_reg(1 downto 1);
-    alias mem0_0_sel : std_logic_vector(0 downto 0) is control_word_reg(0 downto 0);
+    signal control_word_reg : std_logic_vector(1 downto 0) := control_rom(4);
 
     -- Internal signals for pipelined I/O
     signal en_internal : std_logic;
@@ -161,10 +149,6 @@ begin
             clk => clk,
             en => en_internal,
             schedule_cnt => schedule_cnt,
-            mul_j => adder_mul_j,
-            in0_scale => signed(adder_in0_scale),
-            in1_scale => signed(adder_in1_scale),
-            out0_scale => signed(adder_out0_scale),
             p_0_in => adder_0_in,
             p_1_in => adder_1_in,
             p_0_out => adder_0_out
@@ -184,7 +168,6 @@ begin
             clk => clk,
             en => en_internal,
             schedule_cnt => schedule_cnt,
-            value => signed(mult_value),
             p_0_in => mult_0_in,
             p_0_out => mult_0_out
         );
@@ -203,7 +186,6 @@ begin
             clk => clk,
             en => en_internal,
             ctrl_back_edge => unsigned(mem0_ctrl_back_edge),
-            ctrl_output => unsigned(mem0_ctrl_output),
             p_0_in => mem0_0_in,
             p_0_out => mem0_0_out
         );
@@ -225,6 +207,9 @@ begin
     end process schedule_cnt_proc;
 
     -- Centralized control
+    mem0_ctrl_back_edge <= (0 => control_word_reg(0));
+    adder_1_sel <= (0 => control_word_reg(1));
+    mem0_0_sel <= (0 => control_word_reg(1));
     control_rom_proc: process(clk)
     begin
         if rising_edge(clk) then

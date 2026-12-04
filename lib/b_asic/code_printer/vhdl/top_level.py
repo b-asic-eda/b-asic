@@ -5,7 +5,7 @@ Module for VHDL code generation of top level designs.
 from itertools import product
 from typing import TYPE_CHECKING, TextIO
 
-from b_asic.code_printer.util import selector_bits, time_bin_str
+from b_asic.code_printer.util import selector_bits
 from b_asic.code_printer.vhdl import common, control, memory_io, streaming
 from b_asic.code_printer.vhdl.control import unique_sources as _unique_sources
 from b_asic.data_type import _VhdlDataType
@@ -61,6 +61,8 @@ def architecture(
     enable_pin: bool = True,
     controls: dict[str, list[control.Control]] | None = None,
     streams: list[streaming.Endpoint] | None = None,
+    external_schedule_counter: bool = True,
+    compress_control_columns: bool = True,
 ) -> None:
     controls = controls or {}
     unfolded = arch.memory_schedule_time != arch.schedule_time
@@ -89,6 +91,7 @@ def architecture(
             f,
             dt,
             include_schedule_counter=mem.entity_name not in controls,
+            external_schedule_counter=external_schedule_counter,
             control_ports=[
                 (item.port, item.vhdl_type)
                 for item in controls.get(mem.entity_name, [])
@@ -98,6 +101,19 @@ def architecture(
     arch.write_signal_declarations(f, dt)
     if streams:
         streaming.declarations(f, streams, dt)
+    pe_mux_info, mem_mux_info = _collect_mux_info(arch)
+    if controls:
+        controls = dict(controls)
+        controls[""] = control.mux_controls(
+            arch.memory_schedule_time,
+            [mux for mux in pe_mux_info if mux[0].entity_name in controls],
+            [mux for mux in mem_mux_info if mux[0].entity_name in controls],
+            multiplexer_control_registered,
+        )
+    local_pe_muxes = [mux for mux in pe_mux_info if mux[0].entity_name not in controls]
+    local_mem_muxes = [
+        mux for mux in mem_mux_info if mux[0].entity_name not in controls
+    ]
     all_controls = [item for items in controls.values() for item in items]
     if unfolded:
         pe_controls = [
@@ -116,8 +132,33 @@ def architecture(
         ]
     else:
         control_groups = [(all_controls, arch.schedule_time, "", "schedule_cnt")]
+    local_tables = []
+    # Muxes for the same destination can share columns, but remain
+    # independent of other units and of the centralized control ROM.
+    for unit, items in control.mux_controls_by_unit(
+        arch.memory_schedule_time,
+        [*local_pe_muxes, *local_mem_muxes],
+        multiplexer_control_registered,
+    ).items():
+        local_tables.append(
+            control.LocalControlTable(
+                items,
+                arch.memory_schedule_time,
+                f"{unit}_mux_",
+                compress=compress_control_columns,
+            )
+        )
+    compressed = {
+        prefix: control.compress_columns(items, period, prefix)
+        for items, period, prefix, _ in control_groups
+        if compress_control_columns
+    }
     for items, period, prefix, _ in control_groups:
-        control.declarations(f, items, period, prefix=prefix)
+        control.declarations(
+            f, items, period, prefix=prefix, compressed=compressed.get(prefix)
+        )
+    for table in local_tables:
+        table.declarations(f)
     has_memory_io = any(memory_io.is_memory_io(pe) for pe in arch.processing_elements)
     if has_memory_io:
         common.signal_declaration(f, "memory_io_en", "std_logic")
@@ -125,13 +166,6 @@ def architecture(
     if input_register or output_register:
         _write_io_register_signal_declarations(
             f, arch, dt, input_register, output_register, enable_pin
-        )
-
-    # Fetch information about multiplexers needed and declare control signals for them
-    pe_mux_info, mem_mux_info = _collect_mux_info(arch)
-    if not controls:
-        _write_mux_control_signal_declarations(
-            f, pe_mux_info, mem_mux_info, multiplexer_control_registered
         )
 
     common.write(f, 0, "begin", end="\n\n")
@@ -161,6 +195,7 @@ def architecture(
             f,
             en_sig=en_sig,
             include_schedule_counter=mem.entity_name not in controls,
+            external_schedule_counter=external_schedule_counter,
             schedule_counter=memory_counter,
             control_ports=[
                 (item.port, control.port_signal(item))
@@ -181,22 +216,21 @@ def architecture(
     if all_controls:
         common.write(f, 1, "-- Centralized control")
     for items, period, prefix, counter in control_groups:
-        control.statements(f, items, en_sig, period, prefix=prefix, counter=counter)
+        control.statements(
+            f,
+            items,
+            en_sig,
+            period,
+            prefix=prefix,
+            counter=counter,
+            compressed=compressed.get(prefix),
+        )
     if all_controls:
         common.blank(f)
 
-    # Generate control signals for multiplexers and then connect the top-level
-    if not controls:
-        _write_mux_control_signals(
-            f,
-            arch.memory_schedule_time,
-            pe_mux_info,
-            mem_mux_info,
-            multiplexer_control_registered,
-            en_sig,
-            enable_pin or bool(streams),
-            counter=memory_counter,
-        )
+    for table in local_tables:
+        table.statements(f, en_sig, memory_counter)
+
     _write_interconnect(f, dt, pe_mux_info, mem_mux_info, arch)
 
     common.write(f, 0, "end architecture rtl;")
@@ -316,178 +350,6 @@ def _collect_mux_info(arch: "Architecture") -> tuple[list[tuple], list[tuple]]:
                 mem_mux_info.append((mem, port_number, assignments))
 
     return pe_mux_info, mem_mux_info
-
-
-def _write_mux_control_signal_declarations(
-    f: TextIO,
-    pe_mux_info: list,
-    mem_mux_info: list,
-    multiplexer_control_registered: bool = False,
-) -> None:
-    if not pe_mux_info and not mem_mux_info:
-        return
-
-    common.write(f, 1, "-- Multiplexer control signals")
-
-    # PE input mux control signals
-    for pe, port_number, assignments in pe_mux_info:
-        unique_sources = _unique_sources(assignments)
-        if len(unique_sources) > 1:
-            # Calculate number of bits needed for selector
-            sel_bits = selector_bits(len(unique_sources))
-            common.signal_declaration(
-                f,
-                f"{pe.entity_name}_{port_number}_sel",
-                f"std_logic_vector({sel_bits - 1} downto 0)",
-            )
-            if multiplexer_control_registered:
-                common.signal_declaration(
-                    f,
-                    f"{pe.entity_name}_{port_number}_sel_next",
-                    f"std_logic_vector({sel_bits - 1} downto 0)",
-                )
-
-    # Memory input mux control signals
-    for mem, port_number, assignments in mem_mux_info:
-        unique_sources = _unique_sources(assignments)
-        if len(unique_sources) > 1:
-            sel_bits = selector_bits(len(unique_sources))
-            common.signal_declaration(
-                f,
-                f"{mem.entity_name}_{port_number}_sel",
-                f"std_logic_vector({sel_bits - 1} downto 0)",
-            )
-            if multiplexer_control_registered:
-                common.signal_declaration(
-                    f,
-                    f"{mem.entity_name}_{port_number}_sel_next",
-                    f"std_logic_vector({sel_bits - 1} downto 0)",
-                )
-
-    common.blank(f)
-
-
-def _write_mux_control_signals(
-    f: TextIO,
-    schedule_time: int,
-    pe_mux_info: list,
-    mem_mux_info: list,
-    multiplexer_control_registered: bool = False,
-    en_sig: str = "en",
-    enable_pin: bool = True,
-    *,
-    counter: str = "schedule_cnt",
-) -> None:
-    if not pe_mux_info and not mem_mux_info:
-        return
-
-    common.write(f, 1, "-- Multiplexer control signal generation")
-
-    # PE input mux control signals
-    for pe, port_number, assignments in pe_mux_info:
-        unique_sources = _unique_sources(assignments)
-        if len(unique_sources) > 1:
-            # Build source to index mapping
-            source_to_idx = {src: idx for idx, src in enumerate(unique_sources)}
-
-            common.write(f, 1, f"with {counter} select")
-            if multiplexer_control_registered:
-                common.write(f, 2, f"{pe.entity_name}_{port_number}_sel_next <=")
-            else:
-                common.write(f, 2, f"{pe.entity_name}_{port_number}_sel <=")
-            sel_bits = selector_bits(len(unique_sources))
-            for time, source_signal in assignments:
-                idx = source_to_idx[source_signal]
-                sel_value = format(idx, f"0{sel_bits}b")
-                schedule_time_val = (
-                    (time - 1) % schedule_time
-                    if multiplexer_control_registered
-                    else time
-                )
-                common.write(
-                    f,
-                    3,
-                    f'"{sel_value}" when "{time_bin_str(schedule_time_val, schedule_time)}",',
-                )
-            common.write(
-                f, 3, f'"{"{}".format("-" * sel_bits)}" when others;', end="\n"
-            )
-
-            if multiplexer_control_registered:
-                common.write(f, 1, "process(clk)")
-                common.write(f, 1, "begin")
-                common.write(f, 2, "if rising_edge(clk) then")
-                if enable_pin:
-                    common.write(f, 3, f"if {en_sig} = '1' then")
-                    common.write(
-                        f,
-                        4,
-                        f"{pe.entity_name}_{port_number}_sel <= {pe.entity_name}_{port_number}_sel_next;",
-                    )
-                    common.write(f, 3, "end if;")
-                else:
-                    common.write(
-                        f,
-                        3,
-                        f"{pe.entity_name}_{port_number}_sel <= {pe.entity_name}_{port_number}_sel_next;",
-                    )
-                common.write(f, 2, "end if;")
-                common.write(f, 1, "end process;", end="\n\n")
-            else:
-                common.blank(f)
-
-    # Memory input mux control signals
-    for mem, port_number, assignments in mem_mux_info:
-        unique_sources = _unique_sources(assignments)
-        if len(unique_sources) > 1:
-            # Build source to index mapping
-            source_to_idx = {src: idx for idx, src in enumerate(unique_sources)}
-
-            common.write(f, 1, f"with {counter} select")
-            if multiplexer_control_registered:
-                common.write(f, 2, f"{mem.entity_name}_{port_number}_sel_next <=")
-            else:
-                common.write(f, 2, f"{mem.entity_name}_{port_number}_sel <=")
-            sel_bits = selector_bits(len(unique_sources))
-            for time, source_signal in assignments:
-                idx = source_to_idx[source_signal]
-                sel_value = format(idx, f"0{sel_bits}b")
-                schedule_time_val = (
-                    (time - 1) % schedule_time
-                    if multiplexer_control_registered
-                    else time
-                )
-                common.write(
-                    f,
-                    3,
-                    f'"{sel_value}" when "{time_bin_str(schedule_time_val, schedule_time)}",',
-                )
-            common.write(
-                f, 3, f'"{"{}".format("-" * sel_bits)}" when others;', end="\n"
-            )
-
-            if multiplexer_control_registered:
-                common.write(f, 1, "process(clk)")
-                common.write(f, 1, "begin")
-                common.write(f, 2, "if rising_edge(clk) then")
-                if enable_pin:
-                    common.write(f, 3, f"if {en_sig} = '1' then")
-                    common.write(
-                        f,
-                        4,
-                        f"{mem.entity_name}_{port_number}_sel <= {mem.entity_name}_{port_number}_sel_next;",
-                    )
-                    common.write(f, 3, "end if;")
-                else:
-                    common.write(
-                        f,
-                        3,
-                        f"{mem.entity_name}_{port_number}_sel <= {mem.entity_name}_{port_number}_sel_next;",
-                    )
-                common.write(f, 2, "end if;")
-                common.write(f, 1, "end process;", end="\n\n")
-            else:
-                common.blank(f)
 
 
 def _write_interconnect(

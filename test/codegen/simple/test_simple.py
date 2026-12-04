@@ -1,8 +1,11 @@
+from io import StringIO
+
 import pytest
 
 from b_asic.architecture import Architecture, Memory
 from b_asic.code_printer import VhdlPrinter
 from b_asic.code_printer.test import cocotb_test, get_runner
+from b_asic.code_printer.vhdl import control
 from b_asic.data_type import DataType
 
 
@@ -35,20 +38,29 @@ def test_generated_vhdl_ends_with_one_newline(
 
 def test_simple_centralized_control(tmp_path, arch_simple):
     printer = VhdlPrinter(DataType(7))
-    printer.print(arch_simple, path=tmp_path, io_registers=True)
+    printer.print(
+        arch_simple,
+        path=tmp_path,
+        io_registers=True,
+        centralize_control=True,
+        compress_control_columns=False,
+    )
 
     top_level = (tmp_path / "simple.vhdl").read_text()
     assert "control_rom" in top_level.lower()
-    assert "control_rom" in printer.print_Architecture(arch_simple).lower()
+    assert (
+        "control_rom"
+        in printer.print_Architecture(arch_simple, centralize_control=True).lower()
+    )
     assert "    -- Control signals\n    type control_rom_type" in top_level
     assert "\n\n    -- Internal signals for pipelined I/O" in top_level
     assert "\n\n    -- Component declaration" in top_level
     assert "-- Component interconnect and schedule counter signals" in top_level
     assert "\n\n    -- Centralized control" in top_level
     assert "alias mem0_ctrl_write_en_0 : std_logic is control_word(" in top_level
-    assert "alias mem0_ctrl_write_adr_0 : std_logic_vector(" in top_level
-    assert "ctrl_write_adr_0 => unsigned(mem0_ctrl_write_adr_0)" in top_level
-    assert "mem0_ctrl_write_adr_0 <=" not in top_level
+    assert "ctrl_write_adr_0" not in top_level
+    memory = (tmp_path / "mem0.vhdl").read_text()
+    assert 'constant ctrl_write_adr_0 : unsigned(0 downto 0) := "0";' in memory
     for component in (*arch_simple.processing_elements, *arch_simple.memories):
         code = (tmp_path / f"{component.entity_name}.vhdl").read_text()
         assert "with schedule_cnt select" not in code.lower()
@@ -69,14 +81,141 @@ def test_simple_centralized_control(tmp_path, arch_simple):
         assert "schedule_cnt" not in instance
 
 
+@pytest.mark.parametrize("registered", [False, True])
+def test_selective_control(tmp_path, arch_simple, registered):
+    printer = VhdlPrinter(DataType(7))
+    printer.print(
+        arch_simple,
+        path=tmp_path,
+        centralize_control=[*arch_simple.memories, "mult"],
+        pipeline_control=registered,
+        compress_control_columns=False,
+    )
+    top = (tmp_path / "simple.vhdl").read_text()
+    assert "alias mem0_ctrl_write_en_0 " in top
+    assert "alias mem0_0_sel " in top
+    assert "alias adder_1_sel " in top
+    assert "mult_value" not in top
+    assert (
+        'constant value : signed(2 downto 0) := "011";'
+        in (tmp_path / "mult.vhdl").read_text()
+    )
+
+    # Selecting a unit with only constant controls needs no ROM.
+    for selection in ([], ["mult"]):
+        assert "constant control_rom " not in printer.print_Architecture(
+            arch_simple, centralize_control=selection, compress_control_columns=False
+        )
+
+
+def test_selective_control_local_ram_counter(tmp_path, arch_simple):
+    printer = VhdlPrinter(DataType(7))
+    printer.print(
+        arch_simple,
+        path=tmp_path,
+        centralize_control=["adder"],
+        compress_control_columns=False,
+        external_schedule_counter=False,
+    )
+    top = (tmp_path / "simple.vhdl").read_text()
+    assert "alias adder_1_sel " in top
+    assert "alias mem0_0_sel " in top
+    instance = top.split("mem0_inst:", 1)[1].split(");", 1)[0]
+    assert "rst => rst" in instance
+    assert "schedule_cnt" not in instance
+    assert "schedule_cnt_proc" in (tmp_path / "mem0.vhdl").read_text()
+
+
+def test_compressed_control_columns():
+    # Keep one bit for the middle two columns; restore the outer constants.
+    # The registered scalar constrains the shared bit on the idle cycle.
+    controls = [
+        control.Control(
+            "field", "field", "signed(3 downto 0)", 4, ["1000", "1110", "----", "1000"]
+        ),
+        control.Control("flag", "flag", "std_logic", 1, ["0", "1", "1", "0"], True),
+    ]
+    packed = control.compress_columns(controls, 4, "pe_")
+    assert packed.rows == ["0", "1", "1", "0"]
+    code = StringIO()
+    control.declarations(code, controls, 4, prefix="pe_", compressed=packed)
+    control.statements(code, controls, "en", 4, prefix="pe_", compressed=packed)
+    assert (
+        "field <= '1' & pe_control_word(0) & pe_control_word(0) & '0';"
+        in code.getvalue()
+    )
+    assert "flag <= pe_control_word_reg(0);" in code.getvalue()
+
+
+def test_inverse_columns_share_storage_across_timing_domains():
+    # The registered flag supplies the missing third bit, in opposite polarity.
+    controls = [
+        control.Control(
+            "pair", "pair", "unsigned(1 downto 0)", 2, ["01", "10", "--", "01"]
+        ),
+        control.Control("flag", "flag", "std_logic", 1, ["1", "0", "0", "-"], True),
+    ]
+    packed = control.compress_columns(controls, 4, "")
+    assert packed.rows == ["0", "1", "1", "0"]
+    code = StringIO()
+    control.statements(code, controls, "en", 4, compressed=packed)
+    assert "pair <= control_word(0) & (not control_word(0));" in code.getvalue()
+    assert "flag <= (not control_word_reg(0));" in code.getvalue()
+
+    local = control.LocalControlTable(controls, 4)
+    code = StringIO()
+    local.declarations(code)
+    local.statements(code)
+    assert (
+        "signal local_control_word : std_logic_vector(0 downto 0);" in code.getvalue()
+    )
+    assert (
+        "local_decoded_word <= local_control_word(0) & (not local_control_word(0)) & (not local_control_word_reg(0));"
+        in code.getvalue()
+    )
+
+
+@pytest.mark.parametrize("compress", [False, True])
+def test_control_rom_omits_only_unconstrained_rows(compress):
+    controls = [
+        control.Control("select_a", "select_a", "std_logic", 1, list("0-10-1")),
+        control.Control("select_b", "select_b", "std_logic", 1, list("0-01--")),
+    ]
+    packed = control.compress_columns(controls, 6, "") if compress else None
+    code = StringIO()
+    control.declarations(code, controls, 6, compressed=packed)
+    rom = code.getvalue()
+    assert '0 => "00",' in rom
+    partial_word = "-1" if compress else "1-"
+    assert f'5 => "{partial_word}",' in rom
+    assert "1 =>" not in rom
+    assert "4 =>" not in rom
+    assert "others => (others => '-')" in rom
+
+
+def test_central_and_distributed_mux_compression(arch_simple):
+    printer = VhdlPrinter(DataType(7))
+    code = printer.print_Architecture(arch_simple, centralize_control=True)
+    assert (
+        "type control_rom_type is array (0 to 7) of std_logic_vector(2 downto 0);"
+        in code
+    )
+    assert "adder_1_sel <= (0 => control_word(" in code
+    local = printer.print_Architecture(
+        arch_simple, centralize_control=False, compress_control_columns=True
+    )
+    assert "constant control_rom " not in local
+    assert "constant adder_mux_control_rom " in local
+
+
 def test_simple_distributed_control(tmp_path, arch_simple):
     printer = VhdlPrinter(DataType(7))
-    printer.print(arch_simple, path=tmp_path, centralize_control=False)
+    printer.print(arch_simple, path=tmp_path)
 
-    assert "control_rom" not in (tmp_path / "simple.vhdl").read_text().lower()
+    assert "constant control_rom " not in (tmp_path / "simple.vhdl").read_text().lower()
     for memory in arch_simple.memories:
         code = (tmp_path / f"{memory.entity_name}.vhdl").read_text().lower()
-        assert "case schedule_cnt" in code
+        assert "constant local_control_rom " in code
         assert "schedule_cnt : in" in code
 
 
@@ -87,7 +226,7 @@ def test_standalone_components_keep_local_control(arch_simple):
         assert "control_rom" not in code.lower()
     for component in arch_simple.memories:
         code = printer.print_Memory(component, centralize_control=True)
-        assert "case schedule_cnt" in code.lower()
+        assert "constant local_control_rom " in code.lower()
         code = printer.print_Memory(component, external_schedule_counter=False)
         assert "schedule_cnt_proc" in code.lower()
         assert "rst : in std_logic" in code.lower()
@@ -163,6 +302,7 @@ def test_simple_pipelined_control_simulate(tmp_path, arch_simple):
         arch_simple,
         path=tmp_path,
         pipeline_control=True,
+        centralize_control=True,
     )
     code = (tmp_path / "simple.vhdl").read_text()
     assert "control_word_reg <= control_rom(to_integer(schedule_cnt));" in code
@@ -183,6 +323,7 @@ def test_legacy_pipeline_options(tmp_path, arch_simple):
     printer.print(
         arch_simple,
         path=tmp_path,
+        centralize_control=True,
         pipeline_pe_control=True,
         pipeline_mem_control=True,
         multiplexer_control_registered=True,
@@ -207,7 +348,11 @@ def test_central_control_rejects_conflicting_pipeline_options(
     tmp_path, arch_simple, option, registered
 ):
     printer = VhdlPrinter(DataType(7))
-    options = {"pipeline_control": registered, option: not registered}
+    options = {
+        "centralize_control": True,
+        "pipeline_control": registered,
+        option: not registered,
+    }
     with pytest.raises(ValueError, match=option):
         printer.print(arch_simple, path=tmp_path, **options)
     assert not list(tmp_path.iterdir())
@@ -279,7 +424,7 @@ def test_control_modes_match(
             if memory_type == "RAM":
                 word = "control_word_reg" if memory_pipeline else "control_word"
                 code = (directory / "simple.vhdl").read_text()
-                assert f"alias mem0_ctrl_write_en_0 : std_logic is {word}(" in code
+                assert f"mem0_ctrl_write_en_0 <= {word}(" in code
         runner = get_runner()
         runner.build(
             sources=[directory / name for name in printer.get_compile_order(arch)],

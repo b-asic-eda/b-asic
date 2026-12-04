@@ -24,9 +24,9 @@ end entity operator;
 
 architecture rtl of operator is
 
+    constant value_real : unsigned(31 downto 0) := "00111111001000000000000000000000";
+    constant value_imag : unsigned(31 downto 0) := "00000000000000000000000000000000";
     -- Pipeline, operand, and control signals
-    signal value_real : unsigned(31 downto 0) := (others => '0');
-    signal value_imag : unsigned(31 downto 0) := (others => '0');
 
     -- Arithmetic core signals
     signal res_overflow_0 : complex;
@@ -34,10 +34,6 @@ architecture rtl of operator is
 begin
 
     -- Pipeline registers, operands, and control
-    value_real <= b"00111111001000000000000000000000";
-
-    value_imag <= b"00000000000000000000000000000000";
-
     p_0_out <= res_overflow_0;
 
     -- Arithmetic core

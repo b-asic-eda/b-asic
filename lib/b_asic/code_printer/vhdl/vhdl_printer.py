@@ -21,10 +21,18 @@ from b_asic.code_printer.vhdl import (
 )
 from b_asic.code_printer.vhdl.util import signed_type
 from b_asic.comparison_operations import Comparison, ComparisonType, Select
+from b_asic.core_operations import (
+    MADS,
+    Addition,
+    AddSub,
+    ConstantMultiplication,
+    Subtraction,
+)
 from b_asic.data_type import DataType, NumRepresentation, _VhdlDataType
 from b_asic.quantization import OverflowMode, QuantizationMode
 from b_asic.signal_type import SignalType
 from b_asic.special_operations import MemoryRead, MemoryWrite, Output
+from b_asic.wdf_operations import SymmetricTwoportAdaptor
 
 if TYPE_CHECKING:
     from b_asic.architecture import Architecture, Memory, ProcessingElement
@@ -65,7 +73,6 @@ class VhdlPrinter(Printer):
         self._integer_signed = integer_signed
         self._fp_backend = ""
         self._register_split: tuple[int, int] | None = None
-        self._pe_control_cycle: dict[str, dict[str, int]] = {}
         super().__init__(dt=dt)
 
     def set_data_type(self, dt: DataType) -> None:
@@ -216,11 +223,24 @@ class VhdlPrinter(Printer):
                 Map physical stream names to lists of input/output PE entity
                 names. Scheduled transfers from grouped resources share one
                 FIFO in schedule order. Unlisted resources get their own stream.
-            centralize_control : :class:`bool`, default ``True``
+            centralize_control : bool or list, default ``False``
                 Generate a shared schedule-indexed control ROM in the top-level
-                architecture instead of distributed control generation.
+                architecture instead of distributed control generation. Pass a list
+                of PE or memory objects or their entity names to centralize only
+                those units (including their input multiplexers). An empty list
+                selects none. Time-invariant controls stay inside their unit.
                 When memory storage is unfolded, use separate PE and memory
                 control ROMs indexed by their respective schedule counters.
+            compress_control_columns : bool, default ``True``
+                Omit constant bits and share ROM columns whose scheduled bits
+                agree, directly or after inversion, wherever both are specified.
+                Reconstruct each control at its original width. Local tables
+                share columns within each PE
+                or memory, with aliases into a single decoded word. Disabling
+                compression keeps the merged layout without sharing bits.
+                Top-level input muxes share by destination unit;
+                centralized tables share by schedule counter. Unconstrained ROM
+                bits remain don't-cares; fully unused rows use the VHDL default.
             pipeline_control : :class:`bool`, default ``False``
                 Register all outputs of the centralized control ROM. Component
                 control pipeline options must agree with this setting when supplied.
@@ -236,8 +256,9 @@ class VhdlPrinter(Printer):
                 Register split ``(pre, post)`` inserted around the operator of a PE.
                 Keys are either the PE entity name or the PE type name.
             **control_cycle** : :class:`dict`
-                Clock cycle inside an operation at which each control signal becomes
-                available.
+                Override the cycle, relative to operation start, at which a control
+                is consumed. By default controls follow their operand or internal
+                pipeline stage. A registered control ROM decodes one cycle earlier.
             **pipeline_pe_control** : :class:`bool`, default ``False``
                 Register PE control signals after generation.
 
@@ -280,6 +301,9 @@ class VhdlPrinter(Printer):
                 Register the back-edge multiplexer select signal.
         """
         kwargs = self._control_options(kwargs)
+        selected = self._centralized_units(
+            arch, kwargs.get("centralize_control", False)
+        )
         self._stream_options(arch, kwargs)
         dir_path = Path(path)
         dir_path.mkdir(parents=True, exist_ok=True)
@@ -299,7 +323,7 @@ class VhdlPrinter(Printer):
                     0,
                     printer(
                         pe,
-                        _external_control=bool(kwargs.get("centralize_control", True)),
+                        _external_control=pe.entity_name in selected,
                         **kwargs,
                     ),
                     end="",
@@ -315,7 +339,7 @@ class VhdlPrinter(Printer):
                     0,
                     printer(
                         mem,
-                        _external_control=bool(kwargs.get("centralize_control", True)),
+                        _external_control=mem.entity_name in selected,
                         **kwargs,
                     ),
                     end="",
@@ -399,13 +423,31 @@ class VhdlPrinter(Printer):
         return f.getvalue()
 
     @staticmethod
+    def _centralized_units(arch: "Architecture", selection) -> set[str]:
+        units = [*arch.processing_elements, *arch.memories]
+        names = {unit.entity_name for unit in units}
+        if isinstance(selection, bool):
+            return names if selection else set()
+        if not isinstance(selection, list):
+            raise TypeError("centralize_control must be a bool or a list of units")
+        selected = set()
+        for unit in selection:
+            name = unit.entity_name if unit in units else unit
+            if name not in names:
+                raise ValueError(f"Unknown centralized control unit: {name!r}")
+            selected.add(name)
+        return selected
+
+    @staticmethod
     def _control_options(options: dict) -> dict:
         options = dict(options)
-        centralized = bool(options.get("centralize_control", True))
+        centralized = bool(options.get("centralize_control", False))
         registered = bool(options.get("pipeline_control", False))
         if not centralized:
             if registered:
-                raise ValueError("pipeline_control requires centralize_control=True")
+                raise ValueError(
+                    "pipeline_control requires centralize_control=True or a nonempty unit list"
+                )
             return options
 
         if "pipeline_control" not in options:
@@ -427,6 +469,9 @@ class VhdlPrinter(Printer):
 
     def print_Architecture(self, arch: "Architecture", **kwargs) -> str | None:
         kwargs = self._control_options(kwargs)
+        selected = self._centralized_units(
+            arch, kwargs.get("centralize_control", False)
+        )
         streams = self._stream_options(arch, kwargs)
         io_registers = bool(kwargs.get("io_registers", False))
         input_register = bool(kwargs.get("input_register", False)) or io_registers
@@ -436,28 +481,21 @@ class VhdlPrinter(Printer):
         )
         enable_pin = bool(kwargs.get("enable_pin", True))
         controls = {}
-        if kwargs.get("centralize_control", True):
+        if selected:
             for pe in arch.processing_elements:
+                if pe.entity_name not in selected:
+                    continue
                 split = self._resolve_pe_registers(pe, kwargs.get("pe_registers", {}))
-                cycles = self._resolve_control_cycle(
-                    pe, kwargs.get("control_cycle", {})
-                )
-                controls[pe.entity_name] = control.pe_controls(
-                    pe,
-                    split[0],
-                    cycles,
-                    bool(kwargs.get("pipeline_pe_control", False)),
-                    data_type=self._dt,
+                controls[pe.entity_name] = self._scheduled_pe_controls(
+                    pe, kwargs, split
                 )
             for mem in arch.memories:
-                controls[mem.entity_name] = control.memory_controls(mem, kwargs)
-            pe_mux_info, mem_mux_info = top_level._collect_mux_info(arch)
-            controls[""] = control.mux_controls(
-                arch.memory_schedule_time,
-                pe_mux_info,
-                mem_mux_info,
-                multiplexer_control_registered,
-            )
+                if mem.entity_name in selected:
+                    controls[mem.entity_name] = control.memory_controls(mem, kwargs)
+            controls = {
+                name: control.dynamic_controls(items)
+                for name, items in controls.items()
+            }
         f = io.StringIO()
         if streams:
             f.write(streaming.fifo_source(arch.entity_name))
@@ -481,6 +519,8 @@ class VhdlPrinter(Printer):
             multiplexer_control_registered,
             enable_pin=enable_pin,
             controls=controls,
+            compress_control_columns=kwargs.get("compress_control_columns", True),
+            external_schedule_counter=kwargs.get("external_schedule_counter", True),
             streams=streams,
         )
         return f.getvalue()
@@ -533,7 +573,8 @@ class VhdlPrinter(Printer):
             common.package_header(f, "types")
 
         external_control = bool(kwargs.get("_external_control", False))
-        controls = control.memory_controls(mem, kwargs) if external_control else []
+        compress = kwargs.get("compress_control_columns", True)
+        controls = control.memory_controls(mem, kwargs)
 
         if mem._memory_type == "RAM":
             # Extract known kwargs for memory_storage, pass through others
@@ -545,6 +586,8 @@ class VhdlPrinter(Printer):
                 "std_logic_vector": kwargs.get("std_logic_vector", False),
                 "pipeline_control_signals": kwargs.get("pipeline_mem_control", False),
                 "external_control": external_control,
+                "controls": controls,
+                "compress_control_columns": compress,
             }
 
             memory_storage.entity(
@@ -553,7 +596,7 @@ class VhdlPrinter(Printer):
                 self._dt,
                 external_schedule_counter=memory_kwargs["external_schedule_counter"],
                 std_logic_vector=memory_kwargs["std_logic_vector"],
-                controls=controls,
+                controls=control.dynamic_controls(controls) if external_control else [],
                 external_control=external_control,
             )
             memory_storage.architecture(f, mem, self._dt, **memory_kwargs)
@@ -568,13 +611,15 @@ class VhdlPrinter(Printer):
                 "pipeline_output_mux": kwargs.get("pipeline_output_mux", False),
                 "pipeline_back_edge_mux": kwargs.get("pipeline_back_edge_mux", False),
                 "external_control": external_control,
+                "controls": controls,
+                "compress_control_columns": compress,
             }
             register_storage.entity(
                 f,
                 mem,
                 self._dt,
                 std_logic_vector=register_kwargs["std_logic_vector"],
-                controls=controls,
+                controls=control.dynamic_controls(controls) if external_control else [],
                 external_control=external_control,
             )
             register_storage.architecture(
@@ -597,17 +642,11 @@ class VhdlPrinter(Printer):
 
     def print_ProcessingElement(self, pe: "ProcessingElement", **kwargs) -> str | None:
         # Check if a custom floating-point IP backend is specified for this PE
-        fp_backend = kwargs.get("fp_backend", "")
-        if isinstance(fp_backend, dict):
-            fp_backend = fp_backend.get(pe.entity_name, "")
-        self._fp_backend = str(fp_backend).lower()
+        self._fp_backend = self._fp_backend_for(pe, kwargs)
 
         # Check if a per-PE register split is specified via pe_registers
         pe_registers: dict[str, tuple[int, int]] = kwargs.get("pe_registers", {})
         self._register_split = self._resolve_pe_registers(pe, pe_registers)
-
-        # Optional absolute per-control availability cycle.
-        self._pe_control_cycle = dict(kwargs.get("control_cycle", {}))
 
         # Optional design-level flag to register PE control signals.
         pipeline_pe_control_signals = bool(kwargs.get("pipeline_pe_control", False))
@@ -623,29 +662,24 @@ class VhdlPrinter(Printer):
         )
         if self.is_complex:
             common.package_header(f, "types")
-        pe_control_cycle = self._resolve_control_cycle(pe, self._pe_control_cycle)
         external_control = bool(kwargs.get("_external_control", False))
-        controls = (
-            control.pe_controls(
-                pe,
-                self._register_split[0],
-                pe_control_cycle,
-                pipeline_pe_control_signals,
-                data_type=self._dt,
-            )
-            if external_control
-            else []
-        )
-        processing_element.entity(f, pe, self._dt, controls=controls)
+        controls = self._scheduled_pe_controls(pe, kwargs, self._register_split)
         core_code = self.print_operation(pe)
+        processing_element.entity(
+            f,
+            pe,
+            self._dt,
+            controls=control.dynamic_controls(controls) if external_control else [],
+        )
         processing_element.architecture(
             f,
             pe,
             self._dt,
             core_code,
             register_split=self._register_split,
-            control_cycle=pe_control_cycle,
             pipeline_control_signals=pipeline_pe_control_signals,
+            compress_control_columns=kwargs.get("compress_control_columns", True),
+            controls=controls,
             external_control=external_control,
         )
         return f.getvalue()
@@ -725,10 +759,103 @@ class VhdlPrinter(Printer):
             )
         return n_in, n_out
 
+    @staticmethod
+    def _fp_backend_for(pe, options) -> str:
+        backend = options.get("fp_backend", "")
+        if isinstance(backend, dict):
+            backend = backend.get(pe.entity_name, "")
+        return str(backend).lower()
+
+    @staticmethod
+    def _adaptor_stages(n_in: int) -> tuple[bool, bool, bool]:
+        """Locate the internal registers after subtraction, multiplication and addition."""
+        return n_in >= 4, n_in >= 2, n_in >= 3
+
+    @staticmethod
+    def _coefficient_kinds(pe: "ProcessingElement") -> tuple[bool, bool, bool]:
+        """Identify real-only, imaginary-only and general complex coefficients."""
+        values = [process.operation.value for process in pe.collection]
+        return (
+            any(v.imag == 0 and v.real != 0 for v in values),
+            any(v.real == 0 and v.imag != 0 for v in values),
+            any(v.real != 0 and v.imag != 0 for v in values),
+        )
+
+    @staticmethod
+    def _uses_fused_mads(pe: "ProcessingElement") -> bool:
+        offsets = pe.processes[0].operation.input_latency_offsets
+        delta = offsets[0] - min(offsets[1:])
+        if delta < 0:
+            raise NotImplementedError(
+                "MADS where a arrives before b and c is not supported with AMD FP backend."
+            )
+        return delta == 0
+
+    def _scheduled_pe_controls(
+        self, pe: "ProcessingElement", options: dict, split: tuple[int, int]
+    ) -> list[control.Control]:
+        # Both the component and the top-level ROM must use the same physical
+        # consumption stage, independent of which one owns the decoder.
+        cycles = self._resolve_control_cycle(
+            pe, options.get("control_cycle", {}), split
+        )
+        dt = self._dt.for_resource(pe)
+        n_in = split[0]
+        operand_ports = {}
+        if (
+            pe.operation_type is SymmetricTwoportAdaptor
+            and not dt.is_complex
+            and dt.num_repr == NumRepresentation.FIXED_POINT
+        ):
+            _, after_mul, after_add = self._adaptor_stages(n_in)
+            cycles.setdefault("value", n_in - int(after_mul) - int(after_add))
+        elif (
+            pe.operation_type is ConstantMultiplication
+            and dt.is_complex
+            and dt.num_repr == NumRepresentation.FIXED_POINT
+            and pe._latency > 2
+            and n_in
+            and self._coefficient_kinds(pe) == (True, True, False)
+        ):
+            n_in -= 1
+        elif (
+            pe.operation_type is MADS
+            and dt.num_repr == NumRepresentation.FLOATING_POINT
+            and not dt.is_complex
+            and self._fp_backend_for(pe, options) == "amd"
+        ):
+            fused = self._uses_fused_mads(pe)
+            if fused and n_in:
+                n_in -= 1
+            # FMA sign selection uses the multiplicand; chained mode applies
+            # both controls at the adder when operand A arrives.
+            operand_ports = {"is_add": 1 if fused else 0, "do_addsub": 0}
+        return control.pe_controls(
+            pe,
+            n_in,
+            cycles,
+            bool(options.get("pipeline_pe_control", False)),
+            data_type=dt,
+            operand_ports=operand_ports,
+        )
+
+    def _register_addsub_sum(
+        self, pe: "ProcessingElement", split: tuple[int, int]
+    ) -> bool:
+        """Whether the fixed-point arithmetic core registers before output scaling."""
+        if split[1] == 0 or pe.operation_type not in (AddSub, Subtraction, Addition):
+            return False
+        dt = self._dt.for_resource(pe)
+        # Real Addition scales its combinational sum before the wrapper registers.
+        return dt.num_repr == NumRepresentation.FIXED_POINT and (
+            pe.operation_type != Addition or dt.is_complex
+        )
+
     def _resolve_control_cycle(
         self,
         pe: "ProcessingElement",
         control_cycle: dict[str, dict[str, int]],
+        split: tuple[int, int],
     ) -> dict[str, int]:
         """
         Resolve per-control absolute availability cycles for one PE.
@@ -748,8 +875,11 @@ class VhdlPrinter(Printer):
                     matched_key = key
                     break
 
+        resolved: dict[str, int] = {}
+        if self._register_addsub_sum(pe, split):
+            resolved["out0_scale"] = split[0] + 1
         if pe_cycle is None:
-            return {}
+            return resolved
 
         if not isinstance(pe_cycle, dict):
             raise ValueError(
@@ -757,7 +887,6 @@ class VhdlPrinter(Printer):
                 f"to integer cycle, got {pe_cycle!r}"
             )
 
-        resolved: dict[str, int] = {}
         for ctrl_name, cycle in pe_cycle.items():
             if ctrl_name not in control.pe_control_table(pe, self._dt):
                 raise ValueError(
@@ -1522,12 +1651,9 @@ class VhdlPrinter(Printer):
             common.write(code, 1, f"sel <= mul_j & {is_add};")
 
         n_in, n_out = self._register_split or (0, 0)
-        register_sum = n_out > 0
+        register_sum = self._register_addsub_sum(pe, (n_in, n_out))
         if register_sum:
             self._register_split = (n_in, n_out - 1)
-            self._pe_control_cycle.setdefault(pe.entity_name, {}).setdefault(
-                "out0_scale", n_in + 1
-            )
 
         results = []
         for part_index, part in enumerate(parts):
@@ -1659,18 +1785,7 @@ class VhdlPrinter(Printer):
     ) -> tuple[str, str]:
         declarations, code = io.StringIO(), io.StringIO()
 
-        is_real = any(
-            p.operation.value.imag == 0 and p.operation.value.real != 0
-            for p in pe.collection
-        )
-        is_imag = any(
-            p.operation.value.real == 0 and p.operation.value.imag != 0
-            for p in pe.collection
-        )
-        is_complex = any(
-            p.operation.value.real != 0 and p.operation.value.imag != 0
-            for p in pe.collection
-        )
+        is_real, is_imag, is_complex = self._coefficient_kinds(pe)
 
         control_table = pe.control_table
         if "value" in control_table:
@@ -1705,13 +1820,14 @@ class VhdlPrinter(Printer):
 
         common.signal_declaration(declarations, "a, b", self.scalar_type_str)
 
-        if pe._latency > 2 and not is_complex and is_real and is_imag:
-            # Handle a special case where pipelining is done in the middle
-            common.write(code, 1, f"a <= p_0_in_reg_{pe._latency - 3}.re;")
-            common.write(code, 1, f"b <= p_0_in_reg_{pe._latency - 3}.im;")
-        else:
-            common.write(code, 1, "a <= op_0.re;")
-            common.write(code, 1, "b <= op_0.im;")
+        n_in, n_out = self._register_split or (0, 0)
+        register_operands = (
+            pe._latency > 2 and n_in > 0 and not is_complex and is_real and is_imag
+        )
+        if register_operands:
+            self._register_split = (n_in - 1, n_out)
+        common.write(code, 1, "a <= op_0.re;")
+        common.write(code, 1, "b <= op_0.im;")
 
         def mul_statement(
             res: str, op: str, value: str, extend: bool, value_entry
@@ -1808,7 +1924,7 @@ class VhdlPrinter(Printer):
                     f"op_b_im <= resize({value_real_str}, op_b_im'length) when is_real = '1' else resize({value_imag_str}, op_b_im'length);",
                 )
 
-                if pe._latency > 2:
+                if register_operands:
                     common.write(code, 1, "res_re <= op_a_re_reg * op_b_re_reg;")
                     common.write(code, 1, "res_im <= op_a_im_reg * op_b_im_reg;")
                 else:
@@ -1818,12 +1934,14 @@ class VhdlPrinter(Printer):
                 common.write(code, 1, "res_arith_0_re <= res_re;")
                 common.write(code, 1, "res_arith_0_im <= res_im;")
 
-                if pe._latency > 2:
+                if register_operands:
                     common.synchronous_process_prologue(code)
-                    common.write(code, 3, "op_a_re_reg <= op_a_re;")
-                    common.write(code, 3, "op_b_re_reg <= op_b_re;")
-                    common.write(code, 3, "op_a_im_reg <= op_a_im;")
-                    common.write(code, 3, "op_b_im_reg <= op_b_im;")
+                    common.write(code, 3, "if en = '1' then")
+                    common.write(code, 4, "op_a_re_reg <= op_a_re;")
+                    common.write(code, 4, "op_b_re_reg <= op_b_re;")
+                    common.write(code, 4, "op_a_im_reg <= op_a_im;")
+                    common.write(code, 4, "op_b_im_reg <= op_b_im;")
+                    common.write(code, 3, "end if;")
                     common.synchronous_process_epilogue(code)
 
         max_coeff_wl = max(real_entry.wl[0], imag_entry.wl[0] if imag_entry != 0 else 0)
@@ -1840,46 +1958,49 @@ class VhdlPrinter(Printer):
 
     def print_MADS_fixed_point_real(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
         declarations, code = io.StringIO(), io.StringIO()
+        # Align both terms at the finer binary point before adding a guard bit.
+        frac = max(self.frac_bits, 2 * self.frac_bits)
+        product_shift = frac - 2 * self.frac_bits
+        accumulator_shift = frac - self.frac_bits
+        width = 1 + max(2 * self.bits + product_shift, self.bits + accumulator_shift)
+        raw_type = "signed" if self._dt.is_signed else "unsigned"
+        wide_type = f"{raw_type}({width - 1} downto 0)"
+        common.signal_declaration(declarations, "product, accumulator", wide_type)
+        common.signal_declaration(
+            declarations, "res_arith_0", self.get_scalar_type(width)
+        )
 
-        mul_res_bits = 2 * self.bits
-        common.signal_declaration(
-            declarations,
-            "mul_res",
-            f"{self.type_name}({mul_res_bits - 1} downto 0)",
-        )
-        common.signal_declaration(declarations, "mul_res_quant", self.type_str)
-        common.signal_declaration(
-            declarations, "op_b", f"{self.type_name}({mul_res_bits} downto 0)"
-        )
-        common.signal_declaration(
-            declarations, "tmp_res", f"{self.type_name}({mul_res_bits + 1} downto 0)"
-        )
-        common.signal_declaration(
-            declarations, "add_res", f"{self.type_name}({mul_res_bits} downto 0)"
-        )
-        common.signal_declaration(declarations, "res_arith_0", self.type_str)
-
-        common.write(code, 1, "mul_res <= op_1 * op_2;")
+        operands = [
+            f"{raw_type}(op_{i})" if self.vhdl_2008 else f"op_{i}" for i in range(3)
+        ]
+        product = f"resize({operands[1]} * {operands[2]}, {width})"
+        if product_shift:
+            product = f"shift_left({product}, {product_shift})"
+        accumulator = f"resize({operands[0]}, {width})"
+        if accumulator_shift:
+            accumulator = f"shift_left({accumulator}, {accumulator_shift})"
+        common.write(code, 1, f"product <= {product};")
         common.write(
             code,
             1,
-            f"mul_res_quant <= resize(mul_res, {self.bits});",
-        )
-        common.write(
-            code,
-            1,
-            f"op_b <= resize(mul_res, {mul_res_bits + 1}) when is_add = '1' else not resize(mul_res, {mul_res_bits + 1});",
-        )
-        common.write(code, 1, "tmp_res <= (op_0 & '1') + (op_b & not is_add);")
-        common.write(code, 1, f"add_res <= tmp_res({mul_res_bits + 1} downto 1);")
-        common.write(
-            code,
-            1,
-            "res_arith_0 <= resize(add_res, res_arith_0'length) when do_addsub = '1' else mul_res_quant;",
+            f"accumulator <= {accumulator} when do_addsub = '1' else (others => '0');",
         )
 
-        wls = [self._dt.wl]
-        return wls, (declarations.getvalue(), code.getvalue())
+        # Subtracting from zero implements the negative product-only mode too.
+        addition = "accumulator + product"
+        subtraction = "accumulator - product"
+        if self.vhdl_2008:
+            addition = f"{self.type_name}({addition})"
+            subtraction = f"{self.type_name}({subtraction})"
+        common.write(code, 1, "res_arith_0 <=")
+        if not self._dt.is_signed and self._dt.overflow_mode == OverflowMode.SATURATION:
+            common.write(
+                code,
+                2,
+                "(others => '0') when is_add = '0' and accumulator < product else",
+            )
+        common.write(code, 2, f"{addition} when is_add = '1' else {subtraction};")
+        return [(width - frac, frac)], (declarations.getvalue(), code.getvalue())
 
     def print_SymmetricTwoportAdaptor_fixed_point_real(
         self, pe: "ProcessingElement"
@@ -1895,17 +2016,14 @@ class VhdlPrinter(Printer):
         mul_res_type = f"{self.type_name}({self.bits + value_bits - 1} downto 0)"
 
         n_in, n_out = self._register_split
-        pipeline_after_mul = n_in >= 2
-        pipeline_after_add = n_in >= 3
-        pipeline_after_sub = n_in >= 4
+        pipeline_after_sub, pipeline_after_mul, pipeline_after_add = (
+            self._adaptor_stages(n_in)
+        )
         n_consumed = (
             int(pipeline_after_mul) + int(pipeline_after_add) + int(pipeline_after_sub)
         )
         if n_consumed:
             self._register_split = (n_in - n_consumed, n_out)
-
-        if pipeline_after_sub:
-            self._pe_control_cycle.setdefault(pe.entity_name, {}).setdefault("value", 2)
 
         add_res_type = f"{self.type_name}({self.bits + value_bits} downto 0)"
 
@@ -2055,29 +2173,36 @@ class VhdlPrinter(Printer):
         self, pe: "ProcessingElement"
     ) -> tuple[WLS, CODE]:
         declarations, code = io.StringIO(), io.StringIO()
-        tmp_res_bits = self.int_bits + 2 * self.frac_bits
-        res_bits = self.int_bits + 2 * self.frac_bits
+        frac = self.frac_bits
+        if frac < 0:
+            # At this resolution even the largest reciprocal truncates to zero.
+            common.signal_declaration(declarations, "res_arith_0", self.type_str)
+            common.write(code, 1, "res_arith_0 <= (others => '0');")
+            return [self._dt.wl], (declarations.getvalue(), code.getvalue())
 
-        common.signal_declaration(declarations, "unity", signed_type(tmp_res_bits))
-        common.signal_declaration(declarations, "a", self.type_str)
-        common.signal_declaration(declarations, "tmp_res", signed_type(tmp_res_bits))
-        common.signal_declaration(declarations, "res_arith_0", signed_type(res_bits))
-
-        common.write(code, 1, "a <= op_0;")
+        # Dividing 2**(2*frac) by the raw operand yields a quotient with
+        # frac fractional bits. Keep its guard bits for the shared output cast.
+        width = max(self.bits, 2 * frac + 1 + int(self._dt.is_signed))
+        raw_type = "signed" if self._dt.is_signed else "unsigned"
+        common.constant_declaration(
+            declarations,
+            "unity",
+            f"{raw_type}({width - 1} downto 0)",
+            f"({2 * frac} => '1', others => '0')",
+        )
+        common.signal_declaration(
+            declarations, "res_arith_0", self.get_scalar_type(width)
+        )
+        operand = f"{raw_type}(op_0)" if self.vhdl_2008 else "op_0"
+        quotient = f"unity / {operand}"
+        if self.vhdl_2008:
+            quotient = f"{self.type_name}({quotient})"
         common.write(
             code,
             1,
-            f"unity <= to_signed({2 ** (2 * self.frac_bits)}, {tmp_res_bits});",
+            f"res_arith_0 <= {quotient} when {operand} /= 0 else (others => '0');",
         )
-        common.write(code, 1, "tmp_res <= unity / a when a /= 0 else (others => '0');")
-        common.write(
-            code,
-            1,
-            f"res_arith_0 <= shift_left(resize(tmp_res, {res_bits}), {self.frac_bits});",
-        )
-
-        wls = [(self.int_bits, 2 * self.frac_bits)]
-        return wls, (declarations.getvalue(), code.getvalue())
+        return [(width - frac, frac)], (declarations.getvalue(), code.getvalue())
 
     # ------------------------------------------------------------------
     # Floating-point operations
@@ -2295,18 +2420,9 @@ class VhdlPrinter(Printer):
     ) -> tuple[WLS, CODE]:
         if self._fp_backend != "amd":
             return self.print_default()
-        # check when inputs arrive and use the appropriate topology
-        op = pe.processes[0].operation
-        in_offsets = op.input_latency_offsets
-        delta = in_offsets[0] - min(in_offsets[1], in_offsets[2])
-        if delta > 0:
-            return self._amd_fp_mads_chained_backend()
-        elif delta == 0:
+        if self._uses_fused_mads(pe):
             return self._amd_fp_mads_fma()
-        else:
-            raise NotImplementedError(
-                "MADS where a arrives before b and c is not supported with AMD FP backend."
-            )
+        return self._amd_fp_mads_chained_backend()
 
     def _amd_fp_backend(
         self,
