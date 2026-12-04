@@ -15,7 +15,6 @@ entity mem0 is
     port (
         clk : in std_logic;
         en : in std_logic;
-        ctrl_back_edge : in unsigned(0 downto 0);
         ctrl_output : in unsigned(0 downto 0);
         p_0_in : in complex;
         p_0_out : out complex
@@ -24,6 +23,7 @@ end entity mem0;
 
 architecture rtl of mem0 is
 
+    constant ctrl_back_edge : unsigned(0 downto 0) := "0";
 
     -- Shift register
     type shift_reg_type is array(0 to 2-1) of complex;

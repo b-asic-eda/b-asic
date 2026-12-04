@@ -60,6 +60,7 @@ def architecture(
     pipeline_output_mux: bool = False,
     pipeline_back_edge_mux: bool = False,
     external_control: bool = False,
+    controls=(),
 ) -> None:
     """
     Generate architecture for register-based storage.
@@ -86,6 +87,8 @@ def architecture(
     pipeline_back_edge_mux : bool, default: False
         If True, register the back-edge multiplexer select signal, decoding it
         one clock cycle earlier to compensate for the added register stage.
+    controls : sequence
+        Scheduled controls for this unit; invariant fields are declared locally.
     external_control : bool, default: False
         Receive control signals from the enclosing architecture or generate them locally.
     """
@@ -115,6 +118,7 @@ def architecture(
     #
     # Write architecture header
     common.write(f, 0, f"architecture rtl of {memory.entity_name} is", end="\n\n")
+    control.local_constants(f, controls)
 
     # Schedule time counter
     if not external_control:

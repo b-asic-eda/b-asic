@@ -27,10 +27,6 @@ architecture rtl of first_order_iir is
             clk : in std_logic;
             en : in std_logic;
             schedule_cnt : in unsigned(1 downto 0);
-            mul_j : in std_logic;
-            in0_scale : in signed(0 downto 0);
-            in1_scale : in signed(0 downto 0);
-            out0_scale : in signed(0 downto 0);
             p_0_in : in signed(15 downto 0);
             p_1_in : in signed(15 downto 0);
             p_0_out : out signed(15 downto 0)
@@ -104,18 +100,14 @@ architecture rtl of first_order_iir is
     signal schedule_cnt : unsigned(1 downto 0) := (others => '0');
 
     -- Control signals
-    type control_rom_type is array (0 to 3) of std_logic_vector(68 downto 0);
+    type control_rom_type is array (0 to 3) of std_logic_vector(64 downto 0);
     constant control_rom : control_rom_type := (
-        0 => "00000010010101111101100001100110100010001111011000001000011--0010000-",
-        1 => "000000100101011111011000011001101000100011110110000010000110010011110",
-        2 => "00000011010100000100111100110010111011100001001111101111010011000--01",
+        0 => "0010010101111101100001100110100010001111011000001000011--0010000-",
+        1 => "00100101011111011000011001101000100011110110000010000110010011110",
+        2 => "0011010100000100111100110010111011100001001111101111010011000--01",
         others => (others => '-')
     );
-    signal control_word : std_logic_vector(68 downto 0);
-    alias adder_mul_j : std_logic is control_word(68);
-    alias adder_in0_scale : std_logic_vector(0 downto 0) is control_word(67 downto 67);
-    alias adder_in1_scale : std_logic_vector(0 downto 0) is control_word(66 downto 66);
-    alias adder_out0_scale : std_logic_vector(0 downto 0) is control_word(65 downto 65);
+    signal control_word : std_logic_vector(64 downto 0);
     alias mult_value : std_logic_vector(54 downto 0) is control_word(64 downto 10);
     alias mem0_ctrl_write_adr_0 : std_logic_vector(1 downto 0) is control_word(9 downto 8);
     alias mem0_ctrl_write_en_0 : std_logic is control_word(7);
@@ -134,10 +126,6 @@ begin
             clk => clk,
             en => en,
             schedule_cnt => schedule_cnt,
-            mul_j => adder_mul_j,
-            in0_scale => signed(adder_in0_scale),
-            in1_scale => signed(adder_in1_scale),
-            out0_scale => signed(adder_out0_scale),
             p_0_in => adder_0_in,
             p_1_in => adder_1_in,
             p_0_out => adder_0_out

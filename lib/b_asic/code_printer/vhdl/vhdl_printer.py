@@ -221,9 +221,12 @@ class VhdlPrinter(Printer):
                 Map physical stream names to lists of input/output PE entity
                 names. Scheduled transfers from grouped resources share one
                 FIFO in schedule order. Unlisted resources get their own stream.
-            centralize_control : :class:`bool`, default ``True``
+            centralize_control : bool or list, default ``True``
                 Generate a shared schedule-indexed control ROM in the top-level
-                architecture instead of distributed control generation.
+                architecture instead of distributed control generation. Pass a list
+                of PE or memory objects or their entity names to centralize only
+                those units (including their input multiplexers). An empty list
+                selects none. Time-invariant controls stay inside their unit.
                 When memory storage is unfolded, use separate PE and memory
                 control ROMs indexed by their respective schedule counters.
             pipeline_control : :class:`bool`, default ``False``
@@ -285,6 +288,7 @@ class VhdlPrinter(Printer):
                 Register the back-edge multiplexer select signal.
         """
         kwargs = self._control_options(kwargs)
+        selected = self._centralized_units(arch, kwargs.get("centralize_control", True))
         self._stream_options(arch, kwargs)
         dir_path = Path(path)
         dir_path.mkdir(parents=True, exist_ok=True)
@@ -304,7 +308,7 @@ class VhdlPrinter(Printer):
                     0,
                     printer(
                         pe,
-                        _external_control=bool(kwargs.get("centralize_control", True)),
+                        _external_control=pe.entity_name in selected,
                         **kwargs,
                     ),
                     end="",
@@ -320,7 +324,7 @@ class VhdlPrinter(Printer):
                     0,
                     printer(
                         mem,
-                        _external_control=bool(kwargs.get("centralize_control", True)),
+                        _external_control=mem.entity_name in selected,
                         **kwargs,
                     ),
                     end="",
@@ -478,13 +482,31 @@ class VhdlPrinter(Printer):
         return f.getvalue()
 
     @staticmethod
+    def _centralized_units(arch: "Architecture", selection) -> set[str]:
+        units = [*arch.processing_elements, *arch.memories]
+        names = {unit.entity_name for unit in units}
+        if isinstance(selection, bool):
+            return names if selection else set()
+        if not isinstance(selection, list):
+            raise TypeError("centralize_control must be a bool or a list of units")
+        selected = set()
+        for unit in selection:
+            name = unit.entity_name if unit in units else unit
+            if name not in names:
+                raise ValueError(f"Unknown centralized control unit: {name!r}")
+            selected.add(name)
+        return selected
+
+    @staticmethod
     def _control_options(options: dict) -> dict:
         options = dict(options)
         centralized = bool(options.get("centralize_control", True))
         registered = bool(options.get("pipeline_control", False))
         if not centralized:
             if registered:
-                raise ValueError("pipeline_control requires centralize_control=True")
+                raise ValueError(
+                    "pipeline_control requires centralize_control=True or a nonempty unit list"
+                )
             return options
 
         if "pipeline_control" not in options:
@@ -506,6 +528,7 @@ class VhdlPrinter(Printer):
 
     def print_Architecture(self, arch: "Architecture", **kwargs) -> str | None:
         kwargs = self._control_options(kwargs)
+        selected = self._centralized_units(arch, kwargs.get("centralize_control", True))
         streams = self._stream_options(arch, kwargs)
         io_registers = bool(kwargs.get("io_registers", False))
         input_register = bool(kwargs.get("input_register", False)) or io_registers
@@ -515,8 +538,10 @@ class VhdlPrinter(Printer):
         )
         enable_pin = bool(kwargs.get("enable_pin", True))
         controls = {}
-        if kwargs.get("centralize_control", True):
+        if selected:
             for pe in arch.processing_elements:
+                if pe.entity_name not in selected:
+                    continue
                 split = self._resolve_pe_registers(pe, kwargs.get("pe_registers", {}))
                 cycles = self._resolve_control_cycle(
                     pe, kwargs.get("control_cycle", {})
@@ -529,14 +554,12 @@ class VhdlPrinter(Printer):
                     data_type=self._dt,
                 )
             for mem in arch.memories:
-                controls[mem.entity_name] = control.memory_controls(mem, kwargs)
-            pe_mux_info, mem_mux_info = top_level._collect_mux_info(arch)
-            controls[""] = control.mux_controls(
-                arch.memory_schedule_time,
-                pe_mux_info,
-                mem_mux_info,
-                multiplexer_control_registered,
-            )
+                if mem.entity_name in selected:
+                    controls[mem.entity_name] = control.memory_controls(mem, kwargs)
+            controls = {
+                name: control.dynamic_controls(items)
+                for name, items in controls.items()
+            }
         f = io.StringIO()
         if streams:
             f.write(streaming.fifo_source(arch.entity_name))
@@ -560,6 +583,7 @@ class VhdlPrinter(Printer):
             multiplexer_control_registered,
             enable_pin=enable_pin,
             controls=controls,
+            external_schedule_counter=kwargs.get("external_schedule_counter", True),
             streams=streams,
         )
         return f.getvalue()
@@ -624,6 +648,7 @@ class VhdlPrinter(Printer):
                 "std_logic_vector": kwargs.get("std_logic_vector", False),
                 "pipeline_control_signals": kwargs.get("pipeline_mem_control", False),
                 "external_control": external_control,
+                "controls": controls,
             }
 
             memory_storage.entity(
@@ -632,7 +657,7 @@ class VhdlPrinter(Printer):
                 self._dt,
                 external_schedule_counter=memory_kwargs["external_schedule_counter"],
                 std_logic_vector=memory_kwargs["std_logic_vector"],
-                controls=controls,
+                controls=control.dynamic_controls(controls),
                 external_control=external_control,
             )
             memory_storage.architecture(f, mem, self._dt, **memory_kwargs)
@@ -647,13 +672,14 @@ class VhdlPrinter(Printer):
                 "pipeline_output_mux": kwargs.get("pipeline_output_mux", False),
                 "pipeline_back_edge_mux": kwargs.get("pipeline_back_edge_mux", False),
                 "external_control": external_control,
+                "controls": controls,
             }
             register_storage.entity(
                 f,
                 mem,
                 self._dt,
                 std_logic_vector=register_kwargs["std_logic_vector"],
-                controls=controls,
+                controls=control.dynamic_controls(controls),
                 external_control=external_control,
             )
             register_storage.architecture(
@@ -715,7 +741,12 @@ class VhdlPrinter(Printer):
             if external_control
             else []
         )
-        processing_element.entity(f, pe, self._dt, controls=controls)
+        processing_element.entity(
+            f,
+            pe,
+            self._dt,
+            controls=control.dynamic_controls(controls),
+        )
         core_code = self.print_operation(pe)
         processing_element.architecture(
             f,
@@ -725,6 +756,7 @@ class VhdlPrinter(Printer):
             register_split=self._register_split,
             control_cycle=pe_control_cycle,
             pipeline_control_signals=pipeline_pe_control_signals,
+            controls=controls,
             external_control=external_control,
         )
         return f.getvalue()
