@@ -27,12 +27,11 @@ architecture rtl of operator is
     signal op_0 : signed(15 downto 0);
 
     -- Arithmetic core signals
-    signal unity : signed(27 downto 0);
-    signal a : signed(15 downto 0);
-    signal tmp_res : signed(27 downto 0);
-    signal res_arith_0 : signed(27 downto 0);
-    signal res_quant_0 : signed(15 downto 0);
+    constant unity : signed(25 downto 0) := (24 => '1', others => '0');
+    signal res_arith_0 : signed(25 downto 0);
+    signal res_quant_0 : signed(25 downto 0);
     signal res_overflow_0 : signed(15 downto 0);
+    signal pos_overflow_0, neg_overflow_0 : std_logic;
 
 begin
 
@@ -50,15 +49,14 @@ begin
     p_0_out <= res_overflow_0_reg_0;
 
     -- Arithmetic core
-    a <= op_0;
-    unity <= to_signed(16777216, 28);
-    tmp_res <= unity / a when a /= 0 else (others => '0');
-    res_arith_0 <= shift_left(resize(tmp_res, 28), 12);
+    res_arith_0 <= unity / op_0 when op_0 /= 0 else (others => '0');
 
-    -- Quantization of out0: magnitude truncation
-    res_quant_0 <= res_arith_0(27 downto 12) + (to_signed(0, 15) & res_arith_0(27));
+    -- Quantization of out0: magnitude truncation, no fractional bits removed
+    res_quant_0 <= res_arith_0(25 downto 0);
 
     -- Overflow handling of out0: saturation
-    res_overflow_0 <= res_quant_0(15 downto 0);
+    pos_overflow_0 <= '1' when res_quant_0(25 downto 16) /= (9 downto 0 => res_quant_0(15)) and res_quant_0(25) = '0' else '0';
+    neg_overflow_0 <= '1' when res_quant_0(25 downto 16) /= (9 downto 0 => res_quant_0(15)) and res_quant_0(25) = '1' else '0';
+    res_overflow_0 <= to_signed(32767, 16) when pos_overflow_0 = '1' else to_signed(-32768, 16) when neg_overflow_0 = '1' else res_quant_0(15 downto 0);
 
 end architecture rtl;

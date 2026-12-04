@@ -368,21 +368,20 @@ def test_memory_vhdl_cell_addresses(assign):
         schedule_time=6,
     )
     memory = Memory(variables, entity_name="memory", assign=assign)
-    vhdl = VhdlPrinter(DataType(8)).print_Memory(memory, output_sync=False)
+    vhdl = VhdlPrinter(DataType(8)).print_Memory(
+        memory, output_sync=False, compress_control_columns=False
+    )
 
     assert vhdl is not None
     assert f"array(0 to {0 if assign else 1})" in vhdl
-    for variable, address in zip(variables, [0, 0 if assign else 1], strict=True):
-        assert re.search(
-            rf"-- Variable {re.escape(repr(variable.name))}, start time {variable.start_time}\s+when \"[01]+\" =>\s+"
-            rf"write_adr_0_0_0 <= to_unsigned\({address},",
-            vhdl,
-        )
-        assert re.search(
-            rf"-- Variable {re.escape(repr(variable.name))}, start time {variable.start_time}\s+when \"[01]+\" =>\s+"
-            rf"read_adr_0_0_0 <= to_unsigned\({address},",
-            vhdl,
-        )
+    if assign:
+        assert 'constant ctrl_write_adr_0 : unsigned(0 downto 0) := "0";' in vhdl
+        assert 'constant ctrl_read_adr_0 : unsigned(0 downto 0) := "0";' in vhdl
+    else:
+        # The word holds write address, write enable, and read address.
+        assert '0 => "00100"' in vhdl  # write first to cell 0
+        assert '2 => "01100"' in vhdl  # write second to cell 1 and read first
+        assert '4 => "--001"' in vhdl  # read second
 
 
 @pytest.mark.parametrize("fontname", [None, "DejaVu Sans"])

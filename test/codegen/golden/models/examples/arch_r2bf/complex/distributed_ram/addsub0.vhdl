@@ -24,14 +24,24 @@ end entity addsub0;
 
 architecture rtl of addsub0 is
 
+    constant mul_j : std_logic := '0';
+    constant in0_scale : signed(0 downto 0) := "0";
+    constant in1_scale : signed(0 downto 0) := "0";
+    constant out0_scale : signed(0 downto 0) := "0";
+    -- Control signals
+    type local_control_rom_type is array (0 to 1) of std_logic_vector(0 downto 0);
+    constant local_control_rom : local_control_rom_type := (
+        0 => "0",
+        1 => "1",
+        others => (others => '-')
+    );
+    signal local_control_word : std_logic_vector(0 downto 0);
+
+    signal local_decoded_word : std_logic_vector(0 downto 0);
+    alias is_add : std_logic is local_decoded_word(0);
     -- Pipeline, operand, and control signals
     signal op_0 : complex;
     signal op_1 : complex;
-    signal is_add : std_logic := '0';
-    signal mul_j : std_logic := '0';
-    signal in0_scale : signed(0 downto 0) := (others => '0');
-    signal in1_scale : signed(0 downto 0) := (others => '0');
-    signal out0_scale : signed(0 downto 0) := (others => '0');
 
     -- Arithmetic core signals
     signal sel : std_logic_vector(1 downto 0);
@@ -56,23 +66,11 @@ architecture rtl of addsub0 is
 
 begin
 
+    local_decoded_word <= (0 => local_control_word(0));
+    local_control_word <= local_control_rom(to_integer(schedule_cnt));
     -- Pipeline registers, operands, and control
     op_0 <= p_0_in;
     op_1 <= p_1_in;
-    with schedule_cnt select
-        is_add <=
-            '0' when "0",
-            '1' when "1",
-            '-' when others;
-
-    mul_j <= '0';
-
-    in0_scale <= b"0";
-
-    in1_scale <= b"0";
-
-    out0_scale <= b"0";
-
     p_0_out <= res_overflow_0;
 
     -- Arithmetic core

@@ -55,7 +55,9 @@ def test_r4bf_register_memory_simulate(tmp_path, arch_r4bf, pipeline_control):
         arch_r4bf.processing_elements, memories, "r4bf", arch_r4bf.direct_interconnects
     )
     printer = VhdlPrinter(DataType(32, is_complex=True))
-    printer.print(arch, path=tmp_path, pipeline_control=pipeline_control)
+    printer.print(
+        arch, path=tmp_path, centralize_control=True, pipeline_control=pipeline_control
+    )
     for memory in memories:
         code = (tmp_path / f"{memory.entity_name}.vhdl").read_text()
         assert code.endswith(";\n")

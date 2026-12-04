@@ -110,6 +110,7 @@ printer.print(
         "rec0": "amd",
     },
     io_registers=True, # add registers to input and output ports
+    centralize_control=True,
     pipeline_control=True, # pipeline control signals
 )
 

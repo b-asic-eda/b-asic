@@ -21,6 +21,20 @@ end entity mem0;
 
 architecture rtl of mem0 is
 
+    constant ctrl_write_adr_0 : unsigned(0 downto 0) := "0";
+    constant ctrl_read_adr_0 : unsigned(0 downto 0) := "0";
+    -- Control signals
+    type local_control_rom_type is array (0 to 1) of std_logic_vector(0 downto 0);
+    constant local_control_rom : local_control_rom_type := (
+        0 => "1",
+        1 => "0",
+        others => (others => '-')
+    );
+    signal local_control_word : std_logic_vector(0 downto 0);
+
+    signal local_decoded_word : std_logic_vector(1 downto 0);
+    alias ctrl_write_en_0 : std_logic is local_decoded_word(1);
+    alias ctrl_forward : std_logic is local_decoded_word(0);
     -- HDL memory description
     type mem_type is array(0 to 0) of signed(15 downto 0);
     signal memory : mem_type := (others => (others => '0'));
@@ -32,11 +46,6 @@ architecture rtl of mem0 is
     signal write_adr_0 : unsigned(0 downto 0);
     signal write_en_0 : std_logic;
 
-    -- Address generation multiplexing signals
-    signal write_adr_0_0_0 : unsigned(0 downto 0);
-    signal write_en_0_0_0 : std_logic;
-    signal read_adr_0_0_0 : unsigned(0 downto 0);
-
     -- Type conversion for interface
     signal p_0_in_internal : signed(15 downto 0) := (others => '0');
     signal p_0_out_internal : signed(15 downto 0) := (others => '0');
@@ -44,6 +53,8 @@ architecture rtl of mem0 is
 
 begin
 
+    local_decoded_word <= local_control_word(0) & local_control_word(0);
+    local_control_word <= local_control_rom(to_integer(schedule_cnt));
 
     -- Type conversions
     p_0_in_internal <= p_0_in;
@@ -61,9 +72,9 @@ begin
         end if;
     end process mem_0_proc;
     read_port_0 <= memory(to_integer(read_adr_0));
-    read_adr_0 <= read_adr_0_0_0;
-    write_adr_0 <= write_adr_0_0_0;
-    write_en_0 <= write_en_0_0_0;
+    read_adr_0 <= ctrl_read_adr_0;
+    write_adr_0 <= ctrl_write_adr_0;
+    write_en_0 <= ctrl_write_en_0;
     write_port_0 <= p_0_in_internal;
 
     -- Input and output assignments
@@ -79,45 +90,5 @@ begin
             end if;
         end if;
     end process output_reg_proc;
-
-    with schedule_cnt select
-        forward <=
-            '1' when "0",
-            '0' when "1",
-            '-' when others;
-
-    --
-    -- Memory write address generation
-    --
-    mem_write_address_proc_0: process(schedule_cnt)
-    begin
-            case schedule_cnt is
-                -- Variable 'in0.0', start time 0
-                when "0" =>
-                    write_adr_0_0_0 <= to_unsigned(0, write_adr_0_0_0'length);
-                    write_en_0_0_0 <= '1';
-                when others =>
-                    write_adr_0_0_0 <= (others => '-');
-                    write_en_0_0_0 <= '0';
-            end case;
-    end process mem_write_address_proc_0;
-
-
-    --
-    -- Memory read address generation
-    --
-    mem_read_address_proc_0: process(schedule_cnt)
-    begin
-            case schedule_cnt is
-                -- Variable 'in0.0', start time 0
-                when "1" =>
-                    read_adr_0_0_0 <= to_unsigned(0, read_adr_0_0_0'length);
-                -- Variable 'in0.0', start time 0
-                when "0" =>
-                    read_adr_0_0_0 <= to_unsigned(0, read_adr_0_0_0'length);
-                when others =>
-                    read_adr_0_0_0 <= to_unsigned(0, read_adr_0_0_0'length);
-            end case;
-    end process mem_read_address_proc_0;
-
+    forward <= ctrl_forward;
 end architecture rtl;

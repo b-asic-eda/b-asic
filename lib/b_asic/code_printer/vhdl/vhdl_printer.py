@@ -221,7 +221,7 @@ class VhdlPrinter(Printer):
                 Map physical stream names to lists of input/output PE entity
                 names. Scheduled transfers from grouped resources share one
                 FIFO in schedule order. Unlisted resources get their own stream.
-            centralize_control : bool or list, default ``True``
+            centralize_control : bool or list, default ``False``
                 Generate a shared schedule-indexed control ROM in the top-level
                 architecture instead of distributed control generation. Pass a list
                 of PE or memory objects or their entity names to centralize only
@@ -229,6 +229,14 @@ class VhdlPrinter(Printer):
                 selects none. Time-invariant controls stay inside their unit.
                 When memory storage is unfolded, use separate PE and memory
                 control ROMs indexed by their respective schedule counters.
+            compress_control_columns : bool, default ``True``
+                Omit constant bits and share ROM columns whose scheduled bits
+                agree wherever both are specified. Reconstruct each control
+                at its original width. Local tables share columns within each PE
+                or memory, with aliases into a single decoded word. Disabling
+                compression keeps the merged layout without sharing bits.
+                Top-level input muxes share by destination unit;
+                centralized tables share by schedule counter.
             pipeline_control : :class:`bool`, default ``False``
                 Register all outputs of the centralized control ROM. Component
                 control pipeline options must agree with this setting when supplied.
@@ -288,7 +296,9 @@ class VhdlPrinter(Printer):
                 Register the back-edge multiplexer select signal.
         """
         kwargs = self._control_options(kwargs)
-        selected = self._centralized_units(arch, kwargs.get("centralize_control", True))
+        selected = self._centralized_units(
+            arch, kwargs.get("centralize_control", False)
+        )
         self._stream_options(arch, kwargs)
         dir_path = Path(path)
         dir_path.mkdir(parents=True, exist_ok=True)
@@ -500,7 +510,7 @@ class VhdlPrinter(Printer):
     @staticmethod
     def _control_options(options: dict) -> dict:
         options = dict(options)
-        centralized = bool(options.get("centralize_control", True))
+        centralized = bool(options.get("centralize_control", False))
         registered = bool(options.get("pipeline_control", False))
         if not centralized:
             if registered:
@@ -528,7 +538,9 @@ class VhdlPrinter(Printer):
 
     def print_Architecture(self, arch: "Architecture", **kwargs) -> str | None:
         kwargs = self._control_options(kwargs)
-        selected = self._centralized_units(arch, kwargs.get("centralize_control", True))
+        selected = self._centralized_units(
+            arch, kwargs.get("centralize_control", False)
+        )
         streams = self._stream_options(arch, kwargs)
         io_registers = bool(kwargs.get("io_registers", False))
         input_register = bool(kwargs.get("input_register", False)) or io_registers
@@ -583,6 +595,7 @@ class VhdlPrinter(Printer):
             multiplexer_control_registered,
             enable_pin=enable_pin,
             controls=controls,
+            compress_control_columns=kwargs.get("compress_control_columns", True),
             external_schedule_counter=kwargs.get("external_schedule_counter", True),
             streams=streams,
         )
@@ -636,7 +649,8 @@ class VhdlPrinter(Printer):
             common.package_header(f, "types")
 
         external_control = bool(kwargs.get("_external_control", False))
-        controls = control.memory_controls(mem, kwargs) if external_control else []
+        compress = kwargs.get("compress_control_columns", True)
+        controls = control.memory_controls(mem, kwargs)
 
         if mem._memory_type == "RAM":
             # Extract known kwargs for memory_storage, pass through others
@@ -649,6 +663,7 @@ class VhdlPrinter(Printer):
                 "pipeline_control_signals": kwargs.get("pipeline_mem_control", False),
                 "external_control": external_control,
                 "controls": controls,
+                "compress_control_columns": compress,
             }
 
             memory_storage.entity(
@@ -657,7 +672,7 @@ class VhdlPrinter(Printer):
                 self._dt,
                 external_schedule_counter=memory_kwargs["external_schedule_counter"],
                 std_logic_vector=memory_kwargs["std_logic_vector"],
-                controls=control.dynamic_controls(controls),
+                controls=control.dynamic_controls(controls) if external_control else [],
                 external_control=external_control,
             )
             memory_storage.architecture(f, mem, self._dt, **memory_kwargs)
@@ -673,13 +688,14 @@ class VhdlPrinter(Printer):
                 "pipeline_back_edge_mux": kwargs.get("pipeline_back_edge_mux", False),
                 "external_control": external_control,
                 "controls": controls,
+                "compress_control_columns": compress,
             }
             register_storage.entity(
                 f,
                 mem,
                 self._dt,
                 std_logic_vector=register_kwargs["std_logic_vector"],
-                controls=control.dynamic_controls(controls),
+                controls=control.dynamic_controls(controls) if external_control else [],
                 external_control=external_control,
             )
             register_storage.architecture(
@@ -730,24 +746,23 @@ class VhdlPrinter(Printer):
             common.package_header(f, "types")
         pe_control_cycle = self._resolve_control_cycle(pe, self._pe_control_cycle)
         external_control = bool(kwargs.get("_external_control", False))
-        controls = (
-            control.pe_controls(
-                pe,
-                self._register_split[0],
-                pe_control_cycle,
-                pipeline_pe_control_signals,
-                data_type=self._dt,
-            )
-            if external_control
-            else []
+        input_registers = self._register_split[0]
+        core_code = self.print_operation(pe)
+        # Some cores consume pipeline registers internally. Match the local
+        # decoder's offset to the remaining input registers.
+        controls = control.pe_controls(
+            pe,
+            input_registers if external_control else self._register_split[0],
+            pe_control_cycle,
+            pipeline_pe_control_signals,
+            data_type=self._dt,
         )
         processing_element.entity(
             f,
             pe,
             self._dt,
-            controls=control.dynamic_controls(controls),
+            controls=control.dynamic_controls(controls) if external_control else [],
         )
-        core_code = self.print_operation(pe)
         processing_element.architecture(
             f,
             pe,
@@ -756,6 +771,7 @@ class VhdlPrinter(Printer):
             register_split=self._register_split,
             control_cycle=pe_control_cycle,
             pipeline_control_signals=pipeline_pe_control_signals,
+            compress_control_columns=kwargs.get("compress_control_columns", True),
             controls=controls,
             external_control=external_control,
         )

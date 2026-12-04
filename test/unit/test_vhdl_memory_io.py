@@ -85,20 +85,51 @@ def test_invalid_address(address):
         VhdlPrinter(DataType(8)).print_ProcessingElement(pe)
 
 
+def test_local_columns_shared_across_memory_io_tables():
+    reader, _ = _architecture().processing_elements
+    code = VhdlPrinter(DataType(8)).print_ProcessingElement(reader)
+    # Bank B is requested in the cycle that bank A returns. The address,
+    # request enable, and return mux must all use the same physical column.
+    assert "signal local_control_word : std_logic_vector(2 downto 0);" in code
+    assert (
+        "alias bank_1_address : std_logic_vector(4 downto 0) is local_decoded_word(7 downto 3);"
+        in code
+    )
+    assert "alias bank_1_active : std_logic is local_decoded_word(2);" in code
+    assert (
+        "alias return_bank : unsigned(1 downto 0) is local_decoded_word_unsigned(1 downto 0);"
+        in code
+    )
+    assert "local_decoded_word_unsigned <= unsigned(local_decoded_word);" in code
+    assert '0 => "001"' in code
+    assert '2 => "010"' in code
+    assert '4 => "100"' in code
+    bit = "local_control_word"
+    assert (
+        f"local_decoded_word <= {bit}(0) & {bit}(1) & '0' & '0' & '0' & "
+        f"{bit}(1) & {bit}(1) & {bit}(2) & {bit}(1);"
+    ) in code
+
+
 def test_requests_and_read_return_timing():
     arch = _architecture()
     reader, writer = arch.processing_elements
     printer = VhdlPrinter(DataType(8))
-    read_code = printer.print_ProcessingElement(reader)
-    write_code = printer.print_ProcessingElement(writer)
+    read_code = printer.print_ProcessingElement(reader, compress_control_columns=False)
+    write_code = printer.print_ProcessingElement(writer, compress_control_columns=False)
     assert "-- memory_0: memory name 'A'" in read_code
     assert "-- memory_1: memory name 'B'" in read_code
-    assert "p_memory_0_enable <= en when schedule_cnt = \"000\" else '0';" in read_code
-    assert "p_memory_1_enable <= en when schedule_cnt = \"010\" else '0';" in read_code
-    assert 'p_memory_0_0_in when "010"' in read_code
-    assert 'p_memory_1_0_in when "100"' in read_code
-    assert '"0111" when "010"' in write_code
-    assert '"1000" when "100"' in write_code
+    assert "p_memory_0_enable <= en and bank_0_active;" in read_code
+    assert "p_memory_1_enable <= en and bank_1_active;" in read_code
+    # Uncompressed reader fields: A active, B address, B active, return bank.
+    assert '0 => "100000000"' in read_code
+    assert '2 => "010001101"' in read_code
+    assert '4 => "000000010"' in read_code
+    assert "p_memory_0_0_in when 1" in read_code
+    assert "p_memory_1_0_in when 2" in read_code
+    # Writer fields: address and enable.
+    assert '2 => "01111"' in write_code
+    assert '4 => "10001"' in write_code
     assert "res_overflow_0_reg" not in read_code
 
 
@@ -107,7 +138,7 @@ def test_requests_and_read_return_timing():
     [
         {},
         {"centralize_control": False},
-        {"pipeline_control": True},
+        {"centralize_control": True, "pipeline_control": True},
         {"io_registers": True},
         {"enable_pin": False},
     ],
@@ -147,7 +178,7 @@ def test_architecture_wiring_and_enable(options):
     [
         {},
         {"centralize_control": False},
-        {"pipeline_control": True, "io_registers": True},
+        {"centralize_control": True, "pipeline_control": True, "io_registers": True},
     ],
 )
 def test_generate_and_compile(tmp_path, data_type, options):

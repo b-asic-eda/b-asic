@@ -61,6 +61,7 @@ def architecture(
     pipeline_back_edge_mux: bool = False,
     external_control: bool = False,
     controls=(),
+    compress_control_columns: bool = True,
 ) -> None:
     """
     Generate architecture for register-based storage.
@@ -87,6 +88,8 @@ def architecture(
     pipeline_back_edge_mux : bool, default: False
         If True, register the back-edge multiplexer select signal, decoding it
         one clock cycle earlier to compensate for the added register stage.
+    compress_control_columns : bool
+        Share compatible columns in the local control ROM.
     controls : sequence
         Scheduled controls for this unit; invariant fields are declared locally.
     external_control : bool, default: False
@@ -119,9 +122,19 @@ def architecture(
     # Write architecture header
     common.write(f, 0, f"architecture rtl of {memory.entity_name} is", end="\n\n")
     control.local_constants(f, controls)
+    local_table = (
+        control.LocalControlTable(
+            controls, memory.schedule_time, compress=compress_control_columns
+        )
+        if controls and not external_control
+        else None
+    )
+    if local_table is not None:
+        local_table.declarations(f)
+    decoded_control = external_control or local_table is not None
 
     # Schedule time counter
-    if not external_control:
+    if not decoded_control:
         common.write(f, 1, "-- Schedule counter")
         common.signal_declaration(
             f,
@@ -172,10 +185,12 @@ def architecture(
     # Architecture body begin
     #
     common.write(f, 0, "begin", start="\n", end="\n\n")
+    if local_table is not None:
+        local_table.statements(f)
 
     # Schedule counter logic
     # Convert external unsigned schedule_cnt to integer
-    if not external_control:
+    if not decoded_control:
         common.write(
             f, 1, "-- Convert unsigned schedule counter to integer", start="\n"
         )
@@ -183,7 +198,7 @@ def architecture(
 
     # Shift register back-edge decoding
     common.write(f, 1, "-- Shift register back-edge decoding", start="\n")
-    if external_control:
+    if decoded_control:
         common.write(f, 1, "back_edge_mux_sel <= to_integer(ctrl_back_edge);")
     elif pipeline_back_edge_mux:
         common.synchronous_process_prologue(
@@ -283,7 +298,7 @@ def architecture(
         )
         # Output multiplexer decoding logic
         common.write(f, 1, "-- Output multiplexer decoding logic", start="\n")
-        if external_control:
+        if decoded_control:
             common.write(f, 1, f"{selector} <= to_integer({control_port});")
         elif pipeline_output_mux:
             decode_entries = [

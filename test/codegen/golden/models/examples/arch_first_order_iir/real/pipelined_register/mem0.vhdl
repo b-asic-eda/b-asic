@@ -21,35 +21,22 @@ end entity mem0;
 
 architecture rtl of mem0 is
 
-    constant ctrl_back_edge : unsigned(0 downto 0) := "0";
 
     -- Shift register
     type shift_reg_type is array(0 to 2-1) of signed(15 downto 0);
     signal shift_reg          : shift_reg_type := (others => (others => '0'));
-
-    -- Back-edge mux select signal
-    signal back_edge_mux_sel  : integer range 0 to 0;
 
     -- Output mux select signal
     signal out_mux_sel        : integer range 0 to 1;
 
 begin
 
-
-    -- Shift register back-edge decoding
-    back_edge_mux_sel <= to_integer(ctrl_back_edge);
-
-    -- Multiplexers for shift register
     shift_reg_proc: process(clk)
     begin
         if rising_edge(clk) then
             if en = '1' then
-            -- Default case
-            shift_reg(0) <= p_0_in;
-            shift_reg(1) <= shift_reg(0);
-            case back_edge_mux_sel is
-                when others => null;
-            end case;
+                shift_reg(0) <= p_0_in;
+                shift_reg(1) <= shift_reg(0);
             end if;
         end if;
     end process shift_reg_proc;
