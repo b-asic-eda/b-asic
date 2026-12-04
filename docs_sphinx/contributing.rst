@@ -42,9 +42,10 @@ Code-generation golden models
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The tests in ``test/codegen/golden`` compare generated VHDL against readable,
-version-controlled files in ``test/codegen/golden/models``. They run as part of
-the normal test suite and need only the development/test installation, not
-cocotb, VUnit, an HDL simulator, a vendor IP tool, or an optional solver::
+version-controlled files in ``test/codegen/golden/models``. The comparison tests
+run as part of the normal test suite and need only the development/test
+installation, not cocotb, VUnit, an HDL simulator, a vendor IP tool, or an
+optional solver::
 
    pytest test/codegen/golden
 
@@ -55,6 +56,14 @@ the implemented quantization modes, wrapping and saturation, shared arithmetic
 controls, scaling, and pipeline placement. Unsupported quantization modes are
 tested as explicit errors rather than approved as incomplete code.
 
+The operator timing tests in ``test_pipelines.py`` include combinational and
+multi-cycle pipelines, input-only/output-only/balanced register placement,
+and the symmetric two-port adaptor's internal arithmetic stages at latencies
+zero through five. Shared add/subtract units exercise per-control availability
+cycles and registered control, including wraparound at the schedule boundary.
+Floating-point MADS cases vary port latency offsets and output latency to cover
+both fused and chained multiplier/add-subtract backends in FP16 and FP32.
+
 The complete-example tests reuse the simple arithmetic, first-order IIR filter,
 and radix-2 butterfly architecture fixtures. Each is generated with real and
 complex data, centralized and distributed RAM control, and pipelined centralized
@@ -62,6 +71,24 @@ control with register storage and registered I/O. Every generated file is
 compared, including the top level, processing elements, memories, complex types
 package when needed, and VHDL language-server configuration. The compile order
 is saved separately as ``compile_order.txt`` and compared too.
+
+Analyzing the golden VHDL
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+``test_vhdl_analysis.py`` discovers every checked-in VHDL model and analyzes
+each design independently with NVC and GHDL when available on ``PATH``. If both
+are installed, both run; an unavailable analyzer is reported as a skip. Run
+just these checks with::
+
+   pytest test/codegen/golden/test_vhdl_analysis.py -rs
+
+Analysis uses VHDL-2008, follows ``compile_order.txt`` for complete examples,
+and loads ``types.vhdl`` before standalone complex operators. Each case and
+analyzer gets a fresh temporary work library, leaving the golden files
+untouched. A compilation failure is a test failure, with the analyzer's stdout
+and stderr included in the report. These checks do not elaborate or simulate
+the design, so floating-point vendor IP implementations are not required.
+New golden-model directories are discovered automatically.
 
 Reviewing and approving changes
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -105,6 +132,11 @@ Adding cases
   golden-model paths. Use a fresh-operation factory, such as a class or
   ``functools.partial``, rather than sharing mutable operation instances.
 * Extend ``VHDL_QUANTIZATION_MODES`` when a new cast implementation is added.
+* In ``test_pipelines.py``, extend ``PIPELINE_OPERATORS`` and ``PIPELINE_LEVELS``
+  for pipeline-depth cases, ``REGISTER_PLACEMENTS`` for input/output splits,
+  ``CONTROL_CYCLES`` for per-control offsets, or ``MADS_TIMINGS`` for port
+  latency offsets. The shared PE builder applies explicit port offsets after
+  setting the base latency, so they are not reset during setup.
 * In ``test_examples.py``, add an architecture fixture name to ``EXAMPLES``, a
   data format to ``FORMATS``, or storage/printer options to ``CONFIGURATIONS``.
   The parameterized test takes care of generating and comparing the whole

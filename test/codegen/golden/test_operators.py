@@ -4,7 +4,6 @@ from functools import partial
 
 import pytest
 
-from b_asic.architecture import ProcessingElement
 from b_asic.code_printer import VhdlPrinter
 from b_asic.core_operations import (
     MADS,
@@ -24,10 +23,9 @@ from b_asic.core_operations import (
     Subtraction,
 )
 from b_asic.data_type import DataType, NumRepresentation
-from b_asic.process import OperatorProcess
 from b_asic.quantization import OverflowMode, QuantizationMode
-from b_asic.resources import ProcessCollection
 from b_asic.wdf_operations import SymmetricTwoportAdaptor
+from test.codegen.golden._operator_support import check_pe, make_pe
 
 pytestmark = pytest.mark.filterwarnings("error:No printing function found:UserWarning")
 
@@ -90,32 +88,6 @@ FLOAT_OPERATORS = [
     ("constant", partial(Constant, 0.625), tuple(FLOAT_FORMATS)),
     ("conjugate", ComplexConjugate, ("cfp32_2008",)),
 ]
-
-
-def make_pe(operations, latency=2):
-    """Build a stable, solver-free PE; multiple operations share its controls."""
-    processes = []
-    for index, operation in enumerate(operations):
-        if not isinstance(operation, Constant):
-            operation.set_latency(latency)
-        operation.execution_time = 1
-        operation.graph_id = f"{operation.type_name()}{index}"
-        processes.append(OperatorProcess(4 * index, operation))
-    return ProcessingElement(
-        ProcessCollection(processes, schedule_time=8, cyclic=True),
-        entity_name="operator",
-    )
-
-
-def check_pe(tmp_path, assert_golden, case, printer, pe, **options):
-    code = printer.print_ProcessingElement(pe, **options)
-    assert code is not None
-    (tmp_path / "operator.vhdl").write_text(code, encoding="utf-8", newline="\n")
-    if printer.is_complex:
-        (tmp_path / "types.vhdl").write_text(
-            printer.print_types(), encoding="utf-8", newline="\n"
-        )
-    assert_golden(case, tmp_path)
 
 
 @pytest.mark.parametrize(
