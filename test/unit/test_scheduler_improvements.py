@@ -34,6 +34,121 @@ def _scheduler(scheduler_type, **kwargs):
     return scheduler_type(**kwargs)
 
 
+@pytest.mark.parametrize("scheduler_type", [ILPScheduler, CPScheduler])
+def test_noncyclic_fixed_output_zero_is_not_the_end_of_the_schedule(scheduler_type):
+    with pytest.raises(ValueError, match="Solution could not be found"):
+        Schedule(
+            _chain(),
+            scheduler_type(input_times={"in0": 0}, output_times={"out0": 0}),
+            schedule_time=5,
+        )
+
+
+@pytest.mark.parametrize("scheduler_type", [ILPScheduler, CPScheduler])
+@pytest.mark.parametrize("cyclic", [False, True])
+def test_inferred_schedule_includes_last_anchored_output(scheduler_type, cyclic):
+    sources = [Input(), Input()]
+    graph = SFG(
+        inputs=sources,
+        outputs=[
+            Output(ConstantMultiplication(2, source, latency=2, execution_time=1))
+            for source in sources
+        ],
+    )
+    schedule = Schedule(
+        graph,
+        scheduler_type(
+            output_times={"out0": 8},
+            output_delta_times={"out0": 1, "out1": 3},
+            max_time=10 if cyclic else None,
+        ),
+        cyclic=cyclic,
+    )
+    assert schedule.start_times["out0"] == 8
+    assert schedule.schedule_time == (8 if cyclic else 10)
+    assert schedule.start_times["out1"] == (2 if cyclic else 10)
+
+
+@pytest.mark.parametrize("cyclic", [False, True])
+def test_write_limit_at_schedule_boundary(cyclic):
+    schedule = Schedule(
+        _chain(latency=4),
+        _scheduler(
+            ListScheduler,
+            input_times={"in0": 0},
+            output_times={"out0": 4},
+            max_concurrent_writes=1,
+        ),
+        schedule_time=4,
+        cyclic=cyclic,
+    )
+    # Writes at 0 and 4 conflict only when the schedule repeats.
+    assert schedule.start_times["cmul0"] == (1 if cyclic else 0)
+    assert schedule.start_times["out0"] == 4
+
+
+@pytest.mark.parametrize("scheduler_type", [ILPScheduler, CPScheduler])
+@pytest.mark.parametrize("storage_weight", [0, 1])
+def test_zero_latency_upper_bound_is_independent_of_objective(
+    scheduler_type, storage_weight
+):
+    schedule = Schedule(
+        _chain(latency=0),
+        scheduler_type(input_times={"in0": 3}, storage_weight=storage_weight),
+        schedule_time=6,
+    )
+    assert 3 == schedule.start_times["in0"] <= schedule.start_times["cmul0"]
+    assert schedule.start_times["cmul0"] <= schedule.start_times["out0"] <= 6
+
+
+def test_merged_constant_can_feed_two_inputs_with_one_read_port():
+    add = Addition(
+        Constant(2),
+        Constant(2),
+        latency_offsets={"in0": 1, "in1": 1, "out0": 2},
+        execution_time=1,
+    )
+    graph = SFG(outputs=[Output(add)])
+    scheduler = _scheduler(ListScheduler, max_concurrent_reads=1)
+    schedule = Schedule(graph, scheduler, schedule_time=3)
+    assert len(schedule.sfg.find_by_type(Constant)) == 1
+    assert schedule.forward_slack("c0") == 0
+
+
+@pytest.mark.parametrize("timing_map", ["output_times", "output_delta_times"])
+def test_constants_with_matching_output_times_share_before_scheduling(timing_map):
+    graph = SFG(outputs=[Output(Constant(2)), Output(Constant(2))])
+    scheduler = _scheduler(
+        ListScheduler,
+        max_resources={"c": 1, "out": 2},
+        **{timing_map: {"out0": 0, "out1": 0}},
+    )
+    schedule = Schedule(graph, scheduler, schedule_time=1)
+    assert len(schedule.sfg.find_by_type(Constant)) == 1
+    assert schedule.start_times["out0"] == schedule.start_times["out1"]
+
+
+@pytest.mark.parametrize("scheduler_type", [ListScheduler, RecursiveListScheduler])
+@pytest.mark.parametrize("cyclic", [False, True])
+@pytest.mark.parametrize("other", [2, 3])
+def test_constant_sharing_precedes_resource_check(scheduler_type, cyclic, other):
+    add = Addition(Constant(2), Constant(other), latency=1, execution_time=1)
+    graph = SFG(outputs=[Output(add)])
+    scheduler = _scheduler(scheduler_type, max_resources={"c": 1})
+    if other != 2:
+        with pytest.raises(ValueError, match="Amount of resource: c"):
+            Schedule(graph, scheduler, schedule_time=1, cyclic=cyclic)
+        return
+    schedule = Schedule(graph, scheduler, schedule_time=1, cyclic=cyclic)
+    assert len(graph.find_by_type(Constant)) == 2
+    scheduled_add = schedule.sfg.find_by_type(Addition)[0]
+    assert (
+        scheduled_add.input(0).connected_source
+        is scheduled_add.input(1).connected_source
+    )
+    assert len(schedule.sfg.find_by_type(Constant)) == 1
+
+
 @pytest.mark.parametrize(
     "scheduler_type",
     [
@@ -45,7 +160,7 @@ def _scheduler(scheduler_type, **kwargs):
         CPScheduler,
     ],
 )
-def test_constant_fanout_uses_earliest_input_port_read(scheduler_type):
+def test_constant_fanout_is_split_and_timed_per_input_port(scheduler_type):
     source = Input()
     value = Constant(3)
     product = ConstantMultiplication(2, source, latency=3, execution_time=1)
@@ -59,11 +174,18 @@ def test_constant_fanout_uses_earliest_input_port_read(scheduler_type):
     graph = SFG(inputs=[source], outputs=[Output(second)])
 
     schedule = Schedule(graph, _scheduler(scheduler_type), schedule_time=8)
-    assert schedule.start_times["c0"] == min(
-        schedule.start_times[op.graph_id] + op.input(1).latency_offset
-        for op in graph.find_by_type(Addition)
-    )
-    assert schedule.forward_slack("c0") == 0
+    assert len(graph.find_by_type(Constant)) == 1
+    scheduled = schedule.sfg
+    assert len(scheduled.find_by_type(Constant)) == 2
+    for add in scheduled.find_by_type(Addition):
+        port = add.input(1)
+        const = port.connected_source.operation
+        assert isinstance(const, Constant)
+        assert const.value == 3
+        assert (
+            schedule.start_times[const.graph_id]
+            == schedule.start_times[add.graph_id] + port.latency_offset
+        )
 
 
 @pytest.mark.parametrize("scheduler_type", [ListScheduler, RecursiveListScheduler])
@@ -98,6 +220,39 @@ def test_late_constants_respect_resources_and_share_identical_values(
         add.input(1).connected_source.operation.value
         for add in schedule.sfg.find_by_type(Addition)
     ) == [3, 3 if equal else 4]
+
+
+@pytest.mark.parametrize(
+    "scheduler_type",
+    [
+        ASAPScheduler,
+        ALAPScheduler,
+        ListScheduler,
+        RecursiveListScheduler,
+        ILPScheduler,
+        CPScheduler,
+    ],
+)
+def test_split_constant_branches_can_share_a_simultaneous_read(scheduler_type):
+    value = Constant(7)
+    graph = SFG(
+        outputs=[
+            Output(
+                Addition(
+                    value,
+                    value,
+                    latency_offsets={"in0": 2, "in1": 2, "out0": 3},
+                    execution_time=1,
+                )
+            )
+        ]
+    )
+    schedule = Schedule(graph, _scheduler(scheduler_type), schedule_time=4)
+    scheduled = schedule.sfg
+    add = scheduled.find_by_type(Addition)[0]
+    assert len(scheduled.find_by_type(Constant)) == 1
+    assert add.input(0).connected_source is add.input(1).connected_source
+    assert schedule.forward_slack(add.input(0).connected_source.operation.graph_id) == 0
 
 
 @pytest.mark.parametrize(
@@ -191,7 +346,11 @@ def test_constant_fanout_respects_write_port_limit():
         max_concurrent_writes=1,
     )
     schedule = Schedule(graph, scheduler, schedule_time=10)
-    assert schedule.start_times["c0"] == 2  # The input needs the write port at 3.
+    # Each constant copy now reaches its consumer directly; only the input
+    # needs a write at time 3.
+    constants = schedule.sfg.find_by_type(Constant)
+    assert len(constants) == 2
+    assert all(schedule.forward_slack(op.graph_id) == 0 for op in constants)
     _, stored = schedule.get_memory_variables().split_on_length()
     assert stored.write_ports_bound() == 1
 

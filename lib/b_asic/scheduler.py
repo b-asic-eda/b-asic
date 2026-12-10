@@ -26,6 +26,7 @@ from b_asic._scheduler_utils import (
 from b_asic.core_operations import Constant
 from b_asic.operation import Operation
 from b_asic.port import InputPort, OutputPort
+from b_asic.sfg import SFG
 from b_asic.special_operations import Delay, Input, Output
 from b_asic.types import TypeName
 from b_asic.utility_operations import DontCare, Sink
@@ -34,7 +35,6 @@ if TYPE_CHECKING:
     from cpmpy.solvers.solver_interface import SolverInterface
 
     from b_asic.schedule import Schedule
-    from b_asic.sfg import SFG
     from b_asic.types import GraphID, LoopElement
 
 log = b_asic.logger.getLogger()
@@ -46,9 +46,10 @@ class Scheduler(ABC):
     """
     Scheduler base class.
 
-    After automatic scheduling, constants are placed as late as their earliest
-    consumer and the scheduler's resource limits allow. Identical constants
-    needed at the same time can share one operation in the scheduled graph.
+    Before automatic scheduling, constant fanouts are split so each branch
+    can be timed independently. After scheduling, constants are placed as late
+    as their consumers and resource limits allow. Identical constants needed
+    at the same time can share one operation in the scheduled graph.
 
     Parameters
     ----------
@@ -386,6 +387,7 @@ class _AutomaticScheduler(Scheduler):
     def _schedule_operations(self, schedule: "Schedule") -> None: ...
 
     def apply_scheduling(self, schedule: "Schedule") -> None:
+        self._prepare_constants(schedule)
         original = schedule._sfg
         self._schedule_operations(schedule)
         constants = cast(list[Constant], schedule._sfg.find_by_type(Constant))
@@ -393,6 +395,44 @@ class _AutomaticScheduler(Scheduler):
             self._place_constants(schedule, constants, original)
         if self._sort_y_location:
             schedule.sort_y_locations_on_start_times()
+
+    def _prepare_constants(self, schedule: "Schedule") -> None:
+        """Split constant fanouts and merge copies whose reads must coincide."""
+        # Split once, before list scheduling or building either solver model.
+        # The internal ASAP/ALAP bounds must use these same operation IDs.
+        if any(
+            isinstance(op, SFG)
+            or (isinstance(op, Constant) and op.output(0).signal_count > 1)
+            for op in schedule._sfg.operations
+        ):
+            schedule._sfg = schedule._sfg.split_constant_fanout()
+        constants = cast(list[Constant], schedule._sfg.find_by_type(Constant))
+        equivalents = self._equivalent_constants(schedule, constants)
+        if not equivalents:
+            return
+
+        # Coalesce only provably simultaneous reads before checking resource
+        # bounds. Other sharing decisions need actual scheduled start times.
+        groups = defaultdict(list)
+        for op in constants:
+            signals = op.output(0).signals
+            if not signals:
+                continue
+            dest = signals[0].destination
+            if dest is None or isinstance(dest.operation, Sink):
+                continue
+            op_id, offset = dest.operation.graph_id, dest.latency_offset
+            event = ("operation", op_id, offset)
+            # A fixed phase in a cyclic schedule does not fix the iteration.
+            if not schedule.cyclic and offset is not None:
+                if op_id in self._output_times:
+                    event = ("absolute", self._output_times[op_id] + offset)
+                elif op_id in self._output_delta_times:
+                    event = ("relative", self._output_delta_times[op_id] + offset)
+            groups[equivalents.get(op, op), event].append(op)
+        merges = [group for group in groups.values() if len(group) > 1]
+        if merges:
+            schedule._sfg = schedule._sfg._merge_operation_groups(merges)
 
     def _place_constants(
         self, schedule: "Schedule", constants: list[Constant], original: "SFG"
@@ -752,12 +792,12 @@ class ListScheduler(_AutomaticScheduler):
     _alap_start_times: dict["GraphID", int]
     _alap_op_laps: dict["GraphID", int]
     _alap_schedule_time: int
-    _used_reads: defaultdict[int, int]
+    _used_reads: defaultdict[int, set[tuple[OutputPort, int]]]
     _cached_execution_times: dict["GraphID", int]
     _operations: dict["GraphID", Operation]
     _operation_order: dict["GraphID", int]
     _resource_limits: dict[TypeName, int]
-    _used_writes: defaultdict[int, int]
+    _used_writes: Counter[int]
 
     def __init__(
         self,
@@ -980,68 +1020,54 @@ class ListScheduler(_AutomaticScheduler):
             time, cast(int, op.execution_time), period
         ).items():
             self._cached_execution_times_in_time[type(op)][slot] += count
-        for port in op.outputs:
-            slot = time + cast(int, port.latency_offset)
-            if period:
-                slot %= period
-            self._used_writes[slot] += 1
+        if self._max_concurrent_writes:
+            self._used_writes.update(self._write_slots(op, time))
 
     def _resource_period(self) -> int | None:
         """Return the period used for resource sharing during this run."""
         return self._schedule._schedule_time if self._schedule.cyclic else None
 
+    def _write_slots(self, op: Operation, time: int) -> Counter[int]:
+        period = self._resource_period()
+        ready_times = (time + cast(int, port.latency_offset) for port in op.outputs)
+        return Counter(slot % period if period else slot for slot in ready_times)
+
     def _op_satisfies_concurrent_writes(self, op: Operation) -> bool:
-        if self._max_concurrent_writes:
-            tmp_used_writes: defaultdict[int, int] = defaultdict(int)
-            if not isinstance(op, Output):
-                for output_port in op.outputs:
-                    output_ready_time = self._current_time + cast(
-                        int, output_port.latency_offset
-                    )
-                    if self._schedule._schedule_time:
-                        output_ready_time %= self._schedule._schedule_time
+        if not self._max_concurrent_writes:
+            return True
+        return all(
+            self._used_writes[slot] + count <= self._max_concurrent_writes
+            for slot, count in self._write_slots(op, self._current_time).items()
+        )
 
-                    writes_in_time = self._used_writes.get(output_ready_time, 0)
-
-                    tmp_used_writes[output_ready_time] += 1
-
-                    if (
-                        self._max_concurrent_writes
-                        - writes_in_time
-                        - tmp_used_writes[output_ready_time]
-                        < 0
-                    ):
-                        return False
-        return True
+    def _memory_read_slots(
+        self, op: Operation
+    ) -> dict[int, set[tuple[OutputPort, int]]]:
+        """One memory read can supply every user of the same value at that time."""
+        reads = defaultdict(set)
+        period = self._schedule._schedule_time
+        for port in op.inputs:
+            source = cast(OutputPort, port.connected_source)
+            if isinstance(source.operation, (Delay, DontCare)):
+                continue
+            source_id = source.operation.graph_id
+            available = (
+                self._schedule.start_times[source_id]
+                + self._op_laps[source_id] * (period or 0)
+                + cast(int, source.latency_offset)
+            )
+            time = self._current_time + cast(int, port.latency_offset)
+            if time != available:
+                # Reads a period apart share a port slot, but not a value
+                # from the same iteration, so keep their absolute times.
+                reads[time % period if period else time].add((source, time))
+        return reads
 
     def _op_satisfies_concurrent_reads(self, op: Operation) -> bool:
-        if self._max_concurrent_reads:
-            tmp_used_reads: defaultdict[int, int] = defaultdict(int)
-            for op_input in op.inputs:
-                source_port = cast(OutputPort, op_input.signals[0].source)
-                source_op = source_port.operation
-                if isinstance(source_op, (Delay, DontCare)):
-                    continue
-                input_read_time = self._current_time + cast(
-                    int, op_input.latency_offset
-                )
-                if (
-                    self._schedule.start_times[source_op.graph_id]
-                    + cast(int, source_port.latency_offset)
-                    != input_read_time
-                ):
-                    if self._schedule._schedule_time:
-                        input_read_time %= self._schedule._schedule_time
-
-                    tmp_used_reads[input_read_time] += 1
-
-                    if (
-                        self._max_concurrent_reads
-                        < self._used_reads.get(input_read_time, 0)
-                        + tmp_used_reads[input_read_time]
-                    ):
-                        return False
-        return True
+        return not self._max_concurrent_reads or all(
+            len(self._used_reads.get(slot, set()) | reads) <= self._max_concurrent_reads
+            for slot, reads in self._memory_read_slots(op).items()
+        )
 
     def _op_satisfies_data_dependencies(
         self, op: Operation, schedule_time: int
@@ -1201,8 +1227,8 @@ class ListScheduler(_AutomaticScheduler):
         self._fan_outs = self._calculate_fan_outs()
 
         self._schedule.start_times = {}
-        self._used_reads = defaultdict(int)
-        self._used_writes = defaultdict(int)
+        self._used_reads = defaultdict(set)
+        self._used_writes = Counter()
 
         self._current_time = 0
 
@@ -1248,7 +1274,8 @@ class ListScheduler(_AutomaticScheduler):
 
             next_op_id = self._get_next_op_id(prio_table)
             next_op = self._operations[next_op_id]
-            self._update_port_reads(next_op)
+            if self._max_concurrent_reads:
+                self._update_port_reads(next_op)
             self._remaining_ops_set.remove(next_op_id)
             ready.remove(next_op_id)
             self._schedule._place_operation(next_op, self._current_time, self._op_laps)
@@ -1354,20 +1381,8 @@ class ListScheduler(_AutomaticScheduler):
         return next_time
 
     def _update_port_reads(self, next_op: Operation) -> None:
-        for input_port in next_op.inputs:
-            source_port = cast(OutputPort, input_port.signals[0].source)
-            source_op = source_port.operation
-            time = self._current_time + cast(int, input_port.latency_offset)
-            if (
-                not isinstance(source_op, (DontCare, Delay))
-                and self._schedule.start_times[source_op.graph_id]
-                + cast(int, source_port.latency_offset)
-                != time
-            ):
-                if self._schedule._schedule_time:
-                    time %= self._schedule._schedule_time
-
-                self._used_reads[time] += 1
+        for slot, reads in self._memory_read_slots(next_op).items():
+            self._used_reads[slot].update(reads)
 
 
 class RecursiveListScheduler(ListScheduler):
@@ -2033,11 +2048,15 @@ class _OptimizationScheduler(_AutomaticScheduler):
         if not schedule._sfg.operations:
             raise ValueError("Empty signal flow graph cannot be scheduled.")
         self._is_recursive = schedule._sfg.is_recursive
-        operations = [
-            op
-            for op in schedule._sfg.operations
-            if not isinstance(op, (Delay, DontCare, Sink))
-        ]
+        # A shared producer can occur on multiple traversal paths. Give each
+        # graph ID one variable and count each consumer input exactly once.
+        operations = list(
+            {
+                op.graph_id: op
+                for op in schedule._sfg.operations
+                if not isinstance(op, (Delay, DontCare, Sink))
+            }.values()
+        )
         self._connections = _get_connections(operations)
         for op in operations:
             if op.execution_time is None:
@@ -2161,16 +2180,30 @@ class _OptimizationScheduler(_AutomaticScheduler):
         if self._max_time is not None and not schedule.cyclic:
             raise ValueError("max_time is only supported for cyclic scheduling.")
         period = schedule.schedule_time
+        if period is None or not self._is_recursive:
+            lower, asap_time = self._get_asap_start_times(
+                schedule,
+                self._input_times,
+                None if self._is_recursive else self._output_delta_times,
+            )
+        if period is None:
+            period = max(asap_time, max(self._output_times.values(), default=0))
+            # A fixed member anchors the whole relative group. Its end must
+            # fit in the horizon, not necessarily in a single cyclic period.
+            last_delta = max(self._output_delta_times.values(), default=0)
+            for op_id in self._output_times.keys() & self._output_delta_times.keys():
+                base = self._output_times[op_id] - self._output_delta_times[op_id]
+                group_end = base + last_delta
+                if group_end > (self._max_time or 0):
+                    period = max(period, group_end)
+            schedule._schedule_time = period
+        if not isinstance(period, int) or period <= 0:
+            raise ValueError(
+                f"{type(self).__name__} requires a positive schedule time."
+            )
+        horizon = max(period, self._max_time or period)
         if self._is_recursive:
-            if period is None:
-                _, period = self._get_asap_start_times(schedule, self._input_times)
-                schedule._schedule_time = period
-            if not isinstance(period, int) or period <= 0:
-                raise ValueError(
-                    f"{type(self).__name__} requires a positive schedule time."
-                )
             self._validate_iteration_period(schedule, period)
-            horizon = max(period, self._max_time or period)
             lower, upper = {}, {}
             for op in schedule._sfg.operations:
                 if isinstance(op, (Delay, DontCare, Sink)):
@@ -2183,21 +2216,10 @@ class _OptimizationScheduler(_AutomaticScheduler):
                     )
             return lower, upper, period, horizon
 
-        lower, asap_time = self._get_asap_start_times(
-            schedule, self._input_times, self._output_delta_times
-        )
-        if period is None:
-            period = asap_time
-            schedule._schedule_time = period
-        if not isinstance(period, int) or period <= 0:
-            raise ValueError(
-                f"{type(self).__name__} requires a positive schedule time."
-            )
         if not schedule.cyclic and asap_time > period:
             raise ValueError(
                 f"Shortest possible schedule time, {asap_time}, is longer than requested schedule time {period}. Use cyclic scheduling or increase schedule time."
             )
-        horizon = max(period, self._max_time or period)
         upper = self._get_alap_start_times(
             schedule,
             self._input_times,
@@ -2250,22 +2272,19 @@ class _OptimizationScheduler(_AutomaticScheduler):
         )
         alap_scheduler._schedule_operations(alap_schedule)
         upper_bounds = copy.copy(alap_schedule.start_times)
-        if self._read_weight or self._write_weight or self._storage_weight:
-            # ALAP folds a zero-latency operation at the horizon back to zero.
-            # Memory costs depend on its placement, so retain the absolute bound.
-            for op_id in upper_bounds:
+        # The model uses absolute times; ALAP folds zero-latency operations
+        # at the horizon back to zero, regardless of the objective weights.
+        horizon = alap_schedule.schedule_time
+        for op_id, laps in alap_scheduler._op_laps.items():
+            if laps > 0:
                 op = cast(Operation, alap_schedule._sfg.find_by_id(op_id))
                 if all(port.latency_offset == 0 for port in op.outputs):
-                    upper_bounds[op_id] += (
-                        alap_scheduler._op_laps.get(op_id, 0)
-                        * alap_schedule.schedule_time
-                    )
+                    upper_bounds[op_id] = horizon
         if output_delta_times:
             # ALAP leaves the relative output group at its ASAP placement.
             # Translate its bounds to use the available horizon. Only the
             # specified outputs determine the group end; unspecified outputs
             # may already be at the horizon.
-            horizon = alap_schedule.schedule_time
             slack = horizon - max(upper_bounds[key] for key in output_delta_times)
             for key, time in upper_bounds.items():
                 if not input_times or key not in input_times:
@@ -2318,14 +2337,15 @@ class _OptimizationScheduler(_AutomaticScheduler):
         self._handle_utility_operations()
         schedule.remove_delays()
         stages = {}
-        for op in schedule._sfg.operations:
-            time = schedule.start_times[op.graph_id]
+        for op_id, time in schedule.start_times.items():
+            op = cast(Operation, schedule._sfg.find_by_id(op_id))
             phase = time % period
             if phase == 0 and time > 0 and isinstance(op, (Output, Sink)):
                 phase = period
-            stages[op.graph_id] = (time - phase) // period
-            schedule.start_times[op.graph_id] = phase
-        for op in schedule._sfg.operations:
+            stages[op_id] = (time - phase) // period
+            schedule.start_times[op_id] = phase
+        for op_id in stages:
+            op = cast(Operation, schedule._sfg.find_by_id(op_id))
             for port in op.inputs:
                 source = port.connected_source
                 source_id = source.operation.graph_id
@@ -2367,7 +2387,8 @@ class ILPScheduler(_OptimizationScheduler):
         Output offsets relative to a common time chosen by the solver. The
         outputs may move together within the scheduling horizon.
     output_times : dict(:data:`~b_asic.types.GraphID`, int), optional
-        The times when outputs should be produced.
+        Exact output times, or phases within the period for cyclic schedules.
+        If no schedule time is given, the inferred period includes these times.
     max_time : int, optional
         The time horizon to schedule for in cyclic scheduling.
     sort_y_location : bool, default: True
@@ -2443,7 +2464,6 @@ class ILPScheduler(_OptimizationScheduler):
                         and (output_time != Ts or time > 0)
                         if schedule.cyclic
                         else time == output_time
-                        or (not self._is_recursive and output_time == 0 and time == Ts)
                     )
                 ]
             if not times:
@@ -2458,17 +2478,9 @@ class ILPScheduler(_OptimizationScheduler):
         # I/O timing constraints already determine resource requirements.
         # Partial timing maps give lower bounds; complete maps give exact
         # counts. Relative output offsets have translation-invariant overlap.
-        fixed_output_times = self._output_times
-        if not schedule.cyclic:
-            fixed_output_times = {}
-            for output_id in self._output_times:
-                output_op = cast(Operation, schedule._sfg.find_by_id(output_id))
-                starts = list(X[output_op])
-                if len(starts) == 1:
-                    fixed_output_times[output_id] = starts[0]
         for io_type, timing_maps in (
             (Input, (self._input_times,)),
-            (Output, (fixed_output_times, self._output_delta_times)),
+            (Output, (self._output_times, self._output_delta_times)),
         ):
             io_ops = [op for op in ops if isinstance(op, io_type)]
             if not io_ops or not self._resource_weight:
@@ -2678,8 +2690,8 @@ class CPScheduler(_OptimizationScheduler):
         Output offsets relative to a common time chosen by the solver. The
         outputs may move together within the scheduling horizon.
     output_times : dict(GraphID, int), optional
-        The times when outputs should be produced. For cyclic schedules these
-        specify the time within the schedule period.
+        Exact output times, or phases within the period for cyclic schedules.
+        If no schedule time is given, the inferred period includes these times.
     max_time : int, optional
         The time horizon to schedule for in cyclic scheduling. The iteration
         period is specified by the Schedule's ``schedule_time`` parameter.

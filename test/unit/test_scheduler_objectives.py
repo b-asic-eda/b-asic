@@ -60,6 +60,16 @@ def solved_models(monkeypatch, scheduler_type):
 
 
 @pytest.mark.parametrize("cyclic", [False, True])
+def test_shared_producer_counts_once(scheduler_type, solved_models, cyclic):
+    source = Input()
+    product = ConstantMultiplication(2, source, latency=1, execution_time=1)
+    graph = SFG(inputs=[source], outputs=[Output(product), Output(source)])
+    Schedule(graph, scheduler_type(), schedule_time=6, cyclic=cyclic)
+    # One input and one multiplier; the two outputs can share one resource.
+    assert solved_models[0][1] == 3
+
+
+@pytest.mark.parametrize("cyclic", [False, True])
 def test_weighted_costs_match_memory_variables(scheduler_type, solved_models, cyclic):
     first, second = Input(), Input()
     first_ready, second_ready = Input(), Input()
