@@ -85,7 +85,7 @@ begin
     -- Overflow handling of out0: saturation
     pos_overflow_0 <= '1' when res_quant_0(17 downto 16) /= (1 downto 0 => res_quant_0(15)) and res_quant_0(17) = '0' else '0';
     neg_overflow_0 <= '1' when res_quant_0(17 downto 16) /= (1 downto 0 => res_quant_0(15)) and res_quant_0(17) = '1' else '0';
-    res_overflow_0 <= to_signed(32767, 16) when pos_overflow_0 = '1' else to_signed(-32768, 16) when neg_overflow_0 = '1' else res_quant_0(15 downto 0);
+    res_overflow_0 <= (15 => '0', others => '1') when pos_overflow_0 = '1' else (15 => '1', others => '0') when neg_overflow_0 = '1' else res_quant_0(15 downto 0);
 
     -- Quantization of out1: magnitude truncation
     res_quant_1 <= res_arith_1(20 downto 3) + (to_signed(0, 17) & res_arith_1(20));
@@ -93,6 +93,6 @@ begin
     -- Overflow handling of out1: saturation
     pos_overflow_1 <= '1' when res_quant_1(17 downto 16) /= (1 downto 0 => res_quant_1(15)) and res_quant_1(17) = '0' else '0';
     neg_overflow_1 <= '1' when res_quant_1(17 downto 16) /= (1 downto 0 => res_quant_1(15)) and res_quant_1(17) = '1' else '0';
-    res_overflow_1 <= to_signed(32767, 16) when pos_overflow_1 = '1' else to_signed(-32768, 16) when neg_overflow_1 = '1' else res_quant_1(15 downto 0);
+    res_overflow_1 <= (15 => '0', others => '1') when pos_overflow_1 = '1' else (15 => '1', others => '0') when neg_overflow_1 = '1' else res_quant_1(15 downto 0);
 
 end architecture rtl;

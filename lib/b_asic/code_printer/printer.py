@@ -4,6 +4,7 @@ Module for generating code for described architectures.
 
 import warnings
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -70,31 +71,44 @@ class Printer(ABC):
     def print_operation(self, pe: "ProcessingElement") -> CODE:
         """Find and call the appropriate print method for the operation and apply casts per output signal."""
         type_suffix = f"_{self.num_repr()}_{'complex' if self.is_complex else 'real'}"
-        fname = f"print_{pe.operation_type.__name__}{type_suffix}"
-        # Try to find a printer method specific to the operation type and data type
-        if hasattr(self, fname):
-            wls, arith_code = getattr(self, fname)(pe)
+        operation = pe.operation_type.__name__
+        printer = getattr(self, f"print_{operation}{type_suffix}", None)
+        if printer is None:
+            printer = getattr(self, f"print_{operation}", None)
+        wls, arith_code = self._operation_body(pe, type_suffix, printer)
+        return self._apply_output_casts(pe, wls, arith_code)
+
+    def _operation_body(
+        self,
+        pe: "ProcessingElement",
+        type_suffix: str,
+        printer: Callable[["ProcessingElement"], tuple[WLS, CODE]] | None,
+    ) -> tuple[WLS, CODE]:
+        """Resolve operation-provided hooks before falling back to editable code."""
+        if printer is None:
+            printer = getattr(
+                pe.operation_type, self.CUSTOM_PRINTER_PREFIX + type_suffix, None
+            )
+        if printer is not None:
+            wls, code = printer(pe)
         else:
-            # If that fails, try to find a generic printer method for the operation
-            fname = f"print_{pe.operation_type.__name__}"
-            if hasattr(self, fname):
-                wls, arith_code = getattr(self, fname)(pe)
-            else:
-                # If that fails, try to find a print method given by the operation and data type
-                fname = f"{self.CUSTOM_PRINTER_PREFIX}{type_suffix}"
-                if hasattr(self, fname):
-                    wls, arith_code = getattr(pe._operation_type, fname)(pe)
-                # If that fails, try to find a print method given by the operation
-                elif hasattr(pe.operation_type, self.CUSTOM_PRINTER_PREFIX):
-                    wls, arith_code = getattr(
-                        pe.operation_type, self.CUSTOM_PRINTER_PREFIX
-                    )(pe, self._dt)
-                else:
-                    warnings.warn(
-                        f"No printing function found for {pe.operation_type.__name__} and the provided data type.\nThe resulting files are not complete.",
-                        stacklevel=2,
-                    )
-                    wls, arith_code = self.print_default()
+            generic = getattr(pe.operation_type, self.CUSTOM_PRINTER_PREFIX, None)
+            wls, code = (
+                generic(pe, self._dt) if generic is not None else self.print_default()
+            )
+        if not code[-1].strip():
+            warnings.warn(
+                f"No printing function found that emits arithmetic for {pe.operation_type.__name__} "
+                f"({type_suffix.lstrip('_')}) in processing element {pe.entity_name!r}. "
+                "The arithmetic body is empty; provide your own implementation.",
+                UserWarning,
+                stacklevel=3,
+            )
+        return wls, code
+
+    def _apply_output_casts(
+        self, pe: "ProcessingElement", wls: WLS, arith_code: CODE
+    ) -> CODE:
         result = list(arith_code)
 
         # Apply casts for each output signal, if necessary.

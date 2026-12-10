@@ -28,10 +28,6 @@ architecture rtl of output0 is
     signal op_0 : complex;
 
     -- Arithmetic core signals
-    signal res_arith_0_re, res_arith_0_im : signed(7 downto 0);
-    signal res_quant_0_re, res_quant_0_im : signed(7 downto 0);
-    signal res_overflow_0_re, res_overflow_0_im : signed(7 downto 0);
-    signal res_overflow_0 : complex;
 
 begin
 
@@ -39,18 +35,7 @@ begin
     op_0 <= p_0_in;
 
     -- Arithmetic core
-    res_arith_0_re <= op_0.re;
-    res_arith_0_im <= op_0.im;
-    p_0_out_re <= std_logic_vector(res_overflow_0.re);
-    p_0_out_im <= std_logic_vector(res_overflow_0.im);
-
-    -- Quantization of out0: truncation, no fractional bits removed
-    res_quant_0_re <= res_arith_0_re(7 downto 0);
-    res_quant_0_im <= res_arith_0_im(7 downto 0);
-
-    -- Overflow handling of out0: wrapping
-    res_overflow_0_re <= res_quant_0_re(7 downto 0);
-    res_overflow_0_im <= res_quant_0_im(7 downto 0);
-    res_overflow_0 <= (re => res_overflow_0_re, im => res_overflow_0_im);
+    p_0_out_re <= std_logic_vector(op_0.re);
+    p_0_out_im <= std_logic_vector(op_0.im);
 
 end architecture rtl;

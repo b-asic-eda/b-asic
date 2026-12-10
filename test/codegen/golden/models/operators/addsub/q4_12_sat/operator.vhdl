@@ -85,7 +85,7 @@ begin
     -- Overflow handling of scaled_out0: saturation
     pos_overflow_scaled_out0 <= '1' when res_quant_scaled_out0(16 downto 16) /= (0 downto 0 => res_quant_scaled_out0(15)) and res_quant_scaled_out0(16) = '0' else '0';
     neg_overflow_scaled_out0 <= '1' when res_quant_scaled_out0(16 downto 16) /= (0 downto 0 => res_quant_scaled_out0(15)) and res_quant_scaled_out0(16) = '1' else '0';
-    res_overflow_scaled_out0 <= to_signed(32767, 16) when pos_overflow_scaled_out0 = '1' else to_signed(-32768, 16) when neg_overflow_scaled_out0 = '1' else res_quant_scaled_out0(15 downto 0);
+    res_overflow_scaled_out0 <= (15 => '0', others => '1') when pos_overflow_scaled_out0 = '1' else (15 => '1', others => '0') when neg_overflow_scaled_out0 = '1' else res_quant_scaled_out0(15 downto 0);
 
     -- Arithmetic result
     res_arith_0 <= res_overflow_scaled_out0;
