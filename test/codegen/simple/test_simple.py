@@ -59,9 +59,9 @@ def test_simple_centralized_control(tmp_path, arch_simple):
         assert "signal read_adr_0_0_0" not in code
         assert "signal write_adr_0_0_0" not in code
         assert "signal write_en_0_0_0" not in code
-        declaration = top_level.split(f"component {memory.entity_name}\n", 1)[1].split(
-            "end component;", 1
-        )[0]
+        declaration = top_level.split(f"component {memory.entity_name} is\n", 1)[
+            1
+        ].split(f"end component {memory.entity_name};", 1)[0]
         assert "schedule_cnt" not in declaration
         instance = top_level.split(f"{memory.entity_name}_inst:", 1)[1].split(");", 1)[
             0

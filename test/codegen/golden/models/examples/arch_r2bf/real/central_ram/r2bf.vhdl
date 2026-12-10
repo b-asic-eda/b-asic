@@ -22,7 +22,7 @@ end entity r2bf;
 architecture rtl of r2bf is
 
     -- Component declaration
-    component addsub0
+    component addsub0 is
         port (
             clk : in std_logic;
             en : in std_logic;
@@ -36,9 +36,9 @@ architecture rtl of r2bf is
             p_1_in : in signed(15 downto 0);
             p_0_out : out signed(15 downto 0)
         );
-    end component;
+    end component addsub0;
 
-    component input0
+    component input0 is
         port (
             clk : in std_logic;
             en : in std_logic;
@@ -46,9 +46,9 @@ architecture rtl of r2bf is
             p_0_in : in std_logic_vector(11 downto 0);
             p_0_out : out signed(15 downto 0)
         );
-    end component;
+    end component input0;
 
-    component output0
+    component output0 is
         port (
             clk : in std_logic;
             en : in std_logic;
@@ -56,9 +56,9 @@ architecture rtl of r2bf is
             p_0_in : in signed(15 downto 0);
             p_0_out : out std_logic_vector(11 downto 0)
         );
-    end component;
+    end component output0;
 
-    component mem0
+    component mem0 is
         port (
             clk : in std_logic;
             en : in std_logic;
@@ -69,9 +69,9 @@ architecture rtl of r2bf is
             p_0_in : in signed(15 downto 0);
             p_0_out : out signed(15 downto 0)
         );
-    end component;
+    end component mem0;
 
-    component mem1
+    component mem1 is
         port (
             clk : in std_logic;
             en : in std_logic;
@@ -82,7 +82,7 @@ architecture rtl of r2bf is
             p_0_in : in signed(15 downto 0);
             p_0_out : out signed(15 downto 0)
         );
-    end component;
+    end component mem1;
 
     -- Component interconnect and schedule counter signals
     -- addsub0 signals

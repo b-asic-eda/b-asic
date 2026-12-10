@@ -225,7 +225,7 @@ def alias_declaration(
     f: TextIO,
     name: str,
     signal_type: str,
-    value: str | None = None,
+    value: str,
     name_pad: int | None = None,
 ) -> None:
     name_pad = name_pad or 0
@@ -279,6 +279,26 @@ def type_declaration(
     write(f, 1, f"type {name} is {alias};")
 
 
+def _write_declaration(
+    f: TextIO,
+    kind: Literal["entity", "component"],
+    name: str,
+    generics: list[str] | None,
+    ports: list[str] | None,
+    indent: int,
+) -> None:
+    write(f, indent, f"{kind} {name} is")
+    for keyword, items in (("generic", generics), ("port", ports)):
+        if not items:
+            continue
+        write(f, indent + 1, f"{keyword} (")
+        for index, item in enumerate(items):
+            separator = ";" if index < len(items) - 1 else ""
+            write(f, indent + 2, f"{item}{separator}")
+        write(f, indent + 1, ");")
+    write(f, indent, f"end {kind} {name};")
+
+
 def entity_declaration(
     f: TextIO,
     entity_name: str,
@@ -286,18 +306,8 @@ def entity_declaration(
     ports: list[str] | None = None,
     indent: int = 0,
 ) -> None:
-    write(f, indent, f"entity {entity_name} is")
-    if generics:
-        write(f, indent + 1, "generic (")
-        for i, generic in enumerate(generics):
-            write(f, indent + 2, f"{generic}{'' if i == len(generics) - 1 else ';'}")
-        write(f, indent + 1, ");")
-    if ports:
-        write(f, indent + 1, "port (")
-        for i, port in enumerate(ports):
-            write(f, indent + 2, f"{port}{'' if i == len(ports) - 1 else ';'}")
-        write(f, indent + 1, ");")
-    write(f, indent, f"end entity {entity_name};", end="\n\n")
+    _write_declaration(f, "entity", entity_name, generics, ports, indent)
+    blank(f)
 
 
 def component_declaration(
@@ -307,18 +317,7 @@ def component_declaration(
     ports: list[str] | None = None,
     indent: int = 1,
 ) -> None:
-    write(f, indent, f"component {entity_name}")
-    if generics:
-        write(f, indent + 1, "generic (")
-        for i, generic in enumerate(generics):
-            write(f, indent + 2, f"{generic}{'' if i == len(generics) - 1 else ';'}")
-        write(f, indent + 1, ");")
-    if ports:
-        write(f, indent + 1, "port (")
-        for i, port in enumerate(ports):
-            write(f, indent + 2, f"{port}{'' if i == len(ports) - 1 else ';'}")
-        write(f, indent + 1, ");")
-    write(f, indent, "end component;")
+    _write_declaration(f, "component", entity_name, generics, ports, indent)
 
 
 def component_instantiation(
@@ -329,25 +328,16 @@ def component_instantiation(
     port_mappings: list[str] | None = None,
     indent: int = 1,
 ) -> None:
-    write(f, indent, f"{label}: {entity_name}")
-    if generic_mappings:
-        write(f, indent + 1, "generic map (")
-        for i, generic_mapping in enumerate(generic_mappings):
-            write(
-                f,
-                indent + 2,
-                f"{generic_mapping}{'' if i == len(generic_mappings) - 1 else ','}",
-            )
-        write(f, indent + 1, ")")
-    if port_mappings:
-        write(f, indent + 1, "port map (")
-        for i, port_mapping in enumerate(port_mappings):
-            write(
-                f,
-                indent + 2,
-                f"{port_mapping}{'' if i == len(port_mappings) - 1 else ','}",
-            )
-        write(f, indent + 1, ");")
+    write(f, indent, f"{label}: {entity_name}", end="")
+    for keyword, mappings in (("generic", generic_mappings), ("port", port_mappings)):
+        if not mappings:
+            continue
+        write(f, indent + 1, f"{keyword} map (", start="\n")
+        for index, mapping in enumerate(mappings):
+            separator = "," if index < len(mappings) - 1 else ""
+            write(f, indent + 2, f"{mapping}{separator}")
+        write(f, indent + 1, ")", end="")
+    write(f, 0, ";")
 
 
 def process_prologue(
@@ -434,7 +424,7 @@ def synchronous_process_prologue(
         An optional name for the process.
     """
     process_prologue(f, sensitivity_list=clk, indent=indent, name=name)
-    write(f, indent + 1, "if rising_edge(clk) then")
+    write(f, indent + 1, f"if rising_edge({clk}) then")
 
 
 def synchronous_process_epilogue(
@@ -625,7 +615,7 @@ def is_valid_vhdl_identifier(identifier: str) -> bool:
     # * A basic identifier consists only of letters, digits, and underlines.
     # * A basic identifier is not a reserved VHDL keyword
     is_basic_identifier = (
-        re.fullmatch(pattern=r"[a-zA-Z][0-9a-zA-Z_]*", string=identifier) is not None
+        re.fullmatch(r"[a-zA-Z](?:_?[0-9a-zA-Z])*", identifier) is not None
     )
     return is_basic_identifier and not is_vhdl_reserved_keyword(identifier)
 
