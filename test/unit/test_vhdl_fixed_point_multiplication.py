@@ -48,14 +48,31 @@ def test_unsigned_magnitude_truncation(tmp_path):
     )
 
 
-def check_multiplication(tmp_path, signed, overflow, quantization, wl, latency=0):
+@pytest.mark.vhdl
+@pytest.mark.parametrize(
+    "mode",
+    [
+        QuantizationMode.MAGNITUDE_TRUNCATION,
+        QuantizationMode.UNBIASED_MAGNITUDE_TRUNCATION,
+    ],
+)
+def test_fixed_pkg_signed_magnitude_truncation(tmp_path, mode):
+    check_multiplication(
+        tmp_path, True, OverflowMode.SATURATION, mode, (2, 2), vhdl_2008=True
+    )
+
+
+def check_multiplication(
+    tmp_path, signed, overflow, quantization, wl, latency=0, vhdl_2008=False
+):
     printer = VhdlPrinter(
         DataType(
             wl,
             is_signed=signed,
             overflow_mode=overflow,
             quantization_mode=quantization,
-        )
+        ),
+        vhdl_2008=vhdl_2008,
     )
     operation = Multiplication(latency=latency, execution_time=1)
     operation.graph_id = "mul0"
@@ -73,12 +90,15 @@ def check_multiplication(tmp_path, signed, overflow, quantization, wl, latency=0
         return f'"{value & mask:0{bits}b}"'
 
     statements = []
+    result_bits = printer._dt.scalar_to_bits("result")
     # Exhaust every pair of representable inputs, including extrema and zero.
     for a in range(minimum, maximum + 1):
         for b in range(minimum, maximum + 1):
             product = a * b
             expected = product // (1 << wl[1])
-            if quantization == QuantizationMode.UNBIASED_MAGNITUDE_TRUNCATION:
+            if quantization == QuantizationMode.MAGNITUDE_TRUNCATION and wl[1] > 0:
+                expected += int(product < 0)
+            elif quantization == QuantizationMode.UNBIASED_MAGNITUDE_TRUNCATION:
                 expected = (abs(product) >> wl[1]) * (-1 if product < 0 else 1)
             if overflow == OverflowMode.SATURATION:
                 expected = max(minimum, min(maximum, expected))
@@ -86,21 +106,22 @@ def check_multiplication(tmp_path, signed, overflow, quantization, wl, latency=0
                 [
                     f"a <= {literal(a)}; b <= {literal(b)};",
                     "wait for 40 ns;",
-                    f'assert result = {literal(expected)} report "{a} * {b}" severity failure;',
+                    f'assert {result_bits} = {literal(expected)} report "{a} * {b}" severity failure;',
                 ]
             )
-    vhdl_type = "signed" if signed else "unsigned"
+    vhdl_type = printer.scalar_type_str
     simulate(
         tmp_path,
         ["dut.vhdl"],
         f"""library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
+{"use ieee.fixed_pkg.all;" if vhdl_2008 else ""}
 entity tb is end;
 architecture sim of tb is
     signal clk : std_logic := '0';
     signal done : boolean := false;
-    signal a, b, result : {vhdl_type}({bits - 1} downto 0) := (others => '0');
+    signal a, b, result : {vhdl_type} := (others => '0');
 begin
     clk <= not clk after 5 ns when not done else '0';
     dut : entity work.dut port map (

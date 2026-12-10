@@ -49,12 +49,41 @@ def test_custom_generator_dispatch(kind):
     pe = make_pe([Custom(signal_type=kind)], latency=0)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        _, body = VhdlPrinter(DataType(8)).print_operation(pe)
+        _, body = VhdlPrinter(DataType(8)).print_operation(pe, unrelated=True)
     assert body == (
         "specialized implementation"
         if kind == SignalType.ALGORITHM
         else "generic implementation"
     )
+
+
+@pytest.mark.parametrize("kind", list(SignalType))
+def test_custom_operation_receives_print_kwargs(kind):
+    class Custom(DontCare):
+        @staticmethod
+        def _vhdl(pe, dt, **kwargs):
+            return [], ("", f"-- {kwargs['custom_option']} {dt.type_str}")
+
+        @staticmethod
+        def _vhdl_fixed_point_real(pe, **kwargs):
+            return [], ("", f"-- {kwargs['custom_option']} fixed")
+
+    pe = make_pe([Custom(signal_type=kind)], latency=0)
+    rtl = VhdlPrinter(DataType(8)).print_ProcessingElement(pe, custom_option="chosen")
+    assert "-- chosen " in rtl
+
+
+def test_operation_helper_receives_print_kwargs():
+    class CustomPrinter(VhdlPrinter):
+        def _print_quantization_signal(self, *args, **kwargs):
+            wl, (decl, code) = super()._print_quantization_signal(*args, **kwargs)
+            return wl, (decl, code + f"-- {kwargs['quantization_note']}\n")
+
+    pe = make_pe([Addition()], latency=0)
+    rtl = CustomPrinter(DataType(8)).print_ProcessingElement(
+        pe, quantization_note="checked"
+    )
+    assert "-- checked" in rtl
 
 
 @pytest.mark.vhdl

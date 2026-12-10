@@ -22,6 +22,8 @@ from b_asic.code_printer.vhdl import (
     streaming,
     top_level,
 )
+from b_asic.code_printer.vhdl.generators import GeneratedCore, OperationGenerator
+from b_asic.code_printer.vhdl.reciprocal import ReciprocalGenerator
 from b_asic.code_printer.vhdl.util import signed_type
 from b_asic.comparison_operations import Comparison, ComparisonType, Select
 from b_asic.core_operations import (
@@ -124,7 +126,7 @@ class VhdlPrinter(Printer):
         finally:
             self._dt = previous
 
-    def print_operation(self, pe: "ProcessingElement") -> CODE:
+    def print_operation(self, pe: "ProcessingElement", **kwargs) -> CODE:
         if issubclass(pe.operation_type, Comparison):
             input_kinds = {
                 port.signal_type
@@ -146,9 +148,9 @@ class VhdlPrinter(Printer):
             if printer is None:
                 printer = getattr(self, f"print_Comparison_{suffix}", None)
             with self._data_format(dt):
-                wls, code = self._operation_body(pe, f"_{suffix}", printer)
+                wls, code = self._operation_body(pe, f"_{suffix}", printer, **kwargs)
             with self._data_format(dt.for_signal_type(SignalType.BOOLEAN)):
-                return self._apply_output_casts(pe, wls, code)
+                return self._apply_output_casts(pe, wls, code, **kwargs)
         with self._data_format(self._dt.for_resource(pe)):
             inputs, outputs = pe.processes[0].operation.port_types
             # Select's condition is control; its two data inputs determine the
@@ -159,11 +161,11 @@ class VhdlPrinter(Printer):
                 else next(iter(outputs or inputs), SignalType.ALGORITHM)
             )
             if kind == SignalType.ALGORITHM:
-                return super().print_operation(pe)
+                return super().print_operation(pe, **kwargs)
             name = f"print_{pe.operation_type.__name__}_{kind.value}"
             printer = getattr(self, name, None)
-            wls, code = self._operation_body(pe, f"_{kind.value}", printer)
-            return self._apply_output_casts(pe, wls, code)
+            wls, code = self._operation_body(pe, f"_{kind.value}", printer, **kwargs)
+            return self._apply_output_casts(pe, wls, code, **kwargs)
 
     def print(
         self,
@@ -240,6 +242,21 @@ class VhdlPrinter(Printer):
                 This option requires centralized control.
 
         **Processing elements**
+
+            Each operation printer receives the print call's keyword arguments
+            and interprets the options that apply to it. Custom operation hooks
+            can also accept ``**kwargs``; hooks that take no options remain valid.
+
+            **reciprocal_method**, **reciprocal_sqrt_method** : str or callable
+                Real fixed-point implementation: ``"lut"``, ``"digit_recurrence"``,
+                ``"auto"``, or a generator callable accepting the PE, its VHDL
+                data type, and its input register budget and returning a GeneratedCore.
+                Reciprocal also accepts ``"divider"`` (its default); reciprocal
+                square root defaults to ``"auto"``.
+            **reciprocal_lut_bits** : int, default 8
+                Maximum total input width for either lookup table. Auto uses
+                digit recurrence above this limit; forcing a larger LUT raises
+                ValueError rather than allocating an exponential table.
 
             **fp_backend** : :class:`str` or :class:`dict`\[:class:`str`, :class:`str`]
                 Floating-point IP backend to use. Pass a string to apply
@@ -750,7 +767,7 @@ class VhdlPrinter(Printer):
 
         # Check if a per-PE register split is specified via pe_registers
         pe_registers: dict[str, tuple[int, int]] = kwargs.get("pe_registers", {})
-        self._register_split = self._resolve_pe_registers(pe, pe_registers)
+        split = self._resolve_pe_registers(pe, pe_registers)
 
         # Optional design-level flag to register PE control signals.
         pipeline_pe_control_signals = bool(kwargs.get("pipeline_pe_control", False))
@@ -767,9 +784,15 @@ class VhdlPrinter(Printer):
         if self.is_complex:
             common.package_header(f, "types")
         external_control = bool(kwargs.get("_external_control", False))
-        controls = self._scheduled_pe_controls(pe, kwargs, self._register_split)
+        controls = self._scheduled_pe_controls(pe, kwargs, split)
         control_reset = not external_control and control.needs_reset(controls)
-        core_code = self.print_operation(pe)
+        previous_split = self._register_split
+        self._register_split = split
+        try:
+            core_code = self.print_operation(pe, **kwargs)
+            split = self._register_split
+        finally:
+            self._register_split = previous_split
         processing_element.entity(
             f,
             pe,
@@ -782,7 +805,7 @@ class VhdlPrinter(Printer):
             pe,
             self._dt,
             core_code,
-            register_split=self._register_split,
+            register_split=split,
             pipeline_control_signals=pipeline_pe_control_signals,
             control_reset=control_reset,
             compress_control_columns=kwargs.get("compress_control_columns", True),
@@ -801,8 +824,19 @@ class VhdlPrinter(Printer):
         with self._data_format(self._dt.for_signal_type(SignalType.BOOLEAN)):
             return self.print_ProcessingElement(pe, **kwargs)
 
-    def print_default(self) -> tuple[WLS, CODE]:
+    def print_default(self, **kwargs) -> tuple[WLS, CODE]:
         return [self._dt.wl], ("", "")
+
+    def _use_generated_core(self, core: GeneratedCore) -> CODE:
+        pre, post = self._register_split or (0, 0)
+        if type(core.input_stages) is not int or not 0 <= core.input_stages <= pre:
+            raise ValueError(
+                f"Generator consumed {core.input_stages!r} input stages; "
+                f"the available register budget is {pre}"
+            )
+        if core.input_stages:
+            self._register_split = pre - core.input_stages, post
+        return core.declarations, core.statements
 
     def _resolve_pe_registers(
         self,
@@ -1015,31 +1049,45 @@ class VhdlPrinter(Printer):
     # Integer and boolean operation printers
     # ------------------------------
 
-    def print_Addition_integer(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+    def print_Addition_integer(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
         self._validate_integer_arithmetic(pe)
-        return self.print_Addition_fixed_point_real(pe)
+        return self.print_Addition_fixed_point_real(pe, **kwargs)
 
-    def print_Subtraction_integer(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+    def print_Subtraction_integer(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
         self._validate_integer_arithmetic(pe)
-        return self.print_Subtraction_fixed_point_real(pe)
+        return self.print_Subtraction_fixed_point_real(pe, **kwargs)
 
-    def print_AddSub_integer(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+    def print_AddSub_integer(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
         self._validate_integer_arithmetic(pe)
-        return self.print_AddSub_fixed_point_real(pe)
+        return self.print_AddSub_fixed_point_real(pe, **kwargs)
 
-    def print_Input_integer(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
-        return self.print_Input_fixed_point_real(pe)
+    def print_Input_integer(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
+        return self.print_Input_fixed_point_real(pe, **kwargs)
 
-    def print_Output_integer(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
-        return self.print_Output_fixed_point_real(pe)
+    def print_Output_integer(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
+        return self.print_Output_fixed_point_real(pe, **kwargs)
 
-    def print_Input_boolean(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+    def print_Input_boolean(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
         declarations, code = io.StringIO(), io.StringIO()
         common.signal_declaration(declarations, "res_arith_0", "std_logic")
         common.write(code, 1, "res_arith_0 <= p_0_in;")
         return [(1, 0)], (declarations.getvalue(), code.getvalue())
 
-    def print_Output_boolean(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+    def print_Output_boolean(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
         declarations, code = io.StringIO(), io.StringIO()
         common.signal_declaration(declarations, "res_arith_0", "std_logic")
         common.write(code, 1, "res_arith_0 <= op_0;")
@@ -1051,7 +1099,9 @@ class VhdlPrinter(Printer):
         if any(process.operation.mul_j for process in pe.processes):
             raise ValueError("Integer arithmetic does not support mul_j")
 
-    def print_Constant_integer(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+    def print_Constant_integer(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
         declarations, code = io.StringIO(), io.StringIO()
         entry = pe.control_table["value"]
         is_boolean = isinstance(next(iter(entry.values.values())), bool)
@@ -1066,7 +1116,9 @@ class VhdlPrinter(Printer):
             common.write(code, 1, f"res_arith_0 <= {value};")
         return [(bits, 0)], (declarations.getvalue(), code.getvalue())
 
-    def print_Constant_boolean(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+    def print_Constant_boolean(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
         declarations, code = io.StringIO(), io.StringIO()
         common.signal_declaration(declarations, "res_arith_0", self.type_str)
         if isinstance(next(iter(pe.control_table["value"].values.values())), bool):
@@ -1075,22 +1127,26 @@ class VhdlPrinter(Printer):
             common.write(code, 1, "res_arith_0 <= value(0);")
         return [self._dt.wl], (declarations.getvalue(), code.getvalue())
 
-    def print_Comparison_integer(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+    def print_Comparison_integer(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
         """Compare integer inputs and produce a boolean result."""
-        return self._print_comparison(pe)
+        return self._print_comparison(pe, **kwargs)
 
     def print_Comparison_fixed_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
         """Compare fixed-point inputs and produce a boolean result."""
-        return self._print_comparison(pe)
+        return self._print_comparison(pe, **kwargs)
 
-    def print_Comparison_boolean(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+    def print_Comparison_boolean(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
         """Compare boolean inputs and produce a boolean result."""
-        return self._print_comparison(pe)
+        return self._print_comparison(pe, **kwargs)
 
     def print_Comparison_floating_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
         """Compare IEEE-like sign/exponent/fraction words; NaNs are unspecified."""
         declarations, code = io.StringIO(), io.StringIO()
@@ -1102,6 +1158,7 @@ class VhdlPrinter(Printer):
             "op_0",
             "op_1",
             ordered=bool(used - {ComparisonType.EQUAL, ComparisonType.NOT_EQUAL}),
+            **kwargs,
         )
         expressions = {
             ComparisonType.LESS_THAN: "comparison_less",
@@ -1111,7 +1168,7 @@ class VhdlPrinter(Printer):
             ComparisonType.EQUAL: "comparison_equal",
             ComparisonType.NOT_EQUAL: "not comparison_equal",
         }
-        self._print_comparison_selection(pe, expressions, code)
+        self._print_comparison_selection(pe, expressions, code, **kwargs)
         return [(1, 0)], (declarations.getvalue(), code.getvalue())
 
     def _print_float_ordering(
@@ -1122,6 +1179,7 @@ class VhdlPrinter(Printer):
         second: str,
         *,
         ordered: bool = True,
+        **kwargs,
     ) -> None:
         """Compare sign/exponent/fraction keys, treating both signed zeros as equal."""
         common.signal_declaration(declarations, "comparison_equal", "std_logic")
@@ -1174,7 +1232,7 @@ class VhdlPrinter(Printer):
     print_Equal_boolean = print_Comparison_boolean
     print_NotEqual_boolean = print_Comparison_boolean
 
-    def _print_comparison(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+    def _print_comparison(self, pe: "ProcessingElement", **kwargs) -> tuple[WLS, CODE]:
         """Compare aligned numeric operands, keeping the predicate as one bit."""
         declarations, code = io.StringIO(), io.StringIO()
         common.signal_declaration(
@@ -1217,7 +1275,7 @@ class VhdlPrinter(Printer):
                 ComparisonType.EQUAL: "comparison_equal",
                 ComparisonType.NOT_EQUAL: "not comparison_equal",
             }
-        self._print_comparison_selection(pe, expressions, code)
+        self._print_comparison_selection(pe, expressions, code, **kwargs)
         return [(1, 0)], (declarations.getvalue(), code.getvalue())
 
     @staticmethod
@@ -1225,6 +1283,7 @@ class VhdlPrinter(Printer):
         pe: "ProcessingElement",
         expressions: dict[ComparisonType, str],
         code: io.StringIO,
+        **kwargs,
     ) -> None:
         """Select a predicate for either a dedicated or shared comparator."""
         used = {process.operation.comparison_type for process in pe.processes}
@@ -1241,36 +1300,40 @@ class VhdlPrinter(Printer):
                     )
             common.write(code, 3, "'-' when others;")
 
-    def print_Select_integer(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+    def print_Select_integer(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
         """Select integer data using a boolean condition."""
-        return self._print_select(pe)
+        return self._print_select(pe, **kwargs)
 
     def print_Select_fixed_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
         """Select fixed-point data using a boolean condition."""
-        return self._print_select(pe)
+        return self._print_select(pe, **kwargs)
 
-    def print_Select_boolean(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+    def print_Select_boolean(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
         """Select boolean data using a boolean condition."""
-        return self._print_select(pe)
+        return self._print_select(pe, **kwargs)
 
     def print_Select_fixed_point_complex(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_select(pe)
+        return self._print_select(pe, **kwargs)
 
     def print_Select_floating_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_select(pe)
+        return self._print_select(pe, **kwargs)
 
     def print_Select_floating_point_complex(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_select(pe)
+        return self._print_select(pe, **kwargs)
 
-    def _print_select(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+    def _print_select(self, pe: "ProcessingElement", **kwargs) -> tuple[WLS, CODE]:
         declarations, code = io.StringIO(), io.StringIO()
         common.signal_declaration(declarations, "res_overflow_0", self.type_str)
         condition = (
@@ -1291,7 +1354,7 @@ class VhdlPrinter(Printer):
         declarations: io.StringIO,
         code: io.StringIO,
         components: list[str],
-        port: int = 0,
+        port: int | str = 0,
     ) -> None:
         common.signal_declaration(declarations, f"res_overflow_{port}", self.type_str)
         value = (
@@ -1302,37 +1365,39 @@ class VhdlPrinter(Printer):
         common.write(code, 1, f"res_overflow_{port} <= {value};")
 
     def print_Negation_fixed_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_fixed_signs(negate_real=True)
+        return self._print_fixed_signs(negate_real=True, **kwargs)
 
     def print_Negation_fixed_point_complex(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_fixed_signs(negate_real=True, negate_imag=True)
+        return self._print_fixed_signs(negate_real=True, negate_imag=True, **kwargs)
 
-    def print_Negation_integer(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
-        return self._print_fixed_signs(negate_real=True)
+    def print_Negation_integer(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
+        return self._print_fixed_signs(negate_real=True, **kwargs)
 
     def print_ComplexConjugate_fixed_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_fixed_signs()
+        return self._print_fixed_signs(**kwargs)
 
     def print_ComplexConjugate_fixed_point_complex(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_fixed_signs(negate_imag=True)
+        return self._print_fixed_signs(negate_imag=True, **kwargs)
 
     def print_CopySign_fixed_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_fixed_signs(copy_sign=True)
+        return self._print_fixed_signs(copy_sign=True, **kwargs)
 
     def print_Absolute_fixed_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_fixed_signs(absolute=True)
+        return self._print_fixed_signs(absolute=True, **kwargs)
 
     def _print_fixed_signs(
         self,
@@ -1341,6 +1406,7 @@ class VhdlPrinter(Printer):
         negate_imag: bool = False,
         absolute: bool = False,
         copy_sign: bool = False,
+        **kwargs,
     ) -> tuple[WLS, CODE]:
         """Widen before negating so the most-negative input can saturate correctly."""
         declarations, code = io.StringIO(), io.StringIO()
@@ -1389,33 +1455,37 @@ class VhdlPrinter(Printer):
         self._write_value_result(declarations, code, components)
         return [], (declarations.getvalue(), code.getvalue())
 
-    def print_Min_fixed_point_real(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
-        return self._print_ordered_values("min")
+    def print_Min_fixed_point_real(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
+        return self._print_ordered_values("min", **kwargs)
 
-    def print_Max_fixed_point_real(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
-        return self._print_ordered_values("max")
+    def print_Max_fixed_point_real(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
+        return self._print_ordered_values("max", **kwargs)
 
     def print_Comparator_fixed_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_ordered_values("sort")
+        return self._print_ordered_values("sort", **kwargs)
 
     def print_Min_floating_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_ordered_values("min")
+        return self._print_ordered_values("min", **kwargs)
 
     def print_Max_floating_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_ordered_values("max")
+        return self._print_ordered_values("max", **kwargs)
 
     def print_Comparator_floating_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_ordered_values("sort")
+        return self._print_ordered_values("sort", **kwargs)
 
-    def _print_ordered_values(self, mode: str) -> tuple[WLS, CODE]:
+    def _print_ordered_values(self, mode: str, **kwargs) -> tuple[WLS, CODE]:
         """Select unchanged input words; Comparator outputs minimum then maximum."""
         declarations, code = io.StringIO(), io.StringIO()
         if self._dt.num_repr == NumRepresentation.FLOATING_POINT:
@@ -1424,7 +1494,9 @@ class VhdlPrinter(Printer):
             )
             common.write(code, 1, f"ordered_a <= {self._dt.scalar_to_bits('op_0')};")
             common.write(code, 1, f"ordered_b <= {self._dt.scalar_to_bits('op_1')};")
-            self._print_float_ordering(declarations, code, "ordered_a", "ordered_b")
+            self._print_float_ordering(
+                declarations, code, "ordered_a", "ordered_b", **kwargs
+            )
             ascending = "comparison_less = '1' or comparison_equal = '1'"
             descending = "comparison_less = '0'"
         else:
@@ -1440,26 +1512,28 @@ class VhdlPrinter(Printer):
         return [], (declarations.getvalue(), code.getvalue())
 
     def print_Constant_fixed_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_encoded_constant(pe)
+        return self._print_encoded_constant(pe, **kwargs)
 
     def print_Constant_fixed_point_complex(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_encoded_constant(pe)
+        return self._print_encoded_constant(pe, **kwargs)
 
     def print_Constant_floating_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_encoded_constant(pe)
+        return self._print_encoded_constant(pe, **kwargs)
 
     def print_Constant_floating_point_complex(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_encoded_constant(pe)
+        return self._print_encoded_constant(pe, **kwargs)
 
-    def _print_encoded_constant(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+    def _print_encoded_constant(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
         """Decode prequantized control words without a second numeric cast."""
         declarations, code = io.StringIO(), io.StringIO()
         common.signal_declaration(declarations, "res_overflow_0", self.type_str)
@@ -1481,25 +1555,27 @@ class VhdlPrinter(Printer):
         common.write(code, 1, f"res_overflow_0 <= {value};")
         return [], (declarations.getvalue(), code.getvalue())
 
-    def print_Input_fixed_point_real(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
-        return self._print_fixed_point_io(output=False)
+    def print_Input_fixed_point_real(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
+        return self._print_fixed_point_io(output=False, **kwargs)
 
     def print_Input_fixed_point_complex(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_fixed_point_io(output=False)
+        return self._print_fixed_point_io(output=False, **kwargs)
 
     def print_Output_fixed_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_fixed_point_io(output=True)
+        return self._print_fixed_point_io(output=True, **kwargs)
 
     def print_Output_fixed_point_complex(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_fixed_point_io(output=True)
+        return self._print_fixed_point_io(output=True, **kwargs)
 
-    def _print_fixed_point_io(self, *, output: bool) -> tuple[WLS, CODE]:
+    def _print_fixed_point_io(self, *, output: bool, **kwargs) -> tuple[WLS, CODE]:
         """Align packed I/O words before quantizing or discarding guard bits."""
         dt = self._dt
         source_wl, target_wl = (dt.wl, dt.output_wl) if output else (dt.input_wl, dt.wl)
@@ -1536,7 +1612,9 @@ class VhdlPrinter(Printer):
                 if aligned_wl[0] > source_wl[0]:
                     value = f"resize({value}, {sum(aligned_wl)})"
                 common.write(code, 1, f"{name} <= {value};")
-            decl, body = self._print_word_cast(aligned_wl, target_wl, "io", raw_type)
+            decl, body = self._print_word_cast(
+                aligned_wl, target_wl, "io", raw_type, **kwargs
+            )
             declarations.write(decl)
             code.write(body)
             words = [f"std_logic_vector(res_overflow_io{part})" for part in parts]
@@ -1549,15 +1627,15 @@ class VhdlPrinter(Printer):
             )
         return [], (declarations.getvalue(), code.getvalue())
 
-    def print_MemoryRead(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+    def print_MemoryRead(self, pe: "ProcessingElement", **kwargs) -> tuple[WLS, CODE]:
         suffix = f"{self.num_repr()}_{'complex' if self.is_complex else 'real'}"
-        return getattr(self, f"print_Input_{suffix}")(pe)
+        return getattr(self, f"print_Input_{suffix}")(pe, **kwargs)
 
-    def print_MemoryWrite(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+    def print_MemoryWrite(self, pe: "ProcessingElement", **kwargs) -> tuple[WLS, CODE]:
         suffix = f"{self.num_repr()}_{'complex' if self.is_complex else 'real'}"
-        return getattr(self, f"print_Output_{suffix}")(pe)
+        return getattr(self, f"print_Output_{suffix}")(pe, **kwargs)
 
-    def print_DontCare(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+    def print_DontCare(self, pe: "ProcessingElement", **kwargs) -> tuple[WLS, CODE]:
         declarations, code = io.StringIO(), io.StringIO()
         common.signal_declaration(declarations, "res_overflow_0", self.type_str)
         common.write(code, 1, f"res_overflow_0 <= {self._dt.dontcare_str};")
@@ -1578,13 +1656,13 @@ class VhdlPrinter(Printer):
         return f"{self._raw_fixed_type}(to_slv({source}))" if self.vhdl_2008 else source
 
     def _scaled_cast(
-        self, pe: "ProcessingElement", wl: tuple[int, int], port_name: str
+        self, pe: "ProcessingElement", wl: tuple[int, int], port_name: str, **kwargs
     ) -> CODE:
         if self.vhdl_2008:
             return self._print_word_cast(
-                wl, self._dt.wl, port_name, self._raw_fixed_type
+                wl, self._dt.wl, port_name, self._raw_fixed_type, **kwargs
             )
-        return self.print_cast(wl, port_name, pe)
+        return self.print_cast(wl, port_name, pe, **kwargs)
 
     def _print_scaled_value(
         self,
@@ -1593,6 +1671,7 @@ class VhdlPrinter(Printer):
         sources: tuple[str, ...],
         wl: tuple[int, int],
         port_name: str,
+        **kwargs,
     ) -> tuple[tuple[str, ...], CODE]:
         if (
             pe.processes[0].operation.output(0).signal_type == SignalType.INTEGER
@@ -1607,7 +1686,7 @@ class VhdlPrinter(Printer):
                 code, 1, f"{target} <= {sources[0]}({self.bits - 1} downto 0);"
             )
             scaled, (scale_declarations, scale_code) = self._print_scaled_value(
-                pe, control_name, (target,), self._dt.wl, port_name
+                pe, control_name, (target,), self._dt.wl, port_name, **kwargs
             )
             return scaled, (
                 declarations.getvalue() + scale_declarations,
@@ -1647,7 +1726,7 @@ class VhdlPrinter(Printer):
                 common.write(code, 3, "(others => '-') when others;")
 
         cast_declarations, cast_code = self._scaled_cast(
-            pe, (wl[0], wl[1] + max_shift), port_name
+            pe, (wl[0], wl[1] + max_shift), port_name, **kwargs
         )
         declarations.write(cast_declarations)
         code.write(cast_code)
@@ -1666,7 +1745,9 @@ class VhdlPrinter(Printer):
                     common.write(
                         code, 1, f"res_arith_{unshifted_port}{part} <= {source};"
                     )
-                cast_declarations, cast_code = self._scaled_cast(pe, wl, unshifted_port)
+                cast_declarations, cast_code = self._scaled_cast(
+                    pe, wl, unshifted_port, **kwargs
+                )
                 declarations.write(cast_declarations)
                 code.write(cast_code)
                 unshifted = tuple(
@@ -1692,7 +1773,7 @@ class VhdlPrinter(Printer):
         return scaled, (declarations.getvalue(), code.getvalue())
 
     def print_Addition_fixed_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
         declarations, code = io.StringIO(), io.StringIO()
         inputs = []
@@ -1703,6 +1784,7 @@ class VhdlPrinter(Printer):
                 (self._fixed_operand(f"op_{input_index}"),),
                 self._dt.wl,
                 f"scaled_in{input_index}",
+                **kwargs,
             )
             declarations.write(scale_declarations)
             code.write(scale_code)
@@ -1723,38 +1805,39 @@ class VhdlPrinter(Printer):
             ("tmp_res",),
             (self.int_bits + 1, self.frac_bits),
             "scaled_out0",
+            **kwargs,
         )
         declarations.write(scale_declarations)
         code.write(scale_code)
         return self._fixed_sum_result(declarations, code, scaled)
 
     def print_Addition_fixed_point_complex(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_addsub_fixed_point(pe, "'1'")
+        return self._print_addsub_fixed_point(pe, "'1'", **kwargs)
 
     def print_Subtraction_fixed_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_addsub_fixed_point(pe, "'0'")
+        return self._print_addsub_fixed_point(pe, "'0'", **kwargs)
 
     def print_Subtraction_fixed_point_complex(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_addsub_fixed_point(pe, "'0'")
+        return self._print_addsub_fixed_point(pe, "'0'", **kwargs)
 
     def print_AddSub_fixed_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_addsub_fixed_point(pe)
+        return self._print_addsub_fixed_point(pe, **kwargs)
 
     def print_AddSub_fixed_point_complex(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_addsub_fixed_point(pe)
+        return self._print_addsub_fixed_point(pe, **kwargs)
 
     def _print_addsub_fixed_point(
-        self, pe: "ProcessingElement", is_add: str = "is_add"
+        self, pe: "ProcessingElement", is_add: str = "is_add", **kwargs
     ) -> tuple[WLS, CODE]:
         declarations, code = io.StringIO(), io.StringIO()
         parts = ("_re", "_im") if self.is_complex else ("",)
@@ -1771,6 +1854,7 @@ class VhdlPrinter(Printer):
                 tuple(self._fixed_operand(source) for source in sources),
                 self._dt.wl,
                 f"scaled_in{input_index}",
+                **kwargs,
             )
             declarations.write(scale_declarations)
             code.write(scale_code)
@@ -1856,6 +1940,7 @@ class VhdlPrinter(Printer):
             tuple(results),
             (self.int_bits + 1, self.frac_bits),
             "scaled_out0",
+            **kwargs,
         )
         declarations.write(scale_declarations)
         code.write(scale_code)
@@ -1884,7 +1969,7 @@ class VhdlPrinter(Printer):
         return [self._dt.wl], (declarations.getvalue(), code.getvalue())
 
     def print_Multiplication_fixed_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
         declarations, code = io.StringIO(), io.StringIO()
         common.signal_declaration(
@@ -1898,7 +1983,7 @@ class VhdlPrinter(Printer):
         )
 
     def print_ConstantMultiplication_fixed_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
         value = pe.control_table["value"]
         extend_value = self._dt.is_signed and not value.is_signed
@@ -1933,7 +2018,7 @@ class VhdlPrinter(Printer):
         return wls, (declarations.getvalue(), code.getvalue())
 
     def print_ConstantMultiplication_fixed_point_complex(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
         declarations, code = io.StringIO(), io.StringIO()
 
@@ -2108,7 +2193,9 @@ class VhdlPrinter(Printer):
 
         return wls, (declarations.getvalue(), code.getvalue())
 
-    def print_MADS_fixed_point_real(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
+    def print_MADS_fixed_point_real(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
         declarations, code = io.StringIO(), io.StringIO()
         # Align both terms at the finer binary point before adding a guard bit.
         frac = max(self.frac_bits, 2 * self.frac_bits)
@@ -2155,7 +2242,7 @@ class VhdlPrinter(Printer):
         return [(width - frac, frac)], (declarations.getvalue(), code.getvalue())
 
     def print_SymmetricTwoportAdaptor_fixed_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
         declarations, code = io.StringIO(), io.StringIO()
 
@@ -2322,8 +2409,13 @@ class VhdlPrinter(Printer):
         return wls, (declarations.getvalue(), code.getvalue())
 
     def print_Reciprocal_fixed_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
+        method = kwargs.get("reciprocal_method", "divider")
+        if method != "divider":
+            return self._reciprocal_core(
+                pe, method, kwargs.get("reciprocal_lut_bits", 8)
+            )
         declarations, code = io.StringIO(), io.StringIO()
         frac = self.frac_bits
         # The result in output LSBs is 2**(2*frac) / raw_operand.
@@ -2372,7 +2464,7 @@ class VhdlPrinter(Printer):
         if not self.vhdl_2008:
             return [wl], (declarations.getvalue(), code.getvalue())
         # fixed_pkg ports use binary-point indices; keep the cast in raw bits.
-        decl, body = self._print_word_cast(wl, self._dt.wl, port, raw_type)
+        decl, body = self._print_word_cast(wl, self._dt.wl, port, raw_type, **kwargs)
         declarations.write(decl)
         code.write(body)
         self._write_value_result(
@@ -2381,6 +2473,27 @@ class VhdlPrinter(Printer):
             [self._dt.scalar_from_bits("std_logic_vector(res_overflow_reciprocal)")],
         )
         return [], (declarations.getvalue(), code.getvalue())
+
+    def print_ReciprocalSquareRoot_fixed_point_real(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
+        return self._reciprocal_core(
+            pe,
+            kwargs.get("reciprocal_sqrt_method", "auto"),
+            kwargs.get("reciprocal_lut_bits", 8),
+        )
+
+    def _reciprocal_core(
+        self,
+        pe: "ProcessingElement",
+        method: Literal["auto", "lut", "digit_recurrence"] | OperationGenerator,
+        lut_bits: int,
+    ) -> tuple[WLS, CODE]:
+        generator = (
+            method if callable(method) else ReciprocalGenerator(method, lut_bits)
+        )
+        pre = self._register_split[0] if self._register_split else 0
+        return [], self._use_generated_core(generator(pe, self._dt, pre))
 
     def _quantize_quotient(
         self, declarations: io.StringIO, code: io.StringIO, width: int
@@ -2446,26 +2559,26 @@ class VhdlPrinter(Printer):
     # Floating-point operations
     # ------------------------------------------------------------------
     def print_Input_floating_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_floating_point_io(output=False)
+        return self._print_floating_point_io(output=False, **kwargs)
 
     def print_Input_floating_point_complex(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_floating_point_io(output=False)
+        return self._print_floating_point_io(output=False, **kwargs)
 
     def print_Output_floating_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_floating_point_io(output=True)
+        return self._print_floating_point_io(output=True, **kwargs)
 
     def print_Output_floating_point_complex(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_floating_point_io(output=True)
+        return self._print_floating_point_io(output=True, **kwargs)
 
-    def _print_floating_point_io(self, *, output: bool) -> tuple[WLS, CODE]:
+    def _print_floating_point_io(self, *, output: bool, **kwargs) -> tuple[WLS, CODE]:
         """Transfer packed floating-point words without fixed-point casting."""
         declarations, code = io.StringIO(), io.StringIO()
         common.signal_declaration(declarations, "res_overflow_0", self.type_str)
@@ -2503,36 +2616,36 @@ class VhdlPrinter(Printer):
         return [], (declarations.getvalue(), code.getvalue())
 
     def print_Addition_floating_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
         if self._fp_backend != "amd":
-            return self.print_default()
+            return self.print_default(**kwargs)
         return self._amd_fp_backend("u_fp_add")
 
     def print_Addition_floating_point_complex(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self.print_Addition_floating_point_real(pe)
+        return self.print_Addition_floating_point_real(pe, **kwargs)
 
     def print_Subtraction_floating_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
         if self._fp_backend != "amd":
-            return self.print_default()
+            return self.print_default(**kwargs)
         return self._amd_fp_backend(
             "u_fp_sub", component_name="fp_addsub", operation_signal='"00000001"'
         )
 
     def print_Subtraction_floating_point_complex(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self.print_Subtraction_floating_point_real(pe)
+        return self.print_Subtraction_floating_point_real(pe, **kwargs)
 
     def print_AddSub_floating_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
         if self._fp_backend != "amd":
-            return self.print_default()
+            return self.print_default(**kwargs)
         return self._amd_fp_backend(
             "u_fp_addsub",
             component_name="fp_addsub",
@@ -2540,43 +2653,43 @@ class VhdlPrinter(Printer):
         )
 
     def print_AddSub_floating_point_complex(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self.print_AddSub_floating_point_real(pe)
+        return self.print_AddSub_floating_point_real(pe, **kwargs)
 
     def print_Multiplication_floating_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
         if self._fp_backend != "amd":
-            return self.print_default()
+            return self.print_default(**kwargs)
         return self._amd_fp_backend("u_fp_mul", component_name="fp_mul")
 
     def print_Reciprocal_floating_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
         if self._fp_backend != "amd":
-            return self.print_default()
+            return self.print_default(**kwargs)
         return self._amd_fp_backend(
             "u_fp_rec", component_name="fp_rec", two_inputs=False
         )
 
     def print_ReciprocalSquareRoot_floating_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
         if self._fp_backend != "amd":
-            return self.print_default()
+            return self.print_default(**kwargs)
         # Real-valued operation using AMD Floating-point IP
         return self._amd_fp_backend(
             "u_fp_recsqrt", component_name="fp_recsqrt", two_inputs=False
         )
 
     def print_ReciprocalSquareRoot_floating_point_complex(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
         if self._fp_backend != "amd":
-            return self.print_default()
+            return self.print_default(**kwargs)
         if not all(process.operation.real_valued for process in pe.processes):
-            return self.print_default()
+            return self.print_default(**kwargs)
         # Real-valued operation using AMD Floating-point IP
         return self._amd_fp_backend(
             "u_fp_recsqrt",
@@ -2586,36 +2699,36 @@ class VhdlPrinter(Printer):
         )
 
     def print_Negation_floating_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_fp_signs(negate_real=True)
+        return self._print_fp_signs(negate_real=True, **kwargs)
 
     def print_Absolute_floating_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_fp_signs(absolute=True)
+        return self._print_fp_signs(absolute=True, **kwargs)
 
     def print_Negation_floating_point_complex(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_fp_signs(negate_real=True, negate_imag=True)
+        return self._print_fp_signs(negate_real=True, negate_imag=True, **kwargs)
 
     def print_ComplexConjugate_floating_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_fp_signs()
+        return self._print_fp_signs(**kwargs)
 
     def print_ComplexConjugate_floating_point_complex(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        return self._print_fp_signs(negate_imag=True)
+        return self._print_fp_signs(negate_imag=True, **kwargs)
 
     def print_CopySign_floating_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
         if self._fp_backend != "amd":
-            return self.print_default()
-        return self._print_fp_signs(copy_sign=True)
+            return self.print_default(**kwargs)
+        return self._print_fp_signs(copy_sign=True, **kwargs)
 
     def _print_fp_signs(
         self,
@@ -2624,6 +2737,7 @@ class VhdlPrinter(Printer):
         negate_imag: bool = False,
         absolute: bool = False,
         copy_sign: bool = False,
+        **kwargs,
     ) -> tuple[WLS, CODE]:
         """Change IEEE sign bits without changing NaN payloads or magnitudes."""
         declarations, code = io.StringIO(), io.StringIO()
@@ -2657,10 +2771,10 @@ class VhdlPrinter(Printer):
         return [], (declarations.getvalue(), code.getvalue())
 
     def print_MADS_floating_point_real(
-        self, pe: "ProcessingElement"
+        self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
         if self._fp_backend != "amd":
-            return self.print_default()
+            return self.print_default(**kwargs)
         if self._uses_fused_mads(pe):
             return self._amd_fp_mads_fma()
         return self._amd_fp_mads_chained_backend()
@@ -2738,17 +2852,21 @@ class VhdlPrinter(Printer):
             common.write(code, 3, f"m_axis_result_tvalid => fp_result_tvalid{suffix}")
             common.write(code, 2, ");")
 
-        if real_only:
-            self._write_value_result(
-                declarations,
-                code,
-                [
-                    self._dt.scalar_from_bits("res_arith_0_re"),
-                    self._dt.scalar_from_bits("res_arith_0_im"),
-                ],
-            )
-            return [], (declarations.getvalue(), code.getvalue())
-        return [self._dt.wl], (declarations.getvalue(), code.getvalue())
+        return self._amd_fp_result(declarations, code, real_only=real_only)
+
+    def _amd_fp_result(
+        self, declarations: io.StringIO, code: io.StringIO, *, real_only: bool = False
+    ) -> tuple[WLS, CODE]:
+        if not self.vhdl_2008 and not real_only:
+            return [self._dt.wl], (declarations.getvalue(), code.getvalue())
+        # IP outputs are already rounded IEEE words, not arithmetic intermediates.
+        parts = ("_re", "_im") if self.is_complex else ("",)
+        self._write_value_result(
+            declarations,
+            code,
+            [self._dt.scalar_from_bits(f"res_arith_0{part}") for part in parts],
+        )
+        return [], (declarations.getvalue(), code.getvalue())
 
     def _amd_fp_mads_fma(self) -> "tuple[WLS, CODE]":
         declarations, code = io.StringIO(), io.StringIO()
@@ -2791,6 +2909,11 @@ class VhdlPrinter(Printer):
         )
 
         bits = self._dt.bits
+        sign_operand = "op_1"
+        if self.vhdl_2008:
+            sign_operand = "fp_fma_a_word"
+            common.signal_declaration(declarations, sign_operand, self._slv_type_str)
+            common.write(code, 1, f"{sign_operand} <= {slv('op_1')};")
 
         # FMA
         common.write(
@@ -2801,7 +2924,7 @@ class VhdlPrinter(Printer):
         common.write(
             code,
             1,
-            f"fp_fma_a_comb <= (op_1({bits - 1}) xor (not is_add)) & op_1({bits - 2} downto 0);",
+            f"fp_fma_a_comb <= ({sign_operand}({bits - 1}) xor (not is_add)) & {sign_operand}({bits - 2} downto 0);",
         )
         common.write(code, 1, f"fp_fma_b_comb <= {slv('op_2')};")
         common.write(code, 1, 'fp_fma_operation <= "00000000";')
@@ -2851,7 +2974,7 @@ class VhdlPrinter(Printer):
         common.write(code, 3, "m_axis_result_tvalid => fp_result_tvalid")
         common.write(code, 2, ");")
 
-        return [self._dt.wl], (declarations.getvalue(), code.getvalue())
+        return self._amd_fp_result(declarations, code)
 
     def _amd_fp_mads_chained_backend(self) -> "tuple[WLS, CODE]":
         """
@@ -2958,14 +3081,18 @@ class VhdlPrinter(Printer):
         common.write(code, 3, "m_axis_result_tvalid => fp_result_tvalid")
         common.write(code, 2, ");")
 
-        return [self._dt.wl], (declarations.getvalue(), code.getvalue())
+        return self._amd_fp_result(declarations, code)
 
     # ------------------------------------------------------------------
     # Casting (quantization and overflow handling)
     # ------------------------------------------------------------------
 
     def print_cast(
-        self, wl: tuple[int, int], port_number: int | str, pe: "ProcessingElement"
+        self,
+        wl: tuple[int, int],
+        port_number: int | str,
+        pe: "ProcessingElement",
+        **kwargs,
     ) -> CODE:
         """Generate quantization and overflow code for a single output signal."""
         if pe is not None:
@@ -2974,11 +3101,36 @@ class VhdlPrinter(Printer):
                 next(iter(outputs or inputs), SignalType.ALGORITHM)
                 != SignalType.ALGORITHM
             ):
-                return self._print_integer_cast(wl, port_number)
+                return self._print_integer_cast(wl, port_number, **kwargs)
         is_output = pe is not None and issubclass(pe.operation_type, Output)
         target_wl = self._dt.output_wl if is_output else self._dt.wl
+        if self.scalar_type_name == "sfixed":
+            # Keep fixed_pkg binary-point indices out of numeric_std rounding
+            # and overflow checks. Restore the binary point after both stages.
+            declarations, code = io.StringIO(), io.StringIO()
+            parts = ("_re", "_im") if self.is_complex else ("",)
+            word_port = f"word_{port_number}"
+            components = []
+            for part in parts:
+                word = f"res_arith_{word_port}{part}"
+                common.signal_declaration(declarations, word, signed_type(sum(wl)))
+                common.write(
+                    code, 1, f"{word} <= signed(res_arith_{port_number}{part});"
+                )
+                components.append(
+                    self._dt.scalar_from_bits(
+                        f"std_logic_vector(res_overflow_{word_port}{part})"
+                    )
+                )
+            decl, body = self._print_word_cast(
+                wl, target_wl, word_port, "signed", **kwargs
+            )
+            declarations.write(decl)
+            code.write(body)
+            self._write_value_result(declarations, code, components, port_number)
+            return declarations.getvalue(), code.getvalue()
         declarations, code = self._print_word_cast(
-            wl, target_wl, port_number, self.scalar_type_name
+            wl, target_wl, port_number, self.scalar_type_name, **kwargs
         )
         if self.is_complex:
             record, assignment = io.StringIO(), io.StringIO()
@@ -2997,20 +3149,23 @@ class VhdlPrinter(Printer):
         target_wl: tuple[int, int],
         port_number: int | str,
         type_name: str,
+        **kwargs,
     ) -> tuple[str, str]:
         parts = ("_re", "_im") if self.is_complex else ("",)
         wl_out, quant_code = self._print_quantization_signal(
-            wl, target_wl, port_number, type_name, parts
+            wl, target_wl, port_number, type_name, parts, **kwargs
         )
         target_bits = sum(target_wl) + int(
             self._dt.num_repr == NumRepresentation.FLOATING_POINT
         )
         overflow_code = self._print_overflow_signal(
-            wl_out, target_bits, port_number, type_name, parts
+            wl_out, target_bits, port_number, type_name, parts, **kwargs
         )
         return quant_code[0] + overflow_code[0], quant_code[1] + overflow_code[1]
 
-    def _print_integer_cast(self, wl: tuple[int, int], port_number: int | str) -> CODE:
+    def _print_integer_cast(
+        self, wl: tuple[int, int], port_number: int | str, **kwargs
+    ) -> CODE:
         """Drop shifted bits and keep the low integer bits, modulo the width."""
         declarations, code = io.StringIO(), io.StringIO()
         target = f"res_overflow_{port_number}"
@@ -3033,6 +3188,7 @@ class VhdlPrinter(Printer):
         port_number: int | str,
         type_name: str,
         parts: tuple[str, ...],
+        **kwargs,
     ) -> tuple[tuple[int, int], CODE]:
         """Handle quantization for a single output signal."""
         declarations, code = io.StringIO(), io.StringIO()
@@ -3148,6 +3304,7 @@ class VhdlPrinter(Printer):
         port_number: int | str,
         type_name: str,
         parts: tuple[str, ...],
+        **kwargs,
     ) -> CODE:
         """Handle overflow for a single output signal."""
         declarations, code = io.StringIO(), io.StringIO()

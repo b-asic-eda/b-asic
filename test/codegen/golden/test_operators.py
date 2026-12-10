@@ -4,7 +4,7 @@ from functools import partial
 
 import pytest
 
-from b_asic.code_printer import VhdlPrinter
+from b_asic.code_printer import ReciprocalGenerator, VhdlPrinter
 from b_asic.core_operations import (
     MADS,
     Absolute,
@@ -20,6 +20,7 @@ from b_asic.core_operations import (
     Multiplication,
     Negation,
     Reciprocal,
+    ReciprocalSquareRoot,
     Subtraction,
 )
 from b_asic.data_type import DataType, NumRepresentation
@@ -104,6 +105,58 @@ def test_fixed_operator(tmp_path, assert_golden, operator_name, factory, format_
         f"operators/{operator_name}/{format_name}",
         VhdlPrinter(FIXED_FORMATS[format_name]),
         make_pe([factory()]),
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "factory", "option"),
+    [
+        ("reciprocal", Reciprocal, "reciprocal_method"),
+        ("reciprocal_square_root", ReciprocalSquareRoot, "reciprocal_sqrt_method"),
+    ],
+    ids=["reciprocal", "reciprocal_square_root"],
+)
+@pytest.mark.parametrize(
+    ("method", "dt", "fixed_pkg", "latency"),
+    [
+        pytest.param("lut", DataType((2, 3)), False, 0, id="lut-combinational"),
+        pytest.param(
+            "lut", DataType((2, 3), is_signed=False), True, 4, id="lut-registered"
+        ),
+        pytest.param(
+            "digit_recurrence", DataType((2, 4)), False, 0, id="digits-combinational"
+        ),
+        pytest.param(
+            "digit_recurrence",
+            FIXED_FORMATS["q4_12_sat"],
+            True,
+            4,
+            id="digits-pipelined",
+        ),
+    ],
+)
+def test_reciprocal_generator(
+    tmp_path, assert_golden, name, factory, option, method, dt, fixed_pkg, latency
+):
+    pe = make_pe([factory()], latency=latency)
+    printer = VhdlPrinter(dt, vhdl_2008=fixed_pkg)
+    # Widths 5 and 6 straddle this cutoff. Automatic and callable selection
+    # should emit the explicit method's RTL, not require duplicate snapshots.
+    options = {option: method, "reciprocal_lut_bits": 5}
+    expected = printer.print_ProcessingElement(pe, **options)
+    for selection in ("auto", ReciprocalGenerator(method, lut_bits=5)):
+        assert (
+            printer.print_ProcessingElement(pe, **(options | {option: selection}))
+            == expected
+        )
+
+    check_pe(
+        tmp_path,
+        assert_golden,
+        f"operators/{name}/{method}/latency{latency}",
+        printer,
+        pe,
+        **options,
     )
 
 

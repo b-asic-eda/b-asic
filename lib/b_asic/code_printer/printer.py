@@ -5,6 +5,7 @@ Module for generating code for described architectures.
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from inspect import Parameter, signature
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -68,34 +69,49 @@ class Printer(ABC):
     def print_default(self, **kwargs) -> tuple[WLS, CODE]:
         raise NotImplementedError
 
-    def print_operation(self, pe: "ProcessingElement") -> CODE:
+    def print_operation(self, pe: "ProcessingElement", **kwargs) -> CODE:
         """Find and call the appropriate print method for the operation and apply casts per output signal."""
         type_suffix = f"_{self.num_repr()}_{'complex' if self.is_complex else 'real'}"
         operation = pe.operation_type.__name__
         printer = getattr(self, f"print_{operation}{type_suffix}", None)
         if printer is None:
             printer = getattr(self, f"print_{operation}", None)
-        wls, arith_code = self._operation_body(pe, type_suffix, printer)
-        return self._apply_output_casts(pe, wls, arith_code)
+        wls, arith_code = self._operation_body(pe, type_suffix, printer, **kwargs)
+        return self._apply_output_casts(pe, wls, arith_code, **kwargs)
 
     def _operation_body(
         self,
         pe: "ProcessingElement",
         type_suffix: str,
-        printer: Callable[["ProcessingElement"], tuple[WLS, CODE]] | None,
+        printer: Callable[..., tuple[WLS, CODE]] | None,
+        /,
+        **kwargs,
     ) -> tuple[WLS, CODE]:
         """Resolve operation-provided hooks before falling back to editable code."""
         if printer is None:
             printer = getattr(
                 pe.operation_type, self.CUSTOM_PRINTER_PREFIX + type_suffix, None
             )
-        if printer is not None:
-            wls, code = printer(pe)
-        else:
-            generic = getattr(pe.operation_type, self.CUSTOM_PRINTER_PREFIX, None)
-            wls, code = (
-                generic(pe, self._dt) if generic is not None else self.print_default()
-            )
+        args: tuple = (pe,)
+        if printer is None:
+            printer = getattr(pe.operation_type, self.CUSTOM_PRINTER_PREFIX, None)
+            args = (pe, self._dt)
+        if printer is None:
+            printer, args = self.print_default, ()
+        if kwargs:
+            # Legacy hooks need not accept options. New hooks with **kwargs
+            # receive all options and decide for themselves which ones apply.
+            params = signature(printer).parameters
+            if not any(p.kind == Parameter.VAR_KEYWORD for p in params.values()):
+                options = list(params.values())[len(args) :]
+                kwargs = {
+                    p.name: kwargs[p.name]
+                    for p in options
+                    if p.name in kwargs
+                    and p.kind
+                    in (Parameter.KEYWORD_ONLY, Parameter.POSITIONAL_OR_KEYWORD)
+                }
+        wls, code = printer(*args, **kwargs)
         if not code[-1].strip():
             warnings.warn(
                 f"No printing function found that emits arithmetic for {pe.operation_type.__name__} "
@@ -107,19 +123,19 @@ class Printer(ABC):
         return wls, code
 
     def _apply_output_casts(
-        self, pe: "ProcessingElement", wls: WLS, arith_code: CODE
+        self, pe: "ProcessingElement", wls: WLS, arith_code: CODE, **kwargs
     ) -> CODE:
         result = list(arith_code)
 
         # Apply casts for each output signal, if necessary.
         for i, wl in enumerate(wls):
-            cast_code = self.print_cast(wl, i, pe)
+            cast_code = self.print_cast(wl, i, pe, **kwargs)
             result = [r + c for r, c in zip(result, cast_code, strict=True)]
         return tuple(result)
 
     @abstractmethod
     def print_cast(
-        self, wl: tuple[int, int], port_number: int, pe: "ProcessingElement"
+        self, wl: tuple[int, int], port_number: int, pe: "ProcessingElement", **kwargs
     ) -> CODE:
         """Generate quantization and overflow code for a single output signal."""
         raise NotImplementedError

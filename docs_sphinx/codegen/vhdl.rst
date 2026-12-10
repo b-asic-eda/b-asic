@@ -14,6 +14,42 @@
    :undoc-members:
    :no-index:
 
+Replacing PE arithmetic
+-----------------------
+
+Choose the hardware implementation when generating VHDL, not when constructing
+the graph or printer. Each operation reads only the print keywords it knows::
+
+    printer.print(
+        architecture, path="hdl",
+        reciprocal_method="auto",
+        reciprocal_sqrt_method="digit_recurrence",
+        reciprocal_lut_bits=6,
+    )
+
+These are real fixed-point options. Both methods accept ``"lut"``,
+``"digit_recurrence"``, ``"auto"``, or a custom callable. Auto uses a full
+lookup table up to the configured **total computation width** (six bits means
+at most 64 entries). Forcing a LUT above this limit raises an error. At larger
+widths auto emits an unrolled shift-and-subtract recurrence. Available input
+registers partition the digits into pipeline stages; the result accepts a new
+sample on each enabled clock without changing scheduled latency. Both methods
+honor the computation format's rounding and overflow settings. Zero inputs
+and negative real reciprocal-square-root inputs produce zero. Without an
+override, real fixed-point reciprocal retains the divider (``"divider"``) and real fixed-point
+reciprocal square root uses the automatic generator (eight-bit LUT threshold).
+
+For your own IP, pass a function as ``reciprocal_method`` or
+``reciprocal_sqrt_method``. Its signature is ``generate(pe, dt, input_registers)``.
+It can select an implementation for each PE using
+``dt.wl``, ``pe.processes[0].operation.latency``, and the available register
+budget. Return
+``GeneratedCore(declarations, statements, input_stages=...)`` from
+``b_asic.code_printer``. Read ``op_0``, etc., and declare and drive the final
+port-typed ``res_overflow_0``, etc.; the core owns quantization and overflow.
+Report only the pipeline stages moved inside the core from the input register
+budget. They must stall with ``en``; the wrapper emits the remaining registers.
+
 Streaming interfaces
 --------------------
 
