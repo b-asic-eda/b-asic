@@ -1,5 +1,5 @@
-Importing C, C++, and LLVM IR
-=============================
+Importing C, C++, Rust, and LLVM IR
+===================================
 
 The :mod:`b_asic.llvm` module converts a static LLVM function into an
 :class:`~b_asic.sfg.SFG`. Clang can serve as a frontend for both C and C++:
@@ -21,6 +21,96 @@ it on your executable search path, or pass its path as ``clang=...``. Its emitte
 LLVM IR must be compatible with the LLVM version bundled with llvmlite. Check
 ``clang --version`` and ``llvmlite.binding.llvm_version_info`` when investigating
 parser errors; installing llvmlite does not install a C/C++ compiler.
+
+For Rust, install ``rustc`` separately. Check the LLVM version reported by
+``rustc -vV``, or pass a compatible compiler as ``rustc=...``.
+
+A Rust example
+--------------
+
+Export the kernel with an unmangled symbol so it can be selected by name:
+
+.. code-block:: rust
+
+    // kernel.rs
+    #[unsafe(no_mangle)]
+    pub extern "C" fn kernel(x: f32, gain: f32) -> f32 {
+        x * gain + 1.0
+    }
+
+.. code-block:: python
+
+    from b_asic import rust_to_sfg
+
+    sfg = rust_to_sfg("kernel.rs", "kernel", extra_args=["--edition=2024"])
+    assert sfg.evaluate(2.0, 3.0) == 7.0
+
+The file is compiled directly as a library, not built with Cargo. As with C
+and C++, only the supported LLVM operations may remain after optimization;
+for example, a runtime bounds check that calls a panic routine is unsupported.
+
+.. _rust-array-state:
+
+Rust arrays, memory ports, and persistent state
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use references to fixed-size arrays (``&[f32; N]`` or ``&mut [f64; N]``, for
+example) and index them at constant positions. This gives rustc a known length
+and lets it eliminate bounds checks. Separate mapped buffers must not overlap.
+A slice (``&[T]``) carries a runtime length; a ``Vec<T>`` or an array passed by
+value is not a substitute for this pointer interface. Runtime-indexed loads
+and stores are unsupported even when the index is known to be in bounds.
+
+Save these two kernels as :download:`rust_arrays.rs <../test/fixtures/rust_arrays.rs>`:
+
+.. literalinclude:: ../test/fixtures/rust_arrays.rs
+   :language: rust
+
+**External memory.** For ``butterfly``, inference sees only loads from ``src``
+and only stores to ``dst``. It creates two ``MemoryRead`` input ports and two
+``MemoryWrite`` output ports, with element addresses 0 and 1 in each memory.
+Pass the element values separately, not as a Python list:
+
+.. code-block:: python
+
+    from b_asic import LLVMArray, Simulation, rust_to_sfg
+
+    graph = rust_to_sfg("rust_arrays.rs", "butterfly", infer_arrays=True)
+    assert graph.evaluate(3.0, 1.0) == [4.0, 2.0]  # sum, difference
+
+**Stream ports.** To get ordinary SFG inputs and outputs instead of addressed
+memory operations, configure the same kernel by its LLVM argument names.
+Use ``element_type="double"`` for Rust ``f64``; the default ``"float"`` is for
+``f32``. An explicit size can also preserve unused trailing input elements that
+inference cannot see.
+
+.. code-block:: python
+
+    graph = rust_to_sfg("rust_arrays.rs", "butterfly", arrays={
+        "src": LLVMArray("input", 2, element_type="double", interface="stream"),
+        "dst": LLVMArray("output", 2, element_type="double", interface="stream"),
+    })
+    assert graph.evaluate(3.0, 1.0) == [4.0, 2.0]
+
+**Persistent state.** In ``filter``, rustc emits both loads and stores for
+``history``. With inference alone it becomes ``inout``: the caller supplies
+``x, history[0], history[1]`` on *each* step and gets the scalar return followed
+by the two updated elements. To keep history inside the graph, map that same
+argument to ``state``. Only ``x`` and the scalar return remain external:
+
+.. code-block:: python
+
+    graph = rust_to_sfg("rust_arrays.rs", "filter", arrays={
+        "history": LLVMArray("state", 2, initial_values=[1.0, -1.0]),
+    })
+    sim = Simulation(graph, [[2.0, 4.0, 8.0]])
+    assert [sim.step()[0] for _ in range(3)] == [3.0, 9.0, 18.0]
+
+Each history element is a delay: the first step reads the reset values, and
+the next step reads the previous step's writes. Keep the same ``Simulation``
+to advance state. Prefer a state argument over a Rust ``static mut``: rustc can
+emit even a floating-point static as a byte array, which the importer does not
+recognize as floating-point global state.
 
 A C example
 -----------
@@ -174,8 +264,9 @@ Array interfaces: memory or streams
 Automatic defaults
 ~~~~~~~~~~~~~~~~~~
 
-Pass ``infer_arrays=True`` to ``c_to_sfg``, ``cpp_to_sfg``, ``llvm_to_sfg``, or
-``llvm_file_to_sfg`` to infer state and array I/O without naming each variable:
+Pass ``infer_arrays=True`` to ``c_to_sfg``, ``cpp_to_sfg``, ``rust_to_sfg``,
+``llvm_to_sfg``, or ``llvm_file_to_sfg`` to infer state and array I/O without
+naming each variable:
 
 .. code-block:: python
 
