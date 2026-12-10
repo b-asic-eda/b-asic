@@ -2,6 +2,10 @@
 ``b_asic.operation``
 ********************
 
+For a runnable example of subclassing ``AbstractOperation``, see
+:ref:`sphx_glr_examples_architecture_custom_multimode_operation.py`. It shows
+how to evaluate three modes and generate VHDL for a PE shared between them.
+
 Physical port sharing
 =====================
 
