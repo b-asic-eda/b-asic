@@ -4,6 +4,7 @@ Module for generating VHDL code for described architectures.
 
 import io
 import warnings
+import xml.etree.ElementTree as ET
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -175,6 +176,7 @@ class VhdlPrinter(Printer):
         *,
         path: str | Path = Path(),
         vhdl_ls: bool = False,
+        ip_xact: bool = False,
         **kwargs,
     ) -> None:
         r"""
@@ -189,6 +191,9 @@ class VhdlPrinter(Printer):
         vhdl_ls : bool, default ``False``
             Also write a ``vhdl_ls.toml`` configuration file for the VHDL
             Language Server alongside the generated VHDL files.
+        ip_xact : bool, default ``False``
+            Also write an IEEE 1685-2014 component description named
+            ``<entity_name>.xml``.
         **kwargs
             Optional VHDL code-generation settings. For info, see Notes.
 
@@ -326,6 +331,80 @@ class VhdlPrinter(Printer):
 
         if vhdl_ls:
             self.print_vhdl_ls_toml(arch, path=dir_path)
+
+        if ip_xact:
+            self.print_ip_xact(arch, path=dir_path, **kwargs)
+
+    def print_ip_xact(
+        self,
+        arch: "Architecture",
+        *,
+        path: str | Path = Path(),
+        vendor: str = "b-asic",
+        library: str = "work",
+        version: str = "1.0",
+        **kwargs,
+    ) -> None:
+        """
+        Write an IEEE 1685-2014 component to ``path/<entity_name>.xml``.
+
+        Vendor, library, the VHDL entity name, and version identify the component.
+        Pass the same interface and enable-pin options as for VHDL generation.
+        Source filenames are relative to the XML file; no HDL files are written.
+        """
+        streams = self._stream_options(arch, kwargs)
+        declarations = top_level.port_declarations(
+            arch, self._dt, kwargs.get("enable_pin", True), streams
+        )
+        component = ET.Element(
+            "component", xmlns="http://www.accellera.org/XMLSchema/IPXACT/1685-2014"
+        )
+        ET.SubElement(component, "vendor").text = vendor
+        ET.SubElement(component, "library").text = library
+        ET.SubElement(component, "name").text = arch.entity_name
+        ET.SubElement(component, "version").text = version
+
+        model = ET.SubElement(component, "model")
+        view = ET.SubElement(ET.SubElement(model, "views"), "view")
+        ET.SubElement(view, "name").text = "rtl"
+        ET.SubElement(view, "envIdentifier").text = "::"
+        ET.SubElement(view, "componentInstantiationRef").text = "vhdl"
+        instance = ET.SubElement(
+            ET.SubElement(model, "instantiations"), "componentInstantiation"
+        )
+        ET.SubElement(instance, "name").text = "vhdl"
+        ET.SubElement(instance, "language").text = "VHDL"
+        ET.SubElement(instance, "moduleName").text = arch.entity_name
+        ET.SubElement(ET.SubElement(instance, "fileSetRef"), "localName").text = "rtl"
+
+        ports = ET.SubElement(model, "ports")
+        for declaration in declarations:
+            name, mode_and_type = declaration.split(" : ")
+            mode, vhdl_type = mode_and_type.split(" ", 1)
+            port = ET.SubElement(ports, "port")
+            ET.SubElement(port, "name").text = name
+            wire = ET.SubElement(port, "wire")
+            ET.SubElement(wire, "direction").text = mode
+            if "(" in vhdl_type:
+                bounds = vhdl_type.split("(", 1)[1].removesuffix(")")
+                left, right = bounds.split(" downto ")
+                vector = ET.SubElement(ET.SubElement(wire, "vectors"), "vector")
+                ET.SubElement(vector, "left").text = left
+                ET.SubElement(vector, "right").text = right
+
+        file_set = ET.SubElement(ET.SubElement(component, "fileSets"), "fileSet")
+        ET.SubElement(file_set, "name").text = "rtl"
+        for filename in self.get_compile_order(arch):
+            source = ET.SubElement(file_set, "file")
+            ET.SubElement(source, "name").text = filename
+            ET.SubElement(source, "fileType").text = "vhdlSource"
+
+        dir_path = Path(path)
+        dir_path.mkdir(parents=True, exist_ok=True)
+        ET.indent(component)
+        ET.ElementTree(component).write(
+            dir_path / f"{arch.entity_name}.xml", encoding="utf-8", xml_declaration=True
+        )
 
     def get_compile_order(self, arch: "Architecture") -> list[str]:
         """
