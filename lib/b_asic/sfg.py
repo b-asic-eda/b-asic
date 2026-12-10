@@ -2725,6 +2725,10 @@ class SFG(AbstractOperation):
                 raise ValueError("The supplied operations are not redundant")
             groups = [selected]
 
+        return self._merge_operation_groups(groups)
+
+    def _merge_operation_groups(self, groups: Iterable[Sequence[Operation]]) -> "SFG":
+        """Rewire known-equivalent groups on a copy, preserving signal IDs."""
         graph = cast(SFG, self.copy())
         for selected in groups:
             retained = cast(Operation, graph.find_by_id(selected[0].graph_id))

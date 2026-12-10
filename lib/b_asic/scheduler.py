@@ -19,9 +19,11 @@ from b_asic._cp_utils import _solve_cp_problem
 from b_asic._ilp_utils import _solve_ilp_problem
 from b_asic._scheduler_utils import (
     _Connection,
+    _constant_start_candidates,
     _execution_occupancy,
     _get_connections,
 )
+from b_asic.core_operations import Constant
 from b_asic.operation import Operation
 from b_asic.port import InputPort, OutputPort
 from b_asic.special_operations import Delay, Input, Output
@@ -32,6 +34,7 @@ if TYPE_CHECKING:
     from cpmpy.solvers.solver_interface import SolverInterface
 
     from b_asic.schedule import Schedule
+    from b_asic.sfg import SFG
     from b_asic.types import GraphID, LoopElement
 
 log = b_asic.logger.getLogger()
@@ -42,6 +45,10 @@ PriorityTableType = list[tuple["GraphID", int, int, int, int]]
 class Scheduler(ABC):
     """
     Scheduler base class.
+
+    After automatic scheduling, constants are placed as late as their earliest
+    consumer and the scheduler's resource limits allow. Identical constants
+    needed at the same time can share one operation in the scheduled graph.
 
     Parameters
     ----------
@@ -370,7 +377,150 @@ class Scheduler(ABC):
             self._schedule.move_operation_asap(sink_op.graph_id)
 
 
-class ASAPScheduler(Scheduler):
+class _AutomaticScheduler(Scheduler):
+    """Keep final placement separate from the schedules used as solver bounds."""
+
+    __slots__ = ()
+
+    @abstractmethod
+    def _schedule_operations(self, schedule: "Schedule") -> None: ...
+
+    def apply_scheduling(self, schedule: "Schedule") -> None:
+        original = schedule._sfg
+        self._schedule_operations(schedule)
+        constants = cast(list[Constant], schedule._sfg.find_by_type(Constant))
+        if constants:
+            self._place_constants(schedule, constants, original)
+        if self._sort_y_location:
+            schedule.sort_y_locations_on_start_times()
+
+    def _place_constants(
+        self, schedule: "Schedule", constants: list[Constant], original: "SFG"
+    ) -> None:
+        """Shorten constant lifetimes without rescheduling their consumers."""
+        horizon = schedule.schedule_time
+        period = horizon if schedule.cyclic else None
+        resource_limit = write_limit = None
+        if isinstance(self, ListScheduler):
+            period = self._resource_period()
+            resource_limit = self._resource_limits.get(Constant.type_name())
+            write_limit = self._max_concurrent_writes or None
+
+        # Reserve the original placements so a move cannot displace another
+        # constant. For an optimized schedule, retain the peaks it achieved.
+        occupancy = Counter()
+        if resource_limit or (
+            isinstance(self, _OptimizationScheduler) and self._resource_weight
+        ):
+            for op in constants:
+                occupancy.update(
+                    _execution_occupancy(
+                        schedule.start_times[op.graph_id], op.execution_time, period
+                    )
+                )
+            if resource_limit is None:
+                resource_limit = max(occupancy.values(), default=0)
+
+        writes = Counter()
+        if write_limit or (
+            isinstance(self, _OptimizationScheduler) and self._write_weight
+        ):
+            _, stored = schedule.get_memory_variables().split_on_length()
+            writes.update(stored.write_port_accesses())
+            if write_limit is None:
+                write_limit = max(writes.values(), default=0)
+
+        equivalents = self._equivalent_constants(schedule, constants)
+        groups = defaultdict(list)
+        stored_groups = set()
+        for op in sorted(constants, key=lambda op: -schedule.start_times[op.graph_id]):
+            port = op.output(0)
+            old_start = schedule.start_times[op.graph_id]
+            slacks = {
+                sig: slack
+                for sig, slack in schedule._output_slacks(port).items()
+                if not isinstance(sig.destination_operation, Sink)
+            }
+            if not slacks:
+                continue
+            offset = cast(int, port.latency_offset)
+            earliest, latest = min(slacks.values()), max(slacks.values())
+            if resource_limit is not None:
+                occupancy.subtract(
+                    _execution_occupancy(old_start, op.execution_time, period)
+                )
+            if write_limit is not None and latest > 0:
+                writes[(old_start + offset) % horizon] -= 1
+
+            for start, shift, lap_change in _constant_start_candidates(
+                schedule, original, port, slacks, period
+            ):
+                # Match both the issue slot and the earliest read, including
+                # any residual lifetime when the ideal slot was occupied.
+                key = (equivalents.get(op, op), start, earliest - shift)
+                slots = {}
+                if resource_limit is not None and key not in groups:
+                    slots = _execution_occupancy(start, op.execution_time, period)
+                    if any(occupancy[t] + n > resource_limit for t, n in slots.items()):
+                        continue
+                if (
+                    write_limit is not None
+                    and shift < latest
+                    and key not in stored_groups
+                ):
+                    slot = (start + offset) % horizon
+                    if writes[slot] >= write_limit:
+                        continue
+                    writes[slot] += 1
+                    stored_groups.add(key)
+                occupancy.update(slots)
+                groups[key].append(op)
+                schedule.start_times[op.graph_id] = start
+                for sig in slacks:
+                    schedule.laps[sig.graph_id] += lap_change
+                schedule._synchronize_sinks(op)
+                break
+
+        merges = [group for group in groups.values() if len(group) > 1]
+        if merges:
+            schedule._sfg = schedule._sfg._merge_operation_groups(merges)
+            for group in merges:
+                for removed in group[1:]:
+                    del schedule.start_times[removed.graph_id]
+                    schedule._y_locations.pop(removed.graph_id, None)
+
+    @staticmethod
+    def _equivalent_constants(
+        schedule: "Schedule", constants: list[Constant]
+    ) -> dict[Constant, Constant]:
+        """Identify constants that can share a resource without changing its value or format."""
+        representatives = defaultdict(list)
+        equivalents = {}
+        if len(constants) > 1:
+            signal_types = schedule._sfg.validate_signal_types()
+            for op in constants:
+                if type(op) is not Constant:
+                    continue
+                port = op.output(0)
+                # APyTypes values of different formats can compare numerically
+                # equal. Their representations include their format and bits.
+                key = (
+                    type(op.value),
+                    repr(op.value),
+                    signal_types[port],
+                    port.latency_offset,
+                    op.execution_time,
+                )
+                for other in representatives[key]:
+                    if op.params == other.params:
+                        equivalents[op] = other
+                        break
+                else:
+                    representatives[key].append(op)
+        return equivalents
+
+
+class ASAPScheduler(_AutomaticScheduler):
     """
     Scheduler that implements the as-soon-as-possible (ASAP) algorithm.
 
@@ -386,11 +536,10 @@ class ASAPScheduler(Scheduler):
         If the y-location should be sorted based on start time of operations.
     """
 
-    def apply_scheduling(self, schedule: "Schedule") -> None:
-        # Doc-string inherited
+    def _schedule_operations(self, schedule: "Schedule") -> None:
         self._begin_scheduling(schedule)
         prec_list = schedule._sfg.get_precedence_list()
-        if len(prec_list) < 2:
+        if len(prec_list) < 2 and not schedule._sfg.find_by_type(Constant):
             raise ValueError("Empty signal flow graph cannot be scheduled.")
 
         if self._input_times:
@@ -464,11 +613,8 @@ class ASAPScheduler(Scheduler):
 
         self._handle_utility_operations()
 
-        if self._sort_y_location:
-            schedule.sort_y_locations_on_start_times()
 
-
-class ALAPScheduler(Scheduler):
+class ALAPScheduler(_AutomaticScheduler):
     """
     Scheduler that implements the as-late-as-possible (ALAP) algorithm.
 
@@ -484,15 +630,14 @@ class ALAPScheduler(Scheduler):
         If the y-location should be sorted based on start time of operations.
     """
 
-    def apply_scheduling(self, schedule: "Schedule") -> None:
-        # Doc-string inherited
+    def _schedule_operations(self, schedule: "Schedule") -> None:
         self._begin_scheduling(schedule)
         ASAPScheduler(
             input_times=self._input_times,
             output_delta_times=self._output_delta_times,
             output_times=self._output_times,
             sort_y_location=False,
-        ).apply_scheduling(schedule)
+        )._schedule_operations(schedule)
         self._op_laps = {}
 
         for input_op in schedule.sfg.find_by_type(Input):
@@ -521,6 +666,8 @@ class ALAPScheduler(Scheduler):
                     ] + schedule.forward_slack(op.graph_id)
                     self._op_laps[op.graph_id] = (
                         new_unwrapped_start_time // schedule._schedule_time
+                        if schedule._schedule_time
+                        else 0
                     )
                     schedule.move_operation_alap(op.graph_id)
 
@@ -534,11 +681,8 @@ class ALAPScheduler(Scheduler):
 
         self._handle_utility_operations()
 
-        if self._sort_y_location:
-            schedule.sort_y_locations_on_start_times()
 
-
-class ListScheduler(Scheduler):
+class ListScheduler(_AutomaticScheduler):
     """
     List-based scheduler with optional constraints.
 
@@ -672,6 +816,11 @@ class ListScheduler(Scheduler):
 
     def apply_scheduling(self, schedule: "Schedule") -> None:
         # Doc-string inherited
+        super().apply_scheduling(schedule)
+        self._validate_constraints()
+        log.debug("Scheduling completed")
+
+    def _schedule_operations(self, schedule: "Schedule") -> None:
         log.debug("Scheduler initializing")
         self._initialize_scheduler(schedule)
 
@@ -694,22 +843,17 @@ class ListScheduler(Scheduler):
         if self._schedule._schedule_time is None:
             self._schedule.set_schedule_time(self._schedule.get_max_end_time())
         self._handle_utility_operations()
-        if self._sort_y_location:
-            schedule.sort_y_locations_on_start_times()
-        self._validate_constraints()
-        log.debug("Scheduling completed")
 
     def _validate_constraints(self) -> None:
         period = self._resource_period()
         occupancy: dict[type[Operation], Counter[int]] = defaultdict(Counter)
-        for op in self._schedule._sfg.operations:
+        # A shared producer can occur on several traversal paths; count its
+        # scheduled execution once, not once per path.
+        for op_id, start in self._schedule.start_times.items():
+            op = cast(Operation, self._schedule._sfg.find_by_id(op_id))
             if type(op) in self._remaining_resources:
                 occupancy[type(op)].update(
-                    _execution_occupancy(
-                        self._schedule.start_times[op.graph_id],
-                        cast(int, op.execution_time),
-                        period,
-                    )
+                    _execution_occupancy(start, cast(int, op.execution_time), period)
                 )
         for op_type, constraint in self._remaining_resources.items():
             for time_slot, count in occupancy[op_type].items():
@@ -988,7 +1132,7 @@ class ListScheduler(Scheduler):
             output_delta_times=self._output_delta_times,
             sort_y_location=False,
         )
-        alap_scheduler.apply_scheduling(alap_schedule)
+        alap_scheduler._schedule_operations(alap_schedule)
         self._alap_start_times = alap_schedule.start_times
         self._alap_op_laps = alap_scheduler._op_laps
         self._alap_schedule_time = alap_schedule._schedule_time
@@ -1279,7 +1423,7 @@ class RecursiveListScheduler(ListScheduler):
             sort_y_location=sort_y_location,
         )
 
-    def apply_scheduling(self, schedule: "Schedule") -> None:
+    def _schedule_operations(self, schedule: "Schedule") -> None:
         log.debug("Scheduler initializing")
         self._recursive_ops = []
         self._recursive_ops_set = set()
@@ -1324,10 +1468,6 @@ class RecursiveListScheduler(ListScheduler):
             log.debug("Retiming operations")
             self._retime_ops(math.ceil(period_bound))
         self._handle_utility_operations()
-        if self._sort_y_location:
-            schedule.sort_y_locations_on_start_times()
-        self._validate_constraints()
-        log.debug("Scheduling completed")
 
     def _resource_period(self) -> int | None:
         # Recursive sections establish an iteration period before the rest of
@@ -1593,7 +1733,7 @@ class RecursiveListScheduler(ListScheduler):
         return True
 
 
-class _OptimizationScheduler(Scheduler):
+class _OptimizationScheduler(_AutomaticScheduler):
     """Shared timing bounds and schedule extraction for optimizing schedulers."""
 
     _connections: tuple[_Connection, ...]
@@ -2089,7 +2229,7 @@ class _OptimizationScheduler(Scheduler):
             input_times=input_times,
             output_delta_times=output_delta_times,
         )
-        asap_scheduler.apply_scheduling(asap_schedule)
+        asap_scheduler._schedule_operations(asap_schedule)
         return copy.copy(asap_schedule.start_times), asap_schedule.schedule_time
 
     def _get_alap_start_times(
@@ -2108,7 +2248,7 @@ class _OptimizationScheduler(Scheduler):
             input_times=input_times,
             output_delta_times=output_delta_times,
         )
-        alap_scheduler.apply_scheduling(alap_schedule)
+        alap_scheduler._schedule_operations(alap_schedule)
         upper_bounds = copy.copy(alap_schedule.start_times)
         if self._read_weight or self._write_weight or self._storage_weight:
             # ALAP folds a zero-latency operation at the horizon back to zero.
@@ -2170,9 +2310,6 @@ class _OptimizationScheduler(Scheduler):
             # this when their cyclic dependencies remain valid.
             schedule.set_schedule_time(Ts, allow_cyclic_wrap=schedule.cyclic)
 
-        if self._sort_y_location:
-            schedule.sort_y_locations_on_start_times()
-
     def _finish_cyclic_schedule(
         self, schedule: "Schedule", period: int, horizon: int
     ) -> None:
@@ -2199,8 +2336,6 @@ class _OptimizationScheduler(Scheduler):
                     stages[op.graph_id] - stages[source_id] - int(wrapped)
                 )
         schedule._schedule_time = period
-        if self._sort_y_location:
-            schedule.sort_y_locations_on_start_times()
 
 
 class ILPScheduler(_OptimizationScheduler):
@@ -2282,7 +2417,7 @@ class ILPScheduler(_OptimizationScheduler):
             raise ValueError("max_time must be a positive integer.")
         self._max_time = max_time
 
-    def apply_scheduling(self, schedule: "Schedule") -> None:
+    def _schedule_operations(self, schedule: "Schedule") -> None:
         # Inspired by K.K. Parhi https://doi.org/10.1109/CICC.1993.590480
 
         ops = self._initialize_optimization(schedule)
@@ -2611,7 +2746,7 @@ class CPScheduler(_OptimizationScheduler):
         self._max_time = max_time
         self._solver_options = kwargs
 
-    def apply_scheduling(self, schedule: "Schedule") -> None:
+    def _schedule_operations(self, schedule: "Schedule") -> None:
         import cpmpy as cp  # noqa: PLC0415
         from cpmpy.solvers.solver_interface import SolverInterface  # noqa: PLC0415
 
