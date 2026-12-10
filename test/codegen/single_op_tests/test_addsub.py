@@ -137,6 +137,7 @@ TEST_PARAMS = [
 ]
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize(
     (
         "data_type",

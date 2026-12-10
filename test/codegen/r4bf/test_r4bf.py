@@ -7,6 +7,7 @@ from b_asic.code_printer.vhdl import control
 from b_asic.data_type import DataType
 
 
+@pytest.mark.vhdl
 def test_r4bf_compile(tmp_path, arch_r4bf):
     runner = get_runner()
     dt = DataType(32, is_complex=True)
@@ -22,6 +23,7 @@ def test_r4bf_compile(tmp_path, arch_r4bf):
     )
 
 
+@pytest.mark.vhdl
 def test_r4bf_simulate(tmp_path, arch_r4bf):
     runner = get_runner()
 
@@ -40,6 +42,7 @@ def test_r4bf_simulate(tmp_path, arch_r4bf):
     runner.test(hdl_toplevel="r4bf", test_module="test_r4bf")
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("pipeline_control", [False, True])
 def test_r4bf_register_memory_simulate(tmp_path, arch_r4bf, pipeline_control):
     memories = [

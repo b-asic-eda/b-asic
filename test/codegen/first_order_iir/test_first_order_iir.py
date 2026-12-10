@@ -1,8 +1,11 @@
+import pytest
+
 from b_asic.code_printer import VhdlPrinter
 from b_asic.code_printer.test import cocotb_test, get_runner
 from b_asic.data_type import DataType
 
 
+@pytest.mark.vhdl
 def test_first_order_iir_compile(tmp_path, arch_first_order_iir):
     runner = get_runner()
     dt = DataType(3)
@@ -21,6 +24,7 @@ def test_first_order_iir_compile(tmp_path, arch_first_order_iir):
     )
 
 
+@pytest.mark.vhdl
 def test_first_order_iir_simulate(tmp_path, arch_first_order_iir):
     runner = get_runner()
     dt = DataType(17)

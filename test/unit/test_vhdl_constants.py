@@ -59,6 +59,7 @@ def constant_cases(kind):
     ]
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize(
     "kind",
     [
@@ -177,6 +178,7 @@ end;
     )
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("external", [False, True])
 @pytest.mark.parametrize("package", [False, True])
 def test_registered_constant_controls(tmp_path, external, package):

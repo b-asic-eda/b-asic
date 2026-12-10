@@ -246,6 +246,7 @@ def compute_sym2p_expected(in0, in1, coefficient, data_type):
     return out0.to_bits(), out1.to_bits()
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize(
     ("data_type", "latency", "coefficient", "test_cases"), TEST_PARAMS
 )

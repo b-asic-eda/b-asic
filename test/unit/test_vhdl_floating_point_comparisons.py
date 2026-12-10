@@ -40,12 +40,14 @@ def floating_value(raw, wl):
     return sign * Fraction(significand) * Fraction(2) ** power
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("wl", [(2, 2), (4, 6), (5, 10), (6, 12), (8, 23), (11, 52)])
 @pytest.mark.parametrize("package", [False, True])
 def test_floating_point_predicates(tmp_path, wl, package):
     check_predicates(tmp_path, wl, Comparison, tuple(PREDICATES), package)
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize(
     ("cls", "predicate"),
     [
@@ -61,6 +63,7 @@ def test_dedicated_floating_point_predicate(tmp_path, cls, predicate):
     check_predicates(tmp_path, (4, 6), cls, (predicate,), False)
 
 
+@pytest.mark.vhdl
 def test_shared_floating_point_equality(tmp_path):
     check_predicates(tmp_path, (6, 12), Comparison, ("==", "!="), False)
 

@@ -19,6 +19,7 @@ from b_asic.special_operations import Input, Output
 from b_asic.tb_printer import VhdlTbPrinter
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize(
     "data_type",
     [

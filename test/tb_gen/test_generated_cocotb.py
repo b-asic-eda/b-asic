@@ -13,6 +13,7 @@ from b_asic.simulation import Simulation
 from b_asic.tb_printer import CocotbPrinter
 
 
+@pytest.mark.vhdl
 @pytest.mark.skipif(shutil.which("ghdl") is None, reason="GHDL simulator not available")
 def test_cocotb_testbench_execution(tmp_path, arch_simple_loop, schedule_simple_loop):
     # Generate VHDL code
@@ -67,6 +68,7 @@ def test_cocotb_testbench_execution(tmp_path, arch_simple_loop, schedule_simple_
     assert "passed" in result.stdout.lower() or "test_one" in result.stdout
 
 
+@pytest.mark.vhdl
 @pytest.mark.skipif(shutil.which("ghdl") is None, reason="GHDL simulator not available")
 def test_cocotb_testbench_with_csv_output(
     tmp_path, arch_simple_loop, schedule_simple_loop

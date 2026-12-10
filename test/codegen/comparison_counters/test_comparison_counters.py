@@ -137,6 +137,7 @@ def counter_architecture():
     )
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("pipeline_control", [False, True])
 @pytest.mark.parametrize("integer_signed", [False, True])
 def test_comparison_counters(tmp_path, pipeline_control, integer_signed):

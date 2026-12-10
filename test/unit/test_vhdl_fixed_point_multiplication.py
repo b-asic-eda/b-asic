@@ -12,6 +12,7 @@ from b_asic.resources import ProcessCollection
 from test.unit.test_multiport_codegen import simulate
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("signed", [False, True])
 @pytest.mark.parametrize("overflow", [OverflowMode.WRAPPING, OverflowMode.SATURATION])
 @pytest.mark.parametrize(
@@ -23,6 +24,7 @@ def test_fixed_point_multiplication(tmp_path, signed, overflow, quantization, wl
     check_multiplication(tmp_path, signed, overflow, quantization, wl)
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("signed", [False, True])
 def test_pipelined_fixed_point_multiplication(tmp_path, signed):
     check_multiplication(
@@ -35,6 +37,7 @@ def test_pipelined_fixed_point_multiplication(tmp_path, signed):
     )
 
 
+@pytest.mark.vhdl
 def test_unsigned_magnitude_truncation(tmp_path):
     check_multiplication(
         tmp_path,

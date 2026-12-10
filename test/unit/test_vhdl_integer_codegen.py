@@ -86,6 +86,7 @@ def test_invalid_integer_width(bits):
         VhdlPrinter(DataType(12), integer_bits=bits)
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("cls", [Addition, Subtraction, AddSub])
 @pytest.mark.parametrize("latency", [0, 1, 3])
 @pytest.mark.parametrize(
@@ -195,12 +196,14 @@ end;
     simulate(tmp_path, printer.get_compile_order(arch), tb)
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("cls", [Addition, Subtraction, AddSub])
 @pytest.mark.parametrize("split", [(0, 3), (1, 2), (3, 0)])
 def test_integer_register_splits(tmp_path, cls, split):
     _integer_roundtrip(tmp_path, cls, latency=3, split=split, registered=True)
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("cls", [Addition, Subtraction, AddSub])
 @pytest.mark.parametrize("overflow", [OverflowMode.WRAPPING, OverflowMode.SATURATION])
 def test_integer_modulo_ignores_algorithm_overflow(tmp_path, cls, overflow):
@@ -208,6 +211,7 @@ def test_integer_modulo_ignores_algorithm_overflow(tmp_path, cls, overflow):
     _integer_roundtrip(tmp_path, cls, latency=1, a=a, b=b, overflow=overflow)
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("cls", [Addition, Subtraction, AddSub])
 @pytest.mark.parametrize(("a", "b"), [(100, 70), (0, 127)])
 def test_unsigned_integer_modulo(tmp_path, cls, a, b):
@@ -223,6 +227,7 @@ def test_unsigned_integer_modulo(tmp_path, cls, a, b):
     )
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("cls", [Addition, Subtraction, AddSub])
 @pytest.mark.parametrize("integer_signed", [False, True])
 def test_integer_wraps_before_output_shift(tmp_path, cls, integer_signed):
@@ -238,6 +243,7 @@ def test_integer_wraps_before_output_shift(tmp_path, cls, integer_signed):
     )
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("integer_signed", [False, True])
 @pytest.mark.parametrize("value", [-100, 100, True])
 def test_integer_constants_wrap(tmp_path, integer_signed, value):
@@ -289,6 +295,7 @@ end;
     )
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("cls", [Addition, Subtraction, AddSub])
 @pytest.mark.parametrize("scale", ["in0_scale", "in1_scale", "out0_scale"])
 def test_integer_scaling(tmp_path, cls, scale):

@@ -232,6 +232,7 @@ def test_standalone_components_keep_local_control(arch_simple):
         assert "rst : in std_logic" in code.lower()
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("centralize_control", [False, True])
 def test_simple_compile(tmp_path, arch_simple, centralize_control):
     runner = get_runner()
@@ -250,6 +251,7 @@ def test_simple_compile(tmp_path, arch_simple, centralize_control):
     )
 
 
+@pytest.mark.vhdl
 def test_centralized_internal_memory_counter_option(tmp_path, arch_simple):
     printer = VhdlPrinter(DataType(7))
     printer.print(
@@ -272,6 +274,7 @@ def test_centralized_internal_memory_counter_option(tmp_path, arch_simple):
     )
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("centralize_control", [False, True])
 def test_simple_simulate(tmp_path, arch_simple, centralize_control):
     runner = get_runner()
@@ -296,6 +299,7 @@ def test_simple_simulate(tmp_path, arch_simple, centralize_control):
     )
 
 
+@pytest.mark.vhdl
 def test_simple_pipelined_control_simulate(tmp_path, arch_simple):
     printer = VhdlPrinter(DataType(8, 4, 7))
     printer.print(
@@ -371,6 +375,7 @@ def test_registered_rom_requires_central_control(tmp_path, arch_simple):
         )
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("memory_type", ["RAM", "register"])
 @pytest.mark.parametrize(
     ("pe_pipeline", "memory_pipeline", "mux_pipeline"),
@@ -514,6 +519,7 @@ async def _generate_clk(dut):
         await Timer(1, unit="ns")
 
 
+@pytest.mark.vhdl
 def test_simple_io_registers_compile(tmp_path, arch_simple):
     runner = get_runner()
     dt = DataType(7)
@@ -531,6 +537,7 @@ def test_simple_io_registers_compile(tmp_path, arch_simple):
     )
 
 
+@pytest.mark.vhdl
 def test_simple_io_registers_simulate(tmp_path, arch_simple):
     runner = get_runner()
     dt = DataType(8, 4, 7)

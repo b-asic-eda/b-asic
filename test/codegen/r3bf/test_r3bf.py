@@ -5,6 +5,7 @@ from b_asic.code_printer.test import cocotb_test, get_runner
 from b_asic.data_type import DataType
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("centralize_control", [False, True])
 def test_r3bf_compile(tmp_path, arch_r3bf, centralize_control):
     runner = get_runner()
@@ -21,6 +22,7 @@ def test_r3bf_compile(tmp_path, arch_r3bf, centralize_control):
     )
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("centralize_control", [False, True])
 def test_r3bf_simulate(tmp_path, arch_r3bf, centralize_control):
     runner = get_runner()
@@ -124,6 +126,7 @@ async def _generate_clk(dut):
         await Timer(1, unit="ns")
 
 
+@pytest.mark.vhdl
 def test_r3bf_io_registers_compile(tmp_path, arch_r3bf):
     runner = get_runner()
     dt = DataType(16, is_complex=True)
@@ -139,6 +142,7 @@ def test_r3bf_io_registers_compile(tmp_path, arch_r3bf):
     )
 
 
+@pytest.mark.vhdl
 def test_r3bf_io_registers_simulate(tmp_path, arch_r3bf):
     runner = get_runner()
     dt = DataType(16, is_complex=True)

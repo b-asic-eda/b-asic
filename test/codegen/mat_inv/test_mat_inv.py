@@ -1,8 +1,11 @@
+import pytest
+
 from b_asic.code_printer import VhdlPrinter
 from b_asic.code_printer.test import cocotb_test, get_runner
 from b_asic.data_type import DataType
 
 
+@pytest.mark.vhdl
 def test_mat_inv_compile(tmp_path, arch_mat_inv):
     runner = get_runner()
     dt = DataType(7)
@@ -20,6 +23,7 @@ def test_mat_inv_compile(tmp_path, arch_mat_inv):
     )
 
 
+@pytest.mark.vhdl
 def test_mat_inv_simulate(tmp_path, arch_mat_inv):
     runner = get_runner()
     dt = DataType((3, 13))

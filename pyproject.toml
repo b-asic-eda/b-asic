@@ -107,6 +107,7 @@ fallback_version = "0.0+UNKNOWN"
 
 [tool.pytest.ini_options]
 testpaths = ["test"]
+markers = ["vhdl: tests requiring a VHDL compiler or simulator"]
 
 [tool.mypy]
 packages = ["b_asic", "test"]
