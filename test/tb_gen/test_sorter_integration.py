@@ -1,6 +1,5 @@
 """Simulate a sorting network through the complete VHDL generation flow."""
 
-import shutil
 import subprocess
 from itertools import permutations, product
 
@@ -17,6 +16,7 @@ from b_asic.sfg_generators import bubble_sort
 from b_asic.simulation import Simulation
 from b_asic.special_operations import Input, Output
 from b_asic.tb_printer import VhdlTbPrinter
+from test.vhdl import vhdl_commands
 
 
 @pytest.mark.vhdl
@@ -35,10 +35,6 @@ from b_asic.tb_printer import VhdlTbPrinter
     ],
 )
 def test_five_value_sorter_vhdl(tmp_path, data_type):
-    ghdl = shutil.which("ghdl")
-    if ghdl is None:
-        pytest.skip("GHDL simulator not available")
-
     graph = bubble_sort(5)
     graph.set_latency_of_type(Comparator, 1)
     graph.set_execution_time_of_type(Comparator, 1)
@@ -87,13 +83,9 @@ def test_five_value_sorter_vhdl(tmp_path, data_type):
     printer.print(arch, path=tmp_path)
     VhdlTbPrinter(results).print(arch, data_type, path=tmp_path)
 
-    for arguments in (
-        ["-a", "--std=08", *printer.get_compile_order(arch), "tb.vhdl"],
-        ["-e", "--std=08", "tb"],
-        ["-r", "--std=08", "tb", "--assert-level=error"],
-    ):
+    for command in vhdl_commands([*printer.get_compile_order(arch), "tb.vhdl"], "tb"):
         result = subprocess.run(
-            [ghdl, *arguments],
+            command,
             cwd=tmp_path,
             capture_output=True,
             text=True,

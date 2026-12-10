@@ -44,7 +44,7 @@ def ordered_sources(model_dir):
 
 
 @pytest.mark.vhdl
-@pytest.mark.parametrize("analyzer", ["nvc", "ghdl"])
+@pytest.mark.parametrize("analyzer", ["nvc", "ghdl", "yavs"])
 @pytest.mark.parametrize(
     "model_dir",
     GOLDEN_MODELS,
@@ -58,7 +58,12 @@ def test_golden_models_analyze(tmp_path, model_dir, analyzer):
     # VHDL-2008 covers both the numeric_std models and IEEE fixed/float packages.
     # Analysis, unlike elaboration, does not require the external vendor IP
     # implementations referenced by floating-point component declarations.
-    options = ["--std=2008", "-a"] if analyzer == "nvc" else ["-a", "--std=08"]
+    if analyzer == "nvc":
+        options = ["--std=2008", "-a"]
+    elif analyzer == "yavs":
+        options = ["analyze", "--std=2008", "--work=work:work"]
+    else:
+        options = ["-a", "--std=08"]
     command = [
         executable,
         *options,

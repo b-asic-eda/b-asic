@@ -1,7 +1,9 @@
 """End-to-end smoke tests that generates and runs cocotb testbenches."""
 
+import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -13,9 +15,24 @@ from b_asic.simulation import Simulation
 from b_asic.tb_printer import CocotbPrinter
 
 
+@pytest.fixture(scope="module")
+def hdl_simulator():
+    requested = os.environ.get("SIM") or None
+    supported = ("ghdl", "nvc")
+    if requested is not None and requested not in supported:
+        pytest.skip(f"Generated cocotb testbenches do not support SIM={requested}")
+    candidates = (requested, *supported) if requested else supported
+    simulator = next((name for name in candidates if shutil.which(name)), None)
+    if simulator is None:
+        pytest.skip("GHDL or NVC simulator not available")
+    pytest.importorskip("cocotb_tools.runner")
+    return simulator
+
+
 @pytest.mark.vhdl
-@pytest.mark.skipif(shutil.which("ghdl") is None, reason="GHDL simulator not available")
-def test_cocotb_testbench_execution(tmp_path, arch_simple_loop, schedule_simple_loop):
+def test_cocotb_testbench_execution(
+    tmp_path, arch_simple_loop, schedule_simple_loop, hdl_simulator
+):
     # Generate VHDL code
     dt = DataType(
         wl=(3, 7),
@@ -34,7 +51,7 @@ def test_cocotb_testbench_execution(tmp_path, arch_simple_loop, schedule_simple_
         arch_simple_loop,
         schedule_simple_loop,
         path=tmp_path,
-        simulator="ghdl",
+        simulator=hdl_simulator,
         waves=False,
     )
 
@@ -49,11 +66,11 @@ def test_cocotb_testbench_execution(tmp_path, arch_simple_loop, schedule_simple_
 
     # Run the testbench
     result = subprocess.run(
-        ["python", "tb.py"],
+        [sys.executable, "tb.py"],
         cwd=tmp_path,
         capture_output=True,
         text=True,
-        check=True,
+        check=False,
         timeout=30,
     )
 
@@ -69,9 +86,8 @@ def test_cocotb_testbench_execution(tmp_path, arch_simple_loop, schedule_simple_
 
 
 @pytest.mark.vhdl
-@pytest.mark.skipif(shutil.which("ghdl") is None, reason="GHDL simulator not available")
 def test_cocotb_testbench_with_csv_output(
-    tmp_path, arch_simple_loop, schedule_simple_loop
+    tmp_path, arch_simple_loop, schedule_simple_loop, hdl_simulator
 ):
     # Generate VHDL code
     dt = DataType(
@@ -91,18 +107,18 @@ def test_cocotb_testbench_with_csv_output(
         arch_simple_loop,
         schedule_simple_loop,
         path=tmp_path,
-        simulator="ghdl",
+        simulator=hdl_simulator,
         waves=False,
         csv=True,
     )
 
     # Run the testbench
     result = subprocess.run(
-        ["python", "tb.py"],
+        [sys.executable, "tb.py"],
         cwd=tmp_path,
         capture_output=True,
         text=True,
-        check=True,
+        check=False,
         timeout=30,
     )
 

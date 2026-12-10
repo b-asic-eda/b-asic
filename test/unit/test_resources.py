@@ -273,7 +273,7 @@ class TestProcessCollectionPlainMemoryVariable:
         assert set(_exclusion_graph_layout(graph)) == set(graph)
         assert nx.utils.graphs_equal(graph, original_graph)
 
-    def test_generate_memory_based_vhdl(self):
+    def test_generate_memory_based_vhdl(self, tmp_path):
         # fmt: off
         variants = [
             #  rows ,  cols , #mux  , #pipe  #
@@ -295,8 +295,8 @@ class TestProcessCollectionPlainMemoryVariable:
             )
             collection.generate_memory_based_storage_vhdl(
                 filename=(
-                    "lib/b_asic/code_printer/testbench/"
-                    f"streaming_matrix_transposition_memory_{rows}x{cols}.vhdl"
+                    tmp_path
+                    / f"streaming_matrix_transposition_memory_{rows}x{cols}.vhdl"
                 ),
                 entity_name=f"streaming_matrix_transposition_memory_{rows}x{cols}",
                 assignment=assignment,
@@ -305,26 +305,23 @@ class TestProcessCollectionPlainMemoryVariable:
                 adr_pipe_depth=pipe_depth,
             )
 
-    def test_generate_register_based_vhdl(self):
+    def test_generate_register_based_vhdl(self, tmp_path):
         for rows in [2, 3, 4, 5, 7]:
             generate_matrix_transposer(
                 rows, min_lifetime=0
             ).generate_register_based_storage_vhdl(
                 filename=(
-                    "lib/b_asic/code_printer/testbench/streaming_matrix_transposition_"
-                    f"register_{rows}x{rows}.vhdl"
+                    tmp_path
+                    / f"streaming_matrix_transposition_register_{rows}x{rows}.vhdl"
                 ),
                 entity_name=f"streaming_matrix_transposition_register_{rows}x{rows}",
                 word_length=16,
             )
 
-    def test_rectangular_matrix_transposition(self):
+    def test_rectangular_matrix_transposition(self, tmp_path):
         collection = generate_matrix_transposer(rows=4, cols=8, min_lifetime=2)
         collection.generate_register_based_storage_vhdl(
-            filename=(
-                "lib/b_asic/code_printer/testbench/streaming_matrix_transposition_register_"
-                "4x8.vhdl"
-            ),
+            filename=(tmp_path / "streaming_matrix_transposition_register_4x8.vhdl"),
             entity_name="streaming_matrix_transposition_register_4x8",
             word_length=16,
         )

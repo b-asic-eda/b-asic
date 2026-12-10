@@ -45,11 +45,11 @@ python -m pip install "b-asic[pyside6,cp,llvm,symbolic] @ git+https://github.com
 
 Some features also require system tools that pip does not install:
 
-| System tool                                                                                           | When it is needed                                                                                                                                        |
-| ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Graphviz](https://graphviz.org/download/) (`dot`)                                                    | Rendering SFGs and other graphs, including the examples below. The Python `graphviz` package alone does not provide it.                                  |
-| [Clang](https://releases.llvm.org/) (`clang`)                                                         | Compiling C/C++ to LLVM IR. Reading an existing LLVM IR file only needs the `llvm` extra. Clang's output must be compatible with llvmlite's LLVM reader. |
-| An HDL simulator, such as [GHDL](https://github.com/ghdl/ghdl) or [NVC](https://github.com/nickg/nvc) | Executing HDL simulations and the corresponding tests. Installing `hdl` does not install a simulator.                                                    |
+| System tool                                                                                                                                   | When it is needed                                                                                                                                                                                   |
+| --------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Graphviz](https://graphviz.org/download/) (`dot`)                                                                                            | Rendering SFGs and other graphs, including the examples below. The Python `graphviz` package alone does not provide it.                                                                             |
+| [Clang](https://releases.llvm.org/) (`clang`)                                                                                                 | Compiling C/C++ to LLVM IR. Reading an existing LLVM IR file only needs the `llvm` extra. Clang's output must be compatible with llvmlite's LLVM reader.                                            |
+| An HDL simulator, such as [GHDL](https://github.com/ghdl/ghdl), [NVC](https://github.com/nickg/nvc) or [YAVS](https://github.com/ru551n/yavs) | Executing HDL simulations and the corresponding tests. Installing `hdl` does not install a simulator. YAVS uses the additional `vunit-yavs` package for VUnit; cocotb currently has no YAVS runner. |
 
 Put the required executables on `PATH`. QtPy and QtAwesome are installed with
 the core package, but a Qt binding is optional and must be selected through
