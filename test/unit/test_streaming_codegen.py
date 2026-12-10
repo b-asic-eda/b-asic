@@ -77,6 +77,7 @@ def run_vhdl(tmp_path, printer, arch, tb, **options):
     assert "PASS" in result.stdout + result.stderr
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("protocol", ["axi4_stream", "avalon_st"])
 @pytest.mark.parametrize("dual", [False, True])
 @pytest.mark.parametrize(
@@ -149,6 +150,7 @@ def test_fixed_interval_default():
     assert "tvalid" not in code
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("complex_data", [False, True])
 @pytest.mark.parametrize("vhdl_2008", [False, True])
 def test_stream_top_level_port_shapes(tmp_path, complex_data, vhdl_2008):
@@ -181,6 +183,7 @@ def test_stream_top_level_port_shapes(tmp_path, complex_data, vhdl_2008):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("overflow", [False, True])
 def test_rigid_core_fault(tmp_path, overflow):
     arch = make_arch()
@@ -197,6 +200,7 @@ def test_rigid_core_fault(tmp_path, overflow):
     )
 
 
+@pytest.mark.vhdl
 def test_streaming_without_external_enable(tmp_path):
     tb = (
         _TB.replace(

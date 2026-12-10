@@ -36,6 +36,7 @@ PREDICATES = {
 }
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("signed", [False, True])
 @pytest.mark.parametrize("shared", [False, True])
 def test_vhdl_2008_fixed_point_comparisons(tmp_path, signed, shared):
@@ -170,6 +171,7 @@ end;
     )
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize(
     ("cls", "predicates"),
     [
@@ -272,6 +274,7 @@ end;
     )
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize(
     "kind", [SignalType.ALGORITHM, SignalType.INTEGER, SignalType.BOOLEAN]
 )

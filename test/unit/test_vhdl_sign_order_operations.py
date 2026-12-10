@@ -44,6 +44,7 @@ def fixed_result(cls, a, b):
     return [min(a, b), max(a, b)]
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("cls", OPERATIONS)
 @pytest.mark.parametrize("signed", [False, True])
 @pytest.mark.parametrize("package", [False, True])
@@ -62,6 +63,7 @@ def test_real_fixed_sign_and_order(tmp_path, cls, signed, package, overflow):
     check_operation(tmp_path, cls, dt, package, cases)
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("cls", [Negation, ComplexConjugate])
 @pytest.mark.parametrize("signed", [False, True])
 @pytest.mark.parametrize("package", [False, True])
@@ -78,6 +80,7 @@ def test_complex_fixed_signs(tmp_path, cls, signed, package, overflow):
     check_operation(tmp_path, cls, dt, package, cases)
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("cls", OPERATIONS)
 def test_pipelined_sign_and_order(tmp_path, cls):
     dt = DataType((2, 2), overflow_mode=OverflowMode.SATURATION)
@@ -96,6 +99,7 @@ def test_pipelined_sign_and_order(tmp_path, cls):
     check_operation(tmp_path, cls, dt, True, cases, latency=3)
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("signed", [False, True])
 @pytest.mark.parametrize("bits", [1, 5, 11])
 def test_integer_negation_wraps(tmp_path, signed, bits):
@@ -112,6 +116,7 @@ def test_integer_negation_wraps(tmp_path, signed, bits):
     check_operation(tmp_path, Negation, dt, False, cases, integer=(bits, signed))
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("cls", OPERATIONS)
 @pytest.mark.parametrize("package", [False, True])
 @pytest.mark.parametrize("wl", [(4, 6), (8, 23)])
@@ -147,6 +152,7 @@ def test_real_float_sign_and_order(tmp_path, cls, package, wl):
     check_operation(tmp_path, cls, dt, package, cases)
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("cls", [Negation, ComplexConjugate])
 @pytest.mark.parametrize("package", [False, True])
 def test_complex_float_package_signs(tmp_path, cls, package):
@@ -160,6 +166,7 @@ def test_complex_float_package_signs(tmp_path, cls, package):
     check_operation(tmp_path, cls, dt, package, cases)
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("package", [False, True])
 def test_wide_fixed_saturation(tmp_path, package):
     dt = DataType((8, 60), overflow_mode=OverflowMode.SATURATION)

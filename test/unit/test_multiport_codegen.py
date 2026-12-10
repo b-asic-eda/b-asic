@@ -161,6 +161,7 @@ def simulate(tmp_path, sources, tb):
     assert "PASS" in result.stdout + result.stderr
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("centralized", [False, True])
 @pytest.mark.parametrize("registered", [False, True])
 @pytest.mark.parametrize("output_sync", [False, True])
@@ -272,6 +273,7 @@ def test_register_memory_rejects_multiple_write_ports():
         memory.assign()
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("registered", [False, True])
 @pytest.mark.parametrize("stored_delay", [0, 3])
 def test_register_memory_bypass_and_broadcast(tmp_path, registered, stored_delay):

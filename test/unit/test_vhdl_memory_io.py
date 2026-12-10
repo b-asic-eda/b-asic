@@ -165,6 +165,7 @@ def test_architecture_wiring_and_enable(options):
     assert "reader_memory_1_address" in declaration.getvalue()
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize(
     "data_type",
     [
@@ -207,6 +208,7 @@ def test_generate_and_compile(tmp_path, data_type, options):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+@pytest.mark.vhdl
 def test_matrix_inverse_memory_codegen(tmp_path):
     ghdl = shutil.which("ghdl")
     if ghdl is None:
@@ -252,6 +254,7 @@ def test_matrix_inverse_memory_codegen(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+@pytest.mark.vhdl
 def test_memory_timing_enable_and_reset_simulation(tmp_path):
     ghdl = shutil.which("ghdl")
     if ghdl is None:

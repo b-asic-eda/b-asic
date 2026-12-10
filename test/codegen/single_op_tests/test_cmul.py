@@ -105,6 +105,7 @@ TEST_PARAMS = [
 ]
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize(("data_type", "latency", "value", "test_cases"), TEST_PARAMS)
 def test_cmul(tmp_path, data_type, latency, value, test_cases):
     # Calculate exact int_bits and frac_bits needed for the value

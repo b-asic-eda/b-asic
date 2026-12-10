@@ -26,6 +26,7 @@ def write_pe(tmp_path, printer, pe):
     return filename
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("memory", [False, True])
 @pytest.mark.parametrize("package", [False, True])
 @pytest.mark.parametrize("complex_data", [False, True])
@@ -161,6 +162,7 @@ end;
     )
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize(
     "fmt", ["fixed_complex", "unsigned_complex", "float_real", "float_complex"]
 )
@@ -268,6 +270,7 @@ end;
     )
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("complex_data", [False, True])
 def test_floating_point_io_format_conversion(tmp_path, complex_data):
     printer = VhdlPrinter(

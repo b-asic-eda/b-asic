@@ -49,6 +49,7 @@ def test_registered_sum_scale_timing(
         assert int(scale_bits, 2) == operation_cycle
 
 
+@pytest.mark.vhdl
 def test_r2bf_compile(tmp_path, arch_r2bf):
     runner = get_runner()
     dt = DataType(16)
@@ -64,6 +65,7 @@ def test_r2bf_compile(tmp_path, arch_r2bf):
     )
 
 
+@pytest.mark.vhdl
 def test_r2bf_simulate(tmp_path, arch_r2bf):
     runner = get_runner()
     dt = DataType(16)

@@ -109,6 +109,7 @@ TEST_PARAMS = [
 ]
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize(
     ("data_type", "latency", "out0_scale", "test_cases", "operation_type", "mul_j"),
     [

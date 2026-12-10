@@ -55,6 +55,7 @@ def hex_float(value):
     return struct.pack(">f", value).hex()
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize(
     "cls", [Addition, AddSub, Subtraction, Negation, ComplexConjugate]
 )
@@ -175,6 +176,7 @@ end;
 """
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("cls", [Negation, ComplexConjugate, CopySign])
 @pytest.mark.parametrize("wl", [(5, 10), (8, 23), (11, 52)])
 def test_sign_bits_preserve_special_values(tmp_path, cls, wl):

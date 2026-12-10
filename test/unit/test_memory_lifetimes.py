@@ -392,6 +392,7 @@ def test_architecture_rejects_fractional_memory_period():
         )
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("centralized", [False, True])
 @pytest.mark.parametrize("registered", [False, True])
 def test_unfolded_vhdl_roundtrip(tmp_path, centralized, registered):

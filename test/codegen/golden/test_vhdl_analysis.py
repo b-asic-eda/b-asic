@@ -43,6 +43,7 @@ def ordered_sources(model_dir):
     )
 
 
+@pytest.mark.vhdl
 @pytest.mark.parametrize("analyzer", ["nvc", "ghdl"])
 @pytest.mark.parametrize(
     "model_dir",
