@@ -52,7 +52,7 @@ jobs:
       - name: Install B-ASIC
         run: |
           git fetch --tags
-          python -m pip install --no-deps --no-build-isolation -v --editable .
+          python -m pip install --no-build-isolation -v --editable .
       - name: Test with pytest
         run: |
           SIM=nvc pytest --color=yes --cov=lib --log-level=DEBUG test
@@ -98,7 +98,7 @@ jobs:
       - name: Install B-ASIC
         run: |
           git fetch --tags
-          python -m pip install --no-deps --no-build-isolation -v --editable .
+          python -m pip install --no-build-isolation -v --editable .
       - name: Test with pytest
         run: |
           SIM=ghdl pytest --color=yes --cov=lib --log-level=DEBUG test

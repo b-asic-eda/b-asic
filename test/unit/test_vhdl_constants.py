@@ -1,17 +1,37 @@
 """Bit-exact constants in local and centralized PE control words."""
 
+import io
+
 import apytypes as apy
 import pytest
 
-from b_asic import Constant
+from b_asic import Constant, ConstantMultiplication
 from b_asic.architecture import ProcessingElement
 from b_asic.code_printer import VhdlPrinter
-from b_asic.code_printer.vhdl import control
+from b_asic.code_printer.vhdl import control, processing_element
 from b_asic.data_type import DataType, NumRepresentation
 from b_asic.process import OperatorProcess
 from b_asic.quantization import OverflowMode, QuantizationMode
 from b_asic.resources import ProcessCollection
 from test.unit.test_multiport_codegen import simulate
+
+
+def test_omitted_and_empty_pe_controls():
+    coefficient = apy.APyFixed(13, int_bits=2, frac_bits=2)
+    op = ConstantMultiplication(coefficient, latency=0, execution_time=1)
+    pe = ProcessingElement(
+        ProcessCollection([OperatorProcess(0, op)], 4), entity_name="mult"
+    )
+    dt = VhdlPrinter(DataType(8))._dt
+    args = (pe, dt, ("", ""), (0, 0))
+    inferred = io.StringIO()
+    processing_element.architecture(inferred, *args)
+    assert 'constant value : signed(3 downto 0) := "1101";' in inferred.getvalue()
+
+    empty = io.StringIO()
+    processing_element.architecture(empty, *args, controls=[])
+    assert "constant value" not in empty.getvalue()
+    assert "value <=" not in empty.getvalue()
 
 
 def constant_cases(kind):

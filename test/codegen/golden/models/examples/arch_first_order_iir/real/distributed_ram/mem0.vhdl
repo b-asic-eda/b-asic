@@ -31,11 +31,11 @@ architecture rtl of mem0 is
     );
     signal local_control_word : std_logic_vector(1 downto 0);
 
-    signal local_decoded_word : std_logic_vector(5 downto 0);
-    signal local_decoded_word_unsigned : unsigned(5 downto 0);
-    alias ctrl_write_adr_0 : unsigned(1 downto 0) is local_decoded_word_unsigned(5 downto 4);
-    alias ctrl_write_en_0 : std_logic is local_decoded_word(3);
-    alias ctrl_read_adr_0 : unsigned(1 downto 0) is local_decoded_word_unsigned(2 downto 1);
+    signal local_decoded_word : std_logic_vector(3 downto 0);
+    signal local_decoded_word_unsigned : unsigned(3 downto 0);
+    alias ctrl_write_adr_0 : unsigned(0 downto 0) is local_decoded_word_unsigned(3 downto 3);
+    alias ctrl_write_en_0 : std_logic is local_decoded_word(2);
+    alias ctrl_read_adr_0 : unsigned(0 downto 0) is local_decoded_word_unsigned(1 downto 1);
     alias ctrl_forward : std_logic is local_decoded_word(0);
     -- HDL memory description
     type mem_type is array(0 to 1) of signed(15 downto 0);
@@ -43,9 +43,9 @@ architecture rtl of mem0 is
 
     -- Memory address generation
     signal read_port_0 : signed(15 downto 0);
-    signal read_adr_0 : unsigned(1 downto 0);
+    signal read_adr_0 : unsigned(0 downto 0);
     signal write_port_0 : signed(15 downto 0);
-    signal write_adr_0 : unsigned(1 downto 0);
+    signal write_adr_0 : unsigned(0 downto 0);
     signal write_en_0 : std_logic;
 
     -- Type conversion for interface
@@ -55,7 +55,7 @@ architecture rtl of mem0 is
 
 begin
 
-    local_decoded_word <= '0' & local_control_word(0) & local_control_word(1) & '0' & (not local_control_word(1)) & (not local_control_word(0));
+    local_decoded_word <= local_control_word(0) & local_control_word(1) & (not local_control_word(1)) & (not local_control_word(0));
     local_decoded_word_unsigned <= unsigned(local_decoded_word);
     local_control_word <= local_control_rom(to_integer(schedule_cnt));
 

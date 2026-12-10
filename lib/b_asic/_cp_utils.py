@@ -1,7 +1,7 @@
 """
 B-ASIC CP solver and interrupted-solution recovery utilities.
 
-CPMpy remains optional: importing this module does not import CPMpy or a solver.
+Solver imports are deferred until solving is requested.
 OR-Tools incumbents are saved during search, before user display callbacks run.
 Other solvers can recover values already mapped to CPMpy variables, or fall back
 on an explicitly supplied feasible warm start.

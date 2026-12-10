@@ -76,9 +76,7 @@ def test_memory_variables_exclude_placeholders():
     "strategy", ["greedy_graph_color", "greedy_min_mux", "cp_min_mux"]
 )
 def test_assign_resources_with_placeholders(strategy):
-    if strategy == "cp_min_mux":
-        pytest.importorskip("cpmpy", exc_type=ImportError)
-        pytest.importorskip("ortools.sat.python.cp_model", exc_type=ImportError)
+
     pes, memories, direct = assign_processing_elements_and_memories(
         _placeholder_schedule(),
         strategy=strategy,
@@ -93,8 +91,7 @@ def test_assign_resources_with_placeholders(strategy):
     ("graph_name", "period"), [("third", 8), ("third", 4), ("ref", 8)]
 )
 def test_wdf_placeholder_resources(graph_name, period):
-    pytest.importorskip("cpmpy", exc_type=ImportError)
-    pytest.importorskip("ortools.sat.python.cp_model", exc_type=ImportError)
+
     if graph_name == "ref":
         graph = lattice_wdf([0.1, 0.2, 0.3, 0.4, 0.5], only_adaptors=True)
     else:

@@ -336,8 +336,7 @@ def test_left_edge_skips_graphs_and_initial_coloring(read_ports):
     "strategy", ["ilp_graph_color", "cp_min_mux", "greedy_min_mux"]
 )
 def test_explicit_bounds_skip_initial_coloring(strategy):
-    if strategy == "cp_min_mux":
-        pytest.importorskip("cpmpy", exc_type=ImportError)
+
     with patch(
         "b_asic.resource_assigner.nx.coloring.greedy_color",
         side_effect=AssertionError("Explicit bounds need no heuristic coloring"),
@@ -354,8 +353,7 @@ def test_explicit_bounds_skip_initial_coloring(strategy):
 
 @pytest.mark.parametrize("strategy", ["cp_min_mux", "greedy_min_mux"])
 def test_mux_explicit_bounds_skip_exclusion_graphs(strategy):
-    if strategy == "cp_min_mux":
-        pytest.importorskip("cpmpy", exc_type=ImportError)
+
     with (
         patch.object(
             ProcessCollection,

@@ -18,8 +18,7 @@ from b_asic.types import TypeName
 
 @pytest.fixture(params=["ilp_min_mux", "cp_min_mux", "greedy_min_mux"])
 def strategy(request):
-    if request.param == "cp_min_mux":
-        pytest.importorskip("cpmpy", exc_type=ImportError)
+
     return request.param
 
 

@@ -2,6 +2,7 @@
 
 import itertools
 
+import cpmpy as cp
 import pytest
 
 from b_asic.architecture import ProcessingElement
@@ -11,13 +12,6 @@ from b_asic.special_operations import Input, Output
 
 MUX_STRATEGIES = ("cp_min_input_mux", "cp_min_output_mux", "cp_min_mux")
 PORT_STRATEGIES = ("cp_graph_color", *MUX_STRATEGIES)
-
-
-@pytest.fixture
-def cp():
-    module = pytest.importorskip("cpmpy", exc_type=ImportError)
-    pytest.importorskip("ortools.sat.python.cp_model", exc_type=ImportError)
-    return module
 
 
 def _validate_split(collection, groups, graph):
@@ -33,7 +27,7 @@ def _validate_split(collection, groups, graph):
 
 
 @pytest.mark.parametrize("cyclic", [False, True])
-def test_execution_time_coloring(cp, simple_collection, cyclic):
+def test_execution_time_coloring(simple_collection, cyclic):
     collection = ProcessCollection(simple_collection, 8, cyclic=cyclic)
     groups = collection.split_on_execution_time("cp_graph_color")
     _validate_split(
@@ -42,7 +36,7 @@ def test_execution_time_coloring(cp, simple_collection, cyclic):
     assert len(groups) == len(collection.split_on_execution_time("ilp_graph_color"))
 
 
-def test_execution_time_wrap_and_zero_duration(cp):
+def test_execution_time_wrap_and_zero_duration():
     first = PlainMemoryVariable(6, 0, {0: 3}, "first")
     second = PlainMemoryVariable(0, 0, {0: 1}, "second")
     zero = PlainMemoryVariable(0, 0, {0: 0}, "zero")
@@ -55,14 +49,14 @@ def test_execution_time_wrap_and_zero_duration(cp):
     assert coloring[first] != coloring[second]
 
 
-def test_excessive_execution_time(cp):
+def test_excessive_execution_time():
     collection = ProcessCollection([PlainMemoryVariable(0, 0, {0: 9})], 8)
     with pytest.raises(ValueError, match="split_into_chains"):
         collection.split_on_execution_time("cp_graph_color")
 
 
 @pytest.mark.parametrize("total_ports", [1, 2])
-def test_port_coloring(cp, simple_collection, total_ports):
+def test_port_coloring(simple_collection, total_ports):
     groups = simple_collection.split_on_ports(
         "cp_graph_color", read_ports=1, write_ports=1, total_ports=total_ports
     )
@@ -81,7 +75,7 @@ def test_port_coloring(cp, simple_collection, total_ports):
 
 
 @pytest.mark.parametrize("method", ["split_on_execution_time", "split_on_ports"])
-def test_empty_and_isolated(cp, method):
+def test_empty_and_isolated(method):
     options = (
         {"read_ports": 1, "write_ports": 1, "total_ports": 2}
         if method == "split_on_ports"
@@ -98,7 +92,7 @@ def test_empty_and_isolated(cp, method):
 
 
 @pytest.mark.parametrize("method", ["split_on_execution_time", "split_on_ports"])
-def test_insufficient_colors(cp, simple_collection, method):
+def test_insufficient_colors(simple_collection, method):
     options = (
         {"read_ports": 1, "write_ports": 1, "total_ports": 2}
         if method == "split_on_ports"
@@ -117,7 +111,7 @@ def test_insufficient_colors(cp, simple_collection, method):
 
 
 @pytest.mark.parametrize("bound", [0, -1, 1.5])
-def test_invalid_bound(cp, simple_collection, bound):
+def test_invalid_bound(simple_collection, bound):
     with pytest.raises(ValueError, match="max_colors must be a positive integer"):
         simple_collection.split_on_execution_time(
             "cp_graph_color", strat_params={"max_colors": bound}
@@ -185,7 +179,7 @@ def _connection_cost(coloring, pes, strategy):
 
 @pytest.mark.parametrize("strategy", MUX_STRATEGIES)
 @pytest.mark.parametrize("fanout", [False, True])
-def test_mux_optimality(cp, strategy, fanout):
+def test_mux_optimality(strategy, fanout):
     collection, pes = _mux_problem(fanout)
     solver = cp.SolverLookup.get("ortools")
     params = {"processing_elements": pes, "max_resources": 2, "solver": solver}
@@ -218,7 +212,7 @@ def test_missing_processing_elements(simple_collection, strategy):
 
 
 @pytest.mark.parametrize("strategy", PORT_STRATEGIES)
-def test_multiple_read_ports(cp, strategy):
+def test_multiple_read_ports(strategy):
     collection, pes = _mux_problem()
     groups = collection.split_on_ports(
         strategy,
@@ -231,7 +225,7 @@ def test_multiple_read_ports(cp, strategy):
 
 
 @pytest.mark.parametrize("instance", [False, True])
-def test_solver_options(cp, simple_collection, instance):
+def test_solver_options(simple_collection, instance):
     solver = cp.SolverLookup.get("ortools") if instance else "ortools"
     if instance:
         solver.ort_solver.parameters.num_search_workers = 1
@@ -249,30 +243,15 @@ def test_solver_options(cp, simple_collection, instance):
         assert solver.ort_solver.parameters.num_search_workers == 1
 
 
-def test_invalid_solver(cp, simple_collection):
+def test_invalid_solver(simple_collection):
     with pytest.raises(TypeError, match="CPMpy solver name or instance"):
         simple_collection.split_on_execution_time(
             "cp_graph_color", strat_params={"solver": object()}
         )
 
 
-def test_missing_cp_dependency(monkeypatch, simple_collection):
-    import builtins
-
-    original_import = builtins.__import__
-
-    def without_cpmpy(name, *args, **kwargs):
-        if name == "cpmpy":
-            raise ImportError("CPMpy unavailable")
-        return original_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", without_cpmpy)
-    with pytest.raises(ImportError, match=r"install b-asic\[cp\]"):
-        simple_collection.split_on_execution_time("cp_graph_color")
-
-
 @pytest.mark.parametrize("method", ["split_on_execution_time", "split_on_ports"])
-def test_split_recovers_after_interruption(cp, simple_collection, monkeypatch, method):
+def test_split_recovers_after_interruption(simple_collection, monkeypatch, method):
     solver = cp.SolverLookup.get("ortools")
     solve = solver.solve
 

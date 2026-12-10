@@ -1056,8 +1056,7 @@ class ProcessCollection:
         ----------
         strategy : {'ilp_graph_color', 'cp_graph_color', 'greedy_graph_color', 'left_edge', 'left_edge_min_mux'}, default: 'left_edge'
             The strategy used when splitting based on execution times.
-            ``'cp_graph_color'`` uses CPMpy to minimize the number of resources
-            and requires the optional ``cp`` dependencies (``pip install b-asic[cp]``).
+            ``'cp_graph_color'`` uses CPMpy to minimize the number of resources.
 
         strat_params : dict, optional
             Strategy-specific parameters. Valid keys depend on *strategy*:
@@ -1199,9 +1198,6 @@ class ProcessCollection:
             * ``'left_edge_min_pe_to_mem'`` - Greedy heuristic for assigning variables, attempting to reduce the amount of PE -> memory connections.
             * ``'left_edge_min_mem_to_pe'`` - Greedy heuristic for assigning variables, attempting to reduce the amount of memory -> PE connections.
             * ``'left_edge_min_mux'`` - Reserved for total multiplexer minimization; currently raises :class:`NotImplementedError`.
-
-            CP strategies require the optional ``cp`` dependencies
-            (``pip install b-asic[cp]``).
 
             Port constraints by strategy:
 
@@ -2148,13 +2144,9 @@ class ProcessCollection:
         port_limits: tuple[int, int, int] | None = None,
     ) -> list["ProcessCollection"]:
         """Minimize distinct resource assignments globally or per physical port."""
-        try:
-            import cpmpy as cp  # noqa: PLC0415
-            from cpmpy.solvers.solver_interface import SolverInterface  # noqa: PLC0415
-        except ImportError as exc:
-            raise ImportError(
-                "CP splitting requires CPMpy; install b-asic[cp]"
-            ) from exc
+        import cpmpy as cp  # noqa: PLC0415
+        from cpmpy.solvers.solver_interface import SolverInterface  # noqa: PLC0415
+
         if solver is not None and not isinstance(solver, (str, SolverInterface)):
             raise TypeError("CP splitting requires a CPMpy solver name or instance")
         if max_colors is not None and (

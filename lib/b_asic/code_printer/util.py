@@ -1,7 +1,5 @@
 """Utility functions for the code printers."""
 
-import math
-
 
 def time_bin_str(time: int, schedule_time: int) -> str:
     """Return the binary string representation of time for the given schedule_time."""
@@ -17,7 +15,9 @@ def selector_bits(num_sources: int) -> int:
     num_sources : int
         Number of sources to select from.
     """
-    return max(1, math.ceil(math.log2(num_sources)))
+    if num_sources < 1:
+        raise ValueError("At least one source is required")
+    return max(1, (num_sources - 1).bit_length())
 
 
 def bin_str(num: int, bits: int) -> str:

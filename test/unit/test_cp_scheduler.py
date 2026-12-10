@@ -1,3 +1,4 @@
+import cpmpy as cp
 import pytest
 
 from b_asic import SFG, Addition, ConstantMultiplication, Delay, Input, Output
@@ -5,8 +6,6 @@ from b_asic.schedule import Schedule
 from b_asic.scheduler import CPScheduler
 from b_asic.sfg_generators import direct_form_1_iir
 from b_asic.utility_operations import DontCare, Sink
-
-cp = pytest.importorskip("cpmpy")
 
 
 def _chain(latency=2, execution_time=1):
@@ -204,21 +203,6 @@ def test_output_at_period_boundary():
         cyclic=True,
     )
     assert schedule.start_times["out0"] == 4
-
-
-def test_missing_cp_dependency(monkeypatch):
-    import builtins
-
-    original_import = builtins.__import__
-
-    def without_cpmpy(name, *args, **kwargs):
-        if name == "cpmpy":
-            raise ImportError("CPMpy unavailable")
-        return original_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", without_cpmpy)
-    with pytest.raises(ImportError, match=r"install b-asic\[cp\]"):
-        Schedule(_chain(), CPScheduler(), schedule_time=5)
 
 
 @pytest.mark.parametrize("max_time", [0, -1, 1.5])

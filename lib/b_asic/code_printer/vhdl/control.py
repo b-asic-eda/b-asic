@@ -41,6 +41,11 @@ def dynamic_controls(controls: list[Control]) -> list[Control]:
     return [item for item in controls if item.constant_value is None]
 
 
+def needs_reset(controls: list[Control]) -> bool:
+    """Only registered, nonconstant fields retain state across a schedule restart."""
+    return any(item.registered and item.constant_value is None for item in controls)
+
+
 def local_constants(f: TextIO, controls) -> None:
     for item in controls:
         value = item.constant_value
@@ -224,7 +229,7 @@ def register_back_edge_codes(
 def memory_controls(memory: "Memory", options: dict) -> list[Control]:
     schedule_time = memory.schedule_time
     if memory._memory_type == "RAM":
-        bits = len(memory.assignment).bit_length()
+        bits = selector_bits(len(memory.assignment))
         registered = bool(options.get("pipeline_mem_control", False))
         ports = memory.port_assignment
         write_addresses = [
@@ -491,7 +496,12 @@ class LocalControlTable:
             high = low - 1
 
     def statements(
-        self, f: TextIO, en_sig: str = "en", counter: str = "schedule_cnt"
+        self,
+        f: TextIO,
+        en_sig: str = "en",
+        counter: str = "schedule_cnt",
+        *,
+        reset: bool = False,
     ) -> None:
         if not self.items:
             return
@@ -528,7 +538,7 @@ class LocalControlTable:
                 self.period,
                 prefix=self.prefix,
                 counter=counter,
-                reset=False,
+                reset=reset,
             )
 
 

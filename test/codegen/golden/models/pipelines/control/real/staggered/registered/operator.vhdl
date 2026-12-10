@@ -16,7 +16,8 @@ entity operator is
         schedule_cnt : in unsigned(2 downto 0);
         p_0_in : in signed(15 downto 0);
         p_1_in : in signed(15 downto 0);
-        p_0_out : out signed(15 downto 0)
+        p_0_out : out signed(15 downto 0);
+        rst : in std_logic := '0'
     );
 end entity operator;
 
@@ -84,7 +85,9 @@ begin
     local_control_rom_proc: process(clk)
     begin
         if rising_edge(clk) then
-            if en = '1' then
+            if rst = '1' then
+                local_control_word_reg <= local_control_rom(7);
+            elsif en = '1' then
                 local_control_word_reg <= local_control_rom(to_integer(schedule_cnt));
             end if;
         end if;

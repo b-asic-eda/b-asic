@@ -47,14 +47,14 @@ def test_multiport_control_tables(registered):
         )
         time = -int(registered) % 5
         assert controls[f"ctrl_write_adr_{write_port}"].values[time] == format(
-            address, "02b"
+            address, "01b"
         )
         assert controls[f"ctrl_write_en_{write_port}"].values[time] == "1"
         for delay in (1, 3):
             read_port = ports[variable, delay]
             time = (delay - 1 - int(registered)) % 5
             assert controls[f"ctrl_read_adr_{read_port}"].values[time] == format(
-                address, "02b"
+                address, "01b"
             )
             assert controls[f"ctrl_forward_{read_port}"].values[time] == format(
                 write_port + 1 if delay == 1 else 0, "02b"

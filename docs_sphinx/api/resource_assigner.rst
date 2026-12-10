@@ -6,8 +6,7 @@
    :members:
    :undoc-members:
 
-The ``cp_min_mux`` strategy uses CPMpy with OR-Tools by default. Install the
-optional dependencies with ``pip install 'b-asic[cp]'``. For example:
+The ``cp_min_mux`` strategy uses CPMpy with OR-Tools by default. For example:
 
 .. code-block:: python
 

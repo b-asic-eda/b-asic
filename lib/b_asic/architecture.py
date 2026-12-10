@@ -715,32 +715,19 @@ class ProcessingElement(Resource):
             raise ValueError("Cannot map ProcessCollection to single ProcessingElement")
 
     def write_component_declaration(
-        self, f: TextIO, dt: _VhdlDataType, indent: int = 1, control_ports=()
+        self,
+        f: TextIO,
+        dt: _VhdlDataType,
+        indent: int = 1,
+        control_ports=(),
+        *,
+        control_reset: bool = False,
     ) -> None:
-        from b_asic.code_printer.vhdl import memory_io  # noqa: PLC0415
+        from b_asic.code_printer.vhdl import processing_element  # noqa: PLC0415
 
-        dt = dt.for_resource(self)
-        ports = [
-            "clk : in std_logic",
-            "en : in std_logic",
-            f"schedule_cnt : in {schedule_time_type(self.schedule_time)}",
-        ]
-        ports += [f"{port} : in {vhdl_type}" for port, vhdl_type in control_ports]
-        ports += [
-            f"p_{count}_in : in {dt.for_port(self, count).type_str}"
-            for count in range(self.input_count)
-        ]
-        if self.operation_type == Input:
-            ports.extend(dt.get_input_port_declaration("p"))
-
-        ports += [
-            f"p_{count}_out : out {dt.for_port(self, count, output=True).type_str}"
-            for count in range(self.output_count)
-        ]
-        if self.operation_type == Output:
-            ports.extend(dt.get_output_port_declaration("p"))
-
-        ports.extend(memory_io.ports(self, dt, "p"))
+        ports = processing_element.ports(
+            self, dt.for_resource(self), control_ports, control_reset=control_reset
+        )
 
         common.component_declaration(f, self.entity_name, ports=ports, indent=indent)
         common.blank(f)
@@ -1078,29 +1065,20 @@ class Memory(Resource):
         control_ports=(),
         include_schedule_counter: bool = True,
         external_schedule_counter: bool = True,
+        std_logic_vector: bool = False,
+        control_reset: bool = False,
     ) -> None:
-        dt = dt.for_resource(self)
-        ports = [
-            "clk : in std_logic",
-            "en : in std_logic",
-        ]
-        if (
-            include_schedule_counter
-            and self._memory_type == "RAM"
-            and not external_schedule_counter
-        ):
-            ports.insert(1, "rst : in std_logic")
-        elif include_schedule_counter:
-            ports.append(f"schedule_cnt : in {schedule_time_type(self.schedule_time)}")
-        ports += [f"{port} : in {vhdl_type}" for port, vhdl_type in control_ports]
-        ports += [
-            f"p_{port_number}_in : in {dt.type_str}"
-            for port_number in range(self.input_count)
-        ]
-        ports += [
-            f"p_{port_number}_out : out {dt.type_str}"
-            for port_number in range(self.output_count)
-        ]
+        from b_asic.code_printer.vhdl import memory_storage  # noqa: PLC0415
+
+        ports = memory_storage.ports(
+            self,
+            dt.for_resource(self),
+            self._memory_type != "RAM" or external_schedule_counter,
+            std_logic_vector,
+            control_ports,
+            not include_schedule_counter,
+            control_reset,
+        )
         common.component_declaration(f, self.entity_name, ports=ports, indent=indent)
         common.blank(f)
 
@@ -1134,6 +1112,7 @@ class Memory(Resource):
         include_schedule_counter: bool = True,
         schedule_counter: str = "schedule_cnt",
         external_schedule_counter: bool = True,
+        data_suffix: str = "",
     ) -> None:
         port_mappings = [
             "clk => clk",
@@ -1149,11 +1128,11 @@ class Memory(Resource):
             port_mappings.append(f"schedule_cnt => {schedule_counter}")
         port_mappings += [f"{port} => {signal}" for port, signal in control_ports]
         port_mappings += [
-            f"p_{port_number}_in => {self.entity_name}_{port_number}_in"
+            f"p_{port_number}_in => {self.entity_name}_{port_number}_in{data_suffix}"
             for port_number in range(self.input_count)
         ]
         port_mappings += [
-            f"p_{port_number}_out => {self.entity_name}_{port_number}_out"
+            f"p_{port_number}_out => {self.entity_name}_{port_number}_out{data_suffix}"
             for port_number in range(self.output_count)
         ]
 
@@ -1424,25 +1403,17 @@ of :class:`~b_asic.architecture.ProcessingElement`
             )
 
     def write_component_declaration(
-        self, f: TextIO, dt: _VhdlDataType, indent: int = 1
+        self,
+        f: TextIO,
+        dt: _VhdlDataType,
+        indent: int = 1,
+        *,
+        enable_pin: bool = True,
+        streams=None,
     ) -> None:
-        from b_asic.code_printer.vhdl import memory_io  # noqa: PLC0415
+        from b_asic.code_printer.vhdl import top_level  # noqa: PLC0415
 
-        ports = ["clk : in std_logic", "rst : in std_logic", "en : in std_logic"]
-
-        inputs = [pe for pe in self.processing_elements if pe.operation_type == Input]
-        for pe in inputs:
-            ports.extend(dt.for_resource(pe).get_input_port_declaration(pe.entity_name))
-
-        outputs = [pe for pe in self.processing_elements if pe.operation_type == Output]
-        for pe in outputs:
-            ports.extend(
-                dt.for_resource(pe).get_output_port_declaration(pe.entity_name)
-            )
-
-        for pe in self.processing_elements:
-            ports.extend(memory_io.ports(pe, dt, pe.entity_name))
-
+        ports = top_level.port_declarations(self, dt, enable_pin, streams)
         common.component_declaration(f, self.entity_name, ports=ports, indent=indent)
 
     def write_signal_declarations(
@@ -1468,43 +1439,19 @@ of :class:`~b_asic.architecture.ProcessingElement`
         common.blank(f)
 
     def write_component_instantiation(
-        self, f: TextIO, dt: _VhdlDataType, indent: int = 1, enable_pin: bool = True
+        self,
+        f: TextIO,
+        dt: _VhdlDataType,
+        indent: int = 1,
+        enable_pin: bool = True,
+        *,
+        streams=None,
     ) -> None:
-        from b_asic.code_printer.vhdl import memory_io  # noqa: PLC0415
+        from b_asic.code_printer.vhdl import top_level  # noqa: PLC0415
 
-        port_mappings = ["clk => tb_clk", "rst => tb_rst"]
-        if enable_pin:
-            port_mappings.append("en => tb_en")
-        inputs = [pe for pe in self.processing_elements if pe.operation_type == Input]
-        for pe in inputs:
-            if dt.for_resource(pe).is_complex:
-                port_mappings.append(
-                    f"{pe.entity_name}_0_in_re => tb_{pe.entity_name}_0_in_re"
-                )
-                port_mappings.append(
-                    f"{pe.entity_name}_0_in_im => tb_{pe.entity_name}_0_in_im"
-                )
-            else:
-                port_mappings.append(
-                    f"{pe.entity_name}_0_in => tb_{pe.entity_name}_0_in"
-                )
-        outputs = [pe for pe in self.processing_elements if pe.operation_type == Output]
-        for pe in outputs:
-            if dt.for_resource(pe).is_complex:
-                port_mappings.append(
-                    f"{pe.entity_name}_0_out_re => tb_{pe.entity_name}_0_out_re"
-                )
-                port_mappings.append(
-                    f"{pe.entity_name}_0_out_im => tb_{pe.entity_name}_0_out_im"
-                )
-            else:
-                port_mappings.append(
-                    f"{pe.entity_name}_0_out => tb_{pe.entity_name}_0_out"
-                )
-        for pe in self.processing_elements:
-            for port in memory_io.ports(pe, dt, pe.entity_name):
-                name = port.split(":")[0].strip()
-                port_mappings.append(f"{name} => tb_{name}")
+        ports = top_level.port_declarations(self, dt, enable_pin, streams)
+        names = [port.split(" : ", 1)[0] for port in ports]
+        port_mappings = [f"{name} => tb_{name}" for name in names]
         common.component_instantiation(
             f,
             f"{self.entity_name}_inst",

@@ -13,9 +13,9 @@ entity mem0 is
     port (
         clk : in std_logic;
         en : in std_logic;
-        ctrl_write_adr_0 : in unsigned(1 downto 0);
+        ctrl_write_adr_0 : in unsigned(0 downto 0);
         ctrl_write_en_0 : in std_logic;
-        ctrl_read_adr_0 : in unsigned(1 downto 0);
+        ctrl_read_adr_0 : in unsigned(0 downto 0);
         ctrl_forward : in std_logic;
         p_0_in : in signed(15 downto 0);
         p_0_out : out signed(15 downto 0)
@@ -30,9 +30,9 @@ architecture rtl of mem0 is
 
     -- Memory address generation
     signal read_port_0 : signed(15 downto 0);
-    signal read_adr_0 : unsigned(1 downto 0);
+    signal read_adr_0 : unsigned(0 downto 0);
     signal write_port_0 : signed(15 downto 0);
-    signal write_adr_0 : unsigned(1 downto 0);
+    signal write_adr_0 : unsigned(0 downto 0);
     signal write_en_0 : std_logic;
 
     -- Type conversion for interface

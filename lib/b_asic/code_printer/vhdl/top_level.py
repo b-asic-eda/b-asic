@@ -6,7 +6,13 @@ from itertools import product
 from typing import TYPE_CHECKING, TextIO
 
 from b_asic.code_printer.util import selector_bits
-from b_asic.code_printer.vhdl import common, control, memory_io, streaming
+from b_asic.code_printer.vhdl import (
+    common,
+    control,
+    memory_io,
+    memory_storage,
+    streaming,
+)
 from b_asic.code_printer.vhdl.control import unique_sources as _unique_sources
 from b_asic.data_type import _VhdlDataType
 from b_asic.process import MemoryOutputPort
@@ -74,6 +80,8 @@ def architecture(
     streams: list[streaming.Endpoint] | None = None,
     external_schedule_counter: bool = True,
     compress_control_columns: bool = True,
+    std_logic_vector: bool = False,
+    local_reset_units: frozenset[str] = frozenset(),
 ) -> None:
     controls = controls or {}
     unfolded = arch.memory_schedule_time != arch.schedule_time
@@ -93,6 +101,7 @@ def architecture(
         pe.write_component_declaration(
             f,
             dt,
+            control_reset=pe.entity_name in local_reset_units,
             control_ports=[
                 (item.port, item.vhdl_type) for item in controls.get(pe.entity_name, [])
             ],
@@ -101,6 +110,8 @@ def architecture(
         mem.write_component_declaration(
             f,
             dt,
+            control_reset=mem.entity_name in local_reset_units,
+            std_logic_vector=std_logic_vector,
             include_schedule_counter=mem.entity_name not in controls,
             external_schedule_counter=external_schedule_counter,
             control_ports=[
@@ -110,6 +121,22 @@ def architecture(
         )
     common.write(f, 1, "-- Component interconnect and schedule counter signals")
     arch.write_signal_declarations(f, dt)
+    packed_memories = {}
+    if std_logic_vector:
+        for mem in arch.memories:
+            fmt = dt.for_resource(mem)
+            packed_type = memory_storage.word_type(fmt, True)
+            if fmt.type_str == packed_type:
+                continue
+            packed_memories[mem.entity_name] = fmt
+            for direction, count in (
+                ("in", mem.input_count),
+                ("out", mem.output_count),
+            ):
+                for port in range(count):
+                    common.signal_declaration(
+                        f, f"{mem.entity_name}_{port}_{direction}_packed", packed_type
+                    )
     if streams:
         streaming.declarations(f, streams, dt)
     pe_mux_info, mem_mux_info = _collect_mux_info(arch)
@@ -199,7 +226,8 @@ def architecture(
             control_ports=[
                 (item.port, control.port_signal(item))
                 for item in controls.get(pe.entity_name, [])
-            ],
+            ]
+            + ([("rst", "rst")] if pe.entity_name in local_reset_units else []),
         )
     for mem in arch.memories:
         mem.write_component_instantiation(
@@ -208,11 +236,20 @@ def architecture(
             include_schedule_counter=mem.entity_name not in controls,
             external_schedule_counter=external_schedule_counter,
             schedule_counter=memory_counter,
+            data_suffix="_packed" if mem.entity_name in packed_memories else "",
             control_ports=[
                 (item.port, control.port_signal(item))
                 for item in controls.get(mem.entity_name, [])
-            ],
+            ]
+            + (
+                [("rst", "rst")]
+                if mem.entity_name in local_reset_units
+                and (external_schedule_counter or mem._memory_type != "RAM")
+                else []
+            ),
         )
+        if mem.entity_name in packed_memories:
+            _write_packed_memory_connections(f, mem, packed_memories[mem.entity_name])
 
     _write_schedule_counter(f, arch, en_sig, enable_pin or bool(streams))
     if unfolded:
@@ -240,11 +277,32 @@ def architecture(
         common.blank(f)
 
     for table in local_tables:
-        table.statements(f, en_sig, memory_counter)
+        table.statements(f, en_sig, memory_counter, reset=True)
 
     _write_interconnect(f, dt, pe_mux_info, mem_mux_info, arch)
 
     common.write(f, 0, "end architecture rtl;")
+
+
+def _write_packed_memory_connections(f, memory, dt):
+    """Preserve raw bits at the memory boundary (real low, imaginary high)."""
+    for port in range(memory.input_count):
+        name = f"{memory.entity_name}_{port}_in"
+        if dt.is_complex:
+            re = dt.scalar_to_bits(f"{name}.re")
+            im = dt.scalar_to_bits(f"{name}.im")
+            value = f"{im} & {re}"
+        else:
+            value = dt.scalar_to_bits(name)
+        common.write(f, 1, f"{name}_packed <= {value};")
+    for port in range(memory.output_count):
+        name = f"{memory.entity_name}_{port}_out"
+        for index, field in enumerate((".re", ".im") if dt.is_complex else ("",)):
+            bits = f"{name}_packed"
+            if dt.is_complex:
+                bits += f"({(index + 1) * dt.bits - 1} downto {index * dt.bits})"
+            value = dt.scalar_from_bits(bits)
+            common.write(f, 1, f"{name}{field} <= {value};")
 
 
 def _collect_mux_info(arch: "Architecture") -> tuple[list[tuple], list[tuple]]:

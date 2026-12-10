@@ -15,14 +15,6 @@ from b_asic.resources import ProcessCollection
 from b_asic.special_operations import Input, Output
 
 
-@pytest.fixture
-def mux_assigner():
-    """Skip CP cases if CPMpy or its default native solver cannot be imported."""
-    pytest.importorskip("cpmpy", exc_type=ImportError)
-    pytest.importorskip("ortools.sat.python.cp_model", exc_type=ImportError)
-    return _cp_min_mux
-
-
 def _problem(read_times=(1, 2)):
     sources = [Input(), Input()]
     outputs = [Output(source) for source in sources]
@@ -72,12 +64,10 @@ def _architecture(groups, memories, direct, pe_x, mem_x, max_pes, max_mems):
 @pytest.mark.parametrize(
     ("total_ports", "expected_cost", "expected_memories"), [(1, 4, 2), (2, 2, 1)]
 )
-def test_mux_memory_port_capacity(
-    mux_assigner, total_ports, expected_cost, expected_memories
-):
+def test_mux_memory_port_capacity(total_ports, expected_cost, expected_memories):
     groups, memories, direct = _problem()
     max_pes = {"in": 1, "out": 1}
-    pe_x, mem_x = mux_assigner(
+    pe_x, mem_x = _cp_min_mux(
         groups, memories, max_pes, 2, direct, memory_total_ports=total_ports
     )
     arch = _architecture(groups, memories, direct, pe_x, mem_x, max_pes, 2)
@@ -85,36 +75,36 @@ def test_mux_memory_port_capacity(
     assert arch.get_multiplexer_input_count() == expected_cost
 
 
-def test_mux_single_port_insufficient_memories(mux_assigner):
+def test_mux_single_port_insufficient_memories():
     groups, memories, direct = _problem()
     with pytest.raises(ValueError, match="Insufficient resources"):
-        mux_assigner(
+        _cp_min_mux(
             groups, memories, {"in": 1, "out": 1}, 1, direct, memory_total_ports=1
         )
 
 
-def test_mux_mux_bound_combines_direct_and_memory_sources(mux_assigner):
+def test_mux_mux_bound_combines_direct_and_memory_sources():
     groups, memories, direct = _problem(read_times=(2, 1))
     max_pes = {"in": 1, "out": 1}
     with pytest.raises(
         ValueError, match=r"Solution could not be found|No feasible assignment"
     ):
-        mux_assigner(groups, memories, max_pes, 1, direct, max_mux_size=1)
-    pe_x, mem_x = mux_assigner(groups, memories, max_pes, 1, direct, max_mux_size=2)
+        _cp_min_mux(groups, memories, max_pes, 1, direct, max_mux_size=1)
+    pe_x, mem_x = _cp_min_mux(groups, memories, max_pes, 1, direct, max_mux_size=2)
     arch = _architecture(groups, memories, direct, pe_x, mem_x, max_pes, 1)
     assert arch.get_multiplexer_input_count() == 3
 
 
-def test_mux_direct_only_and_empty_memories(mux_assigner):
+def test_mux_direct_only_and_empty_memories():
     groups, memories, direct = _problem(read_times=(0, 1))
     max_pes = {"in": 1, "out": 1}
-    pe_x, mem_x = mux_assigner(groups, memories, max_pes, 0, direct, max_mux_size=1)
+    pe_x, mem_x = _cp_min_mux(groups, memories, max_pes, 0, direct, max_mux_size=1)
     arch = _architecture(groups, memories, direct, pe_x, mem_x, max_pes, 0)
     assert not mem_x
     assert arch.get_multiplexer_input_count() == 1
 
 
-def test_mux_chained_memory_connections(mux_assigner):
+def test_mux_chained_memory_connections():
     groups, _, _ = _problem()
     source = next(iter(groups["in"]))
     dest = next(iter(groups["out"]))
@@ -132,7 +122,7 @@ def test_mux_chained_memory_connections(mux_assigner):
     ).split_into_chains()
     direct = ProcessCollection([], 4)
     max_pes = {"in": 1, "out": 1}
-    pe_x, mem_x = mux_assigner(groups, memories, max_pes, 2, direct)
+    pe_x, mem_x = _cp_min_mux(groups, memories, max_pes, 2, direct)
     arch = _architecture(groups, memories, direct, pe_x, mem_x, max_pes, 2)
     assert arch.get_multiplexer_input_count() == 3
 
@@ -149,7 +139,7 @@ def test_cp_rejects_pulp_solver_before_building_model():
 @pytest.mark.parametrize("read_times", [(1, 2), (0, 1)])
 @pytest.mark.parametrize("total_ports", [1, 2])
 @pytest.mark.parametrize("interrupted", [False, True])
-def test_public_cp_solver_instance(mux_assigner, read_times, total_ports, interrupted):
+def test_public_cp_solver_instance(read_times, total_ports, interrupted):
     from cpmpy.solvers import CPM_ortools
 
     groups, memories, direct = _problem(read_times)
@@ -195,14 +185,14 @@ def test_public_cp_solver_instance(mux_assigner, read_times, total_ports, interr
 
 
 @pytest.mark.parametrize("total_ports", [1, 2])
-def test_cp_named_solver_options(mux_assigner, total_ports):
+def test_cp_named_solver_options(total_ports):
     from cpmpy.solvers import CPM_ortools
 
     groups, memories, direct = _problem()
     with patch.object(
         CPM_ortools, "solve", autospec=True, side_effect=CPM_ortools.solve
     ) as solve:
-        pe_x, mem_x = mux_assigner(
+        pe_x, mem_x = _cp_min_mux(
             groups,
             memories,
             {"in": 1, "out": 1},
@@ -228,10 +218,7 @@ def test_cp_named_solver_options(mux_assigner, total_ports):
     ("strategy", "expected_cost"),
     [("ilp_min_mux", 18), ("cp_min_mux", 18)],
 )
-def test_public_mux_strategy_cost(strategy, expected_cost, request):
-    if strategy == "cp_min_mux":
-        request.getfixturevalue("mux_assigner")
-
+def test_public_mux_strategy_cost(strategy, expected_cost):
     from b_asic.list_schedulers import HybridScheduler
     from b_asic.schedule import Schedule
     from b_asic.sfg_generators import radix_2_dif_fft
@@ -260,18 +247,18 @@ def test_public_mux_strategy_cost(strategy, expected_cost, request):
     assert arch.get_multiplexer_input_count() == expected_cost
 
 
-def test_mux_zero_duration_isolated_processes(mux_assigner):
+def test_mux_zero_duration_isolated_processes():
     sources = [Input(), Input()]
     for source in sources:
         source.execution_time = 0
     group = ProcessCollection([OperatorProcess(0, source) for source in sources], 4)
     empty = ProcessCollection([], 4)
-    pe_x, mem_x = mux_assigner({"in": group}, empty, {"in": 2}, 0, empty)
+    pe_x, mem_x = _cp_min_mux({"in": group}, empty, {"in": 2}, 0, empty)
     assert all(sum(colors.values()) == 1 for colors in pe_x["in"].values())
     assert not mem_x
 
 
-def test_mux_periodic_memory_self_conflict(mux_assigner):
+def test_mux_periodic_memory_self_conflict():
     groups, _, direct = _problem()
     source = next(iter(groups["in"]))
     dest = next(iter(groups["out"]))
@@ -280,12 +267,12 @@ def test_mux_periodic_memory_self_conflict(mux_assigner):
         4,
     )
     with pytest.raises(ValueError, match="Cannot read and write in same cycle"):
-        mux_assigner(
+        _cp_min_mux(
             groups, memories, {"in": 1, "out": 1}, 2, direct, memory_total_ports=1
         )
 
 
-def test_mux_periodic_pe_conflicts(mux_assigner):
+def test_mux_periodic_pe_conflicts():
     sources = [Input(), Input()]
     for source in sources:
         source.execution_time = 2
@@ -294,8 +281,8 @@ def test_mux_periodic_pe_conflicts(mux_assigner):
         4,
     )
     empty = ProcessCollection([], 4)
-    pe_x, _ = mux_assigner({"in": group}, empty, {"in": 2}, 0, empty)
+    pe_x, _ = _cp_min_mux({"in": group}, empty, {"in": 2}, 0, empty)
     first, second = group
     assert pe_x["in"][first] != pe_x["in"][second]
     with pytest.raises(ValueError, match="Insufficient resources"):
-        mux_assigner({"in": group}, empty, {"in": 1}, 0, empty)
+        _cp_min_mux({"in": group}, empty, {"in": 1}, 0, empty)

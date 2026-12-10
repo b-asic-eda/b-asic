@@ -415,6 +415,20 @@ class _VhdlDataType(DataType):
             return self.type_str
         return self._real_type_str(self.is_signed, self.vhdl_2008)
 
+    def scalar_to_bits(self, value: str) -> str:
+        """Reinterpret one data component as an unscaled bit vector."""
+        return f"to_slv({value})" if self.vhdl_2008 else f"std_logic_vector({value})"
+
+    def scalar_from_bits(self, value: str) -> str:
+        """Restore the component's type and binary point without requantizing."""
+        if self.vhdl_2008:
+            if self.num_repr == NumRepresentation.FLOATING_POINT:
+                return f"to_float({value}, {self.exp_bits}, {self.man_bits})"
+            function = "to_sfixed" if self.is_signed else "to_ufixed"
+            return f"{function}({value}, {self.high}, {self.low})"
+        scalar_type = self.scalar_type_str.split("(", 1)[0]
+        return f"{scalar_type}({value})"
+
     @property
     def slv_type_str(self) -> str:
         return f"std_logic_vector({self.bits - 1} downto 0)"
