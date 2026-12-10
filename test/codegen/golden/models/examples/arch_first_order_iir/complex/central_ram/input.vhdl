@@ -27,9 +27,6 @@ architecture rtl of input is
     -- Pipeline, operand, and control signals
 
     -- Arithmetic core signals
-    signal res_arith_0_re, res_arith_0_im : signed(7 downto 0);
-    signal res_quant_0_re, res_quant_0_im : signed(7 downto 0);
-    signal res_overflow_0_re, res_overflow_0_im : signed(7 downto 0);
     signal res_overflow_0 : complex;
 
 begin
@@ -38,16 +35,6 @@ begin
     p_0_out <= res_overflow_0;
 
     -- Arithmetic core
-    res_arith_0_re <= resize(signed(p_0_in_re), 8);
-    res_arith_0_im <= resize(signed(p_0_in_im), 8);
-
-    -- Quantization of out0: truncation, no fractional bits removed
-    res_quant_0_re <= res_arith_0_re(7 downto 0);
-    res_quant_0_im <= res_arith_0_im(7 downto 0);
-
-    -- Overflow handling of out0: wrapping
-    res_overflow_0_re <= res_quant_0_re(7 downto 0);
-    res_overflow_0_im <= res_quant_0_im(7 downto 0);
-    res_overflow_0 <= (re => res_overflow_0_re, im => res_overflow_0_im);
+    res_overflow_0 <= (re => signed(p_0_in_re), im => signed(p_0_in_im));
 
 end architecture rtl;

@@ -7,9 +7,10 @@ from b_asic.code_printer import VhdlPrinter
 from b_asic.core_operations import MADS, Reciprocal
 from b_asic.data_type import DataType
 from b_asic.process import OperatorProcess
-from b_asic.quantization import OverflowMode
+from b_asic.quantization import OverflowMode, QuantizationMode
 from b_asic.resources import ProcessCollection
 from test.unit.test_multiport_codegen import simulate
+from test.unit.test_vhdl_sign_order_operations import check_operation
 
 
 def render(ops, dt):
@@ -100,3 +101,41 @@ def test_reciprocal_wide_numerator(tmp_path, signed):
     if signed:
         vectors.extend([(0, (-65536,), -65536), (0, (-1,), -65536)])
     check_vectors(tmp_path, rtl, dt, vectors)
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [
+        (QuantizationMode.TRUNCATION, (-6, -4, 5, 2)),
+        (QuantizationMode.MAGNITUDE_TRUNCATION, (-5, -4, 5, 2)),
+        (QuantizationMode.UNBIASED_MAGNITUDE_TRUNCATION, (-5, -4, 5, 2)),
+        (QuantizationMode.ROUNDING, (-5, -4, 5, 3)),
+        (QuantizationMode.UNBIASED_ROUNDING, (-5, -4, 5, 3)),
+        (QuantizationMode.JAMMING, (-5, -3, 5, 3)),
+        (QuantizationMode.UNBIASED_JAMMING, (-5, -4, 5, 3)),
+    ],
+)
+def test_reciprocal_quantization(tmp_path, mode, expected):
+    dt = DataType((2, 2), quantization_mode=mode)
+    vectors = [(0, (x,), y) for x, y in zip((-3, -4, 3, 6), expected, strict=True)]
+    check_vectors(
+        tmp_path,
+        render([Reciprocal(latency=0, execution_time=1)], dt),
+        dt,
+        [*vectors, (0, (0,), 0)],
+    )
+
+
+@pytest.mark.parametrize(
+    ("wl", "mode", "cases"),
+    [
+        ((2, 2), QuantizationMode.TRUNCATION, [([-3], [-6]), ([-4], [-4])]),
+        ((4, -1), QuantizationMode.TRUNCATION, [([-1], [-1]), ([1], [0])]),
+        ((4, 0), QuantizationMode.ROUNDING, [([2], [1]), ([-2], [0])]),
+        ((4, 0), QuantizationMode.UNBIASED_ROUNDING, [([2], [0]), ([-2], [0])]),
+    ],
+)
+def test_fixed_pkg_reciprocal(tmp_path, wl, mode, cases):
+    check_operation(
+        tmp_path, Reciprocal, DataType(wl, quantization_mode=mode), True, cases
+    )

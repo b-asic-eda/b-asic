@@ -7,6 +7,7 @@ from b_asic.architecture import ProcessingElement
 from b_asic.code_printer import VhdlPrinter
 from b_asic.data_type import DataType, NumRepresentation
 from b_asic.process import OperatorProcess
+from b_asic.quantization import OverflowMode, QuantizationMode
 from b_asic.resources import ProcessCollection
 from test.unit.test_multiport_codegen import simulate
 
@@ -24,6 +25,125 @@ def write_pe(tmp_path, printer, pe):
     filename = f"{pe.entity_name}.vhdl"
     (tmp_path / filename).write_text(printer.print_ProcessingElement(pe))
     return filename
+
+
+@pytest.mark.vhdl
+@pytest.mark.parametrize("package", [False, True])
+@pytest.mark.parametrize("complex_data", [False, True])
+@pytest.mark.parametrize(
+    ("input_wl", "wl", "output_wl", "signed", "overflow", "samples"),
+    [
+        (
+            (1, 7),
+            (1, 15),
+            (1, 15),
+            True,
+            OverflowMode.WRAPPING,
+            [(64, 0x4000), (-64, -0x4000)],
+        ),
+        (
+            (1, 7),
+            (2, 8),
+            (2, 7),
+            False,
+            OverflowMode.WRAPPING,
+            [(192, 192), (255, 255)],
+        ),
+        # Drop two fractional bits towards zero, then wrap to four signed bits.
+        ((4, 4), (2, 2), (2, 2), True, OverflowMode.WRAPPING, [(-7, -1), (36, -7)]),
+        # Exercise both saturation rails beyond the VHDL integer range.
+        (
+            (42, 0),
+            (40, 0),
+            (36, 0),
+            True,
+            OverflowMode.SATURATION,
+            [(1 << 40, (1 << 35) - 1), (-(1 << 40), -(1 << 35)), (-3, -3)],
+        ),
+        (
+            (34, 0),
+            (32, 0),
+            (32, 0),
+            False,
+            OverflowMode.SATURATION,
+            [(1 << 32, (1 << 32) - 1), (5, 5)],
+        ),
+    ],
+)
+def test_fixed_point_io_values(
+    tmp_path, package, complex_data, input_wl, wl, output_wl, signed, overflow, samples
+):
+    dt = DataType(
+        wl,
+        input_wl=input_wl,
+        output_wl=output_wl,
+        is_signed=signed,
+        is_complex=complex_data,
+        overflow_mode=overflow,
+        quantization_mode=QuantizationMode.UNBIASED_MAGNITUDE_TRUNCATION,
+    )
+    printer = VhdlPrinter(dt, vhdl_2008=package)
+    source = Input()
+    files = []
+    if complex_data:
+        (tmp_path / "types.vhdl").write_text(printer.print_types())
+        files.append("types.vhdl")
+    files.append(write_pe(tmp_path, printer, make_pe([(0, source)], "reader")))
+    files.append(write_pe(tmp_path, printer, make_pe([(0, Output(source))], "writer")))
+    parts = ["_re", "_im"] if complex_data else [""]
+    declarations, reader_ports, writer_ports, checks = [], [], [], []
+    for part in parts:
+        declarations.extend(
+            [
+                f"signal stimulus{part} : std_logic_vector({dt.input_bits - 1} downto 0);",
+                f"signal result{part} : std_logic_vector({dt.output_bits - 1} downto 0);",
+            ]
+        )
+        reader_ports.append(f"p_0_in{part} => stimulus{part}")
+        writer_ports.append(f"p_0_out{part} => result{part}")
+    for i in range(len(samples)):
+        assertions = []
+        for offset, part in enumerate(parts):
+            raw, expected = samples[(i + offset) % len(samples)]
+            checks.append(
+                f'stimulus{part} <= "{raw % (1 << dt.input_bits):0{dt.input_bits}b}";'
+            )
+            assertions.append(
+                f'assert result{part} = "{expected % (1 << dt.output_bits):0{dt.output_bits}b}" severity failure;'
+            )
+        checks.extend(["wait for 1 ns;", *assertions])
+    simulate(
+        tmp_path,
+        files,
+        f"""
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+use ieee.fixed_pkg.all;
+{"use work.types.all;" if complex_data else ""}
+entity tb is end;
+architecture sim of tb is
+    signal sample : {printer._dt.type_str};
+    {chr(10).join(declarations)}
+begin
+    reader : entity work.reader port map (clk => '0', en => '1', schedule_cnt => "000",
+        p_0_out => sample, {", ".join(reader_ports)});
+    writer : entity work.writer port map (clk => '0', en => '1', schedule_cnt => "000",
+        p_0_in => sample, {", ".join(writer_ports)});
+    process begin
+        {chr(10).join(checks)}
+        report "PASS"; wait;
+    end process;
+end;
+""",
+    )
+
+
+@pytest.mark.parametrize("output_wl", [(2, 9), (4, 7), (1, 8)])
+def test_fixed_point_output_rejects_widening(output_wl):
+    printer = VhdlPrinter(DataType((2, 7), output_wl=output_wl))
+    with pytest.raises(ValueError, match="Fixed-point output word length"):
+        printer.print_ProcessingElement(make_pe([(0, Output(Input()))], "writer"))
 
 
 @pytest.mark.vhdl

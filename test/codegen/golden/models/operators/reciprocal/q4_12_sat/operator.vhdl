@@ -28,7 +28,7 @@ architecture rtl of operator is
 
     -- Arithmetic core signals
     constant unity : signed(25 downto 0) := (24 => '1', others => '0');
-    signal res_arith_0 : signed(25 downto 0);
+    signal denominator, quotient, res_arith_0 : signed(25 downto 0);
     signal res_quant_0 : signed(25 downto 0);
     signal res_overflow_0 : signed(15 downto 0);
     signal pos_overflow_0, neg_overflow_0 : std_logic;
@@ -49,7 +49,9 @@ begin
     p_0_out <= res_overflow_0_reg_0;
 
     -- Arithmetic core
-    res_arith_0 <= unity / op_0 when op_0 /= 0 else (others => '0');
+    denominator <= resize(op_0, 26);
+    quotient <= unity / denominator when denominator /= 0 else (others => '0');
+    res_arith_0 <= quotient;
 
     -- Quantization of out0: magnitude truncation, no fractional bits removed
     res_quant_0 <= res_arith_0(25 downto 0);
@@ -57,6 +59,6 @@ begin
     -- Overflow handling of out0: saturation
     pos_overflow_0 <= '1' when res_quant_0(25 downto 16) /= (9 downto 0 => res_quant_0(15)) and res_quant_0(25) = '0' else '0';
     neg_overflow_0 <= '1' when res_quant_0(25 downto 16) /= (9 downto 0 => res_quant_0(15)) and res_quant_0(25) = '1' else '0';
-    res_overflow_0 <= to_signed(32767, 16) when pos_overflow_0 = '1' else to_signed(-32768, 16) when neg_overflow_0 = '1' else res_quant_0(15 downto 0);
+    res_overflow_0 <= (15 => '0', others => '1') when pos_overflow_0 = '1' else (15 => '1', others => '0') when neg_overflow_0 = '1' else res_quant_0(15 downto 0);
 
 end architecture rtl;

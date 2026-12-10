@@ -57,6 +57,6 @@ begin
     -- Overflow handling of out0: saturation
     pos_overflow_0 <= '1' when res_quant_0(19 downto 16) /= (3 downto 0 => res_quant_0(15)) and res_quant_0(19) = '0' else '0';
     neg_overflow_0 <= '1' when res_quant_0(19 downto 16) /= (3 downto 0 => res_quant_0(15)) and res_quant_0(19) = '1' else '0';
-    res_overflow_0 <= to_signed(32767, 16) when pos_overflow_0 = '1' else to_signed(-32768, 16) when neg_overflow_0 = '1' else res_quant_0(15 downto 0);
+    res_overflow_0 <= (15 => '0', others => '1') when pos_overflow_0 = '1' else (15 => '1', others => '0') when neg_overflow_0 = '1' else res_quant_0(15 downto 0);
 
 end architecture rtl;

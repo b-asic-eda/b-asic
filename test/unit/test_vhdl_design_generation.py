@@ -130,7 +130,7 @@ def test_design_name_collisions(tmp_path, arch_simple):
 
 def test_render_failure_preserves_existing_design(tmp_path, arch_simple, monkeypatch):
     printer = VhdlPrinter(DataType(8))
-    printer.print(arch_simple, path=tmp_path, ip_xact=True)
+    printer.print(arch_simple, path=tmp_path, ip_xact="2014")
     saved = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
 
     def fail(*args, **kwargs):
@@ -138,5 +138,5 @@ def test_render_failure_preserves_existing_design(tmp_path, arch_simple, monkeyp
 
     monkeypatch.setattr(printer, "print_ip_xact", fail)
     with pytest.raises(ValueError, match="metadata rendering failed"):
-        printer.print(arch_simple, path=tmp_path, ip_xact=True, vhdl_ls=True)
+        printer.print(arch_simple, path=tmp_path, ip_xact="2014", vhdl_ls=True)
     assert saved == {path.name: path.read_bytes() for path in tmp_path.iterdir()}

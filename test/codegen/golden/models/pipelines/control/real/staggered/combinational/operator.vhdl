@@ -158,7 +158,7 @@ begin
     -- Overflow handling of scaled_out0: saturation
     pos_overflow_scaled_out0 <= '1' when res_quant_scaled_out0(16 downto 16) /= (0 downto 0 => res_quant_scaled_out0(15)) and res_quant_scaled_out0(16) = '0' else '0';
     neg_overflow_scaled_out0 <= '1' when res_quant_scaled_out0(16 downto 16) /= (0 downto 0 => res_quant_scaled_out0(15)) and res_quant_scaled_out0(16) = '1' else '0';
-    res_overflow_scaled_out0 <= to_signed(32767, 16) when pos_overflow_scaled_out0 = '1' else to_signed(-32768, 16) when neg_overflow_scaled_out0 = '1' else res_quant_scaled_out0(15 downto 0);
+    res_overflow_scaled_out0 <= (15 => '0', others => '1') when pos_overflow_scaled_out0 = '1' else (15 => '1', others => '0') when neg_overflow_scaled_out0 = '1' else res_quant_scaled_out0(15 downto 0);
     res_arith_scaled_out0_unshifted <= tmp_res_shifted;
 
     -- Quantization of scaled_out0_unshifted: magnitude truncation, no fractional bits removed
@@ -167,7 +167,7 @@ begin
     -- Overflow handling of scaled_out0_unshifted: saturation
     pos_overflow_scaled_out0_unshifted <= '1' when res_quant_scaled_out0_unshifted(16 downto 16) /= (0 downto 0 => res_quant_scaled_out0_unshifted(15)) and res_quant_scaled_out0_unshifted(16) = '0' else '0';
     neg_overflow_scaled_out0_unshifted <= '1' when res_quant_scaled_out0_unshifted(16 downto 16) /= (0 downto 0 => res_quant_scaled_out0_unshifted(15)) and res_quant_scaled_out0_unshifted(16) = '1' else '0';
-    res_overflow_scaled_out0_unshifted <= to_signed(32767, 16) when pos_overflow_scaled_out0_unshifted = '1' else to_signed(-32768, 16) when neg_overflow_scaled_out0_unshifted = '1' else res_quant_scaled_out0_unshifted(15 downto 0);
+    res_overflow_scaled_out0_unshifted <= (15 => '0', others => '1') when pos_overflow_scaled_out0_unshifted = '1' else (15 => '1', others => '0') when neg_overflow_scaled_out0_unshifted = '1' else res_quant_scaled_out0_unshifted(15 downto 0);
 
     -- Select scaled out0
     scaled_scaled_out0 <= res_overflow_scaled_out0_unshifted when out0_scale = 0 else res_overflow_scaled_out0;

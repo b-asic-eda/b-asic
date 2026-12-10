@@ -28,7 +28,8 @@ architecture rtl of operator is
 
     -- Arithmetic core signals
     constant unity : signed(15 downto 0) := (14 => '1', others => '0');
-    signal res_arith_0 : signed(15 downto 0);
+    signal denominator, quotient, res_arith_0 : signed(15 downto 0);
+    signal dividend : signed(15 downto 0);
     signal res_quant_0 : signed(15 downto 0);
     signal res_overflow_0 : signed(7 downto 0);
 
@@ -48,7 +49,10 @@ begin
     p_0_out <= res_overflow_0_reg_0;
 
     -- Arithmetic core
-    res_arith_0 <= unity / op_0 when op_0 /= 0 else (others => '0');
+    denominator <= resize(op_0, 16);
+    dividend <= unity - 1 when denominator < 0 else unity;
+    quotient <= dividend / denominator when denominator /= 0 else (others => '0');
+    res_arith_0 <= quotient - 1 when denominator < 0 else quotient;
 
     -- Quantization of out0: truncation, no fractional bits removed
     res_quant_0 <= res_arith_0(15 downto 0);

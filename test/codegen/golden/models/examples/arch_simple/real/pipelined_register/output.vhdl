@@ -25,10 +25,10 @@ architecture rtl of output is
     signal op_0 : signed(15 downto 0);
 
     -- Arithmetic core signals
-    signal res_arith_0 : signed(15 downto 0);
-    signal res_quant_0 : signed(12 downto 0);
-    signal res_overflow_0 : signed(11 downto 0);
-    signal pos_overflow_0, neg_overflow_0 : std_logic;
+    signal res_arith_io : signed(15 downto 0);
+    signal res_quant_io : signed(12 downto 0);
+    signal res_overflow_io : signed(11 downto 0);
+    signal pos_overflow_io, neg_overflow_io : std_logic;
 
 begin
 
@@ -36,15 +36,15 @@ begin
     op_0 <= p_0_in;
 
     -- Arithmetic core
-    res_arith_0 <= op_0;
-    p_0_out <= std_logic_vector(res_overflow_0);
+    res_arith_io <= signed(std_logic_vector(op_0));
 
-    -- Quantization of out0: magnitude truncation
-    res_quant_0 <= res_arith_0(15 downto 3) + (to_signed(0, 12) & res_arith_0(15));
+    -- Quantization of io: magnitude truncation
+    res_quant_io <= res_arith_io(15 downto 3) + (to_signed(0, 12) & res_arith_io(15));
 
-    -- Overflow handling of out0: saturation
-    pos_overflow_0 <= '1' when res_quant_0(12 downto 12) /= (0 downto 0 => res_quant_0(11)) and res_quant_0(12) = '0' else '0';
-    neg_overflow_0 <= '1' when res_quant_0(12 downto 12) /= (0 downto 0 => res_quant_0(11)) and res_quant_0(12) = '1' else '0';
-    res_overflow_0 <= to_signed(2047, 12) when pos_overflow_0 = '1' else to_signed(-2048, 12) when neg_overflow_0 = '1' else res_quant_0(11 downto 0);
+    -- Overflow handling of io: saturation
+    pos_overflow_io <= '1' when res_quant_io(12 downto 12) /= (0 downto 0 => res_quant_io(11)) and res_quant_io(12) = '0' else '0';
+    neg_overflow_io <= '1' when res_quant_io(12 downto 12) /= (0 downto 0 => res_quant_io(11)) and res_quant_io(12) = '1' else '0';
+    res_overflow_io <= (11 => '0', others => '1') when pos_overflow_io = '1' else (11 => '1', others => '0') when neg_overflow_io = '1' else res_quant_io(11 downto 0);
+    p_0_out <= std_logic_vector(res_overflow_io);
 
 end architecture rtl;

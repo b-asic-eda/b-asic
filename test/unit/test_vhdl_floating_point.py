@@ -4,7 +4,15 @@ import struct
 
 import pytest
 
-from b_asic import Addition, AddSub, ComplexConjugate, CopySign, Negation, Subtraction
+from b_asic import (
+    Addition,
+    AddSub,
+    ComplexConjugate,
+    CopySign,
+    Negation,
+    ReciprocalSquareRoot,
+    Subtraction,
+)
 from b_asic.architecture import ProcessingElement
 from b_asic.code_printer import VhdlPrinter
 from b_asic.data_type import DataType, NumRepresentation
@@ -46,9 +54,23 @@ def make_printer(is_complex):
 def test_amd_backend_required(cls):
     printer = make_printer(False)
     # No AMD arithmetic or sign-copy expression should appear without the backend.
-    code = printer.print_ProcessingElement(make_pe(cls))
+    with pytest.warns(UserWarning, match=rf"{cls.__name__} .*'dut'.*empty") as warnings:
+        code = printer.print_ProcessingElement(make_pe(cls))
+    assert len(warnings) == 1
     assert "port map (" not in code
     assert "res_arith_0 <= " not in code
+
+
+def test_complex_reciprocal_sqrt_warns_unless_real_valued():
+    printer = make_printer(True)
+    pe = make_pe(ReciprocalSquareRoot)
+    with pytest.warns(UserWarning, match="ReciprocalSquareRoot .*empty"):
+        placeholder = printer.print_ProcessingElement(pe, fp_backend="amd")
+    assert "component fp_recsqrt" not in placeholder
+    pe.processes[0].operation.real_valued = True
+    rtl = printer.print_ProcessingElement(pe, fp_backend="amd")
+    assert rtl.count("s_axis_a_tdata =>") == 1
+    assert "res_arith_0_im <= (others => '0');" in rtl
 
 
 def hex_float(value):
