@@ -1,7 +1,7 @@
 LLVM Import
 ===========
 
-See :doc:`../llvm` for installation, examples, and the supported C/C++ subset.
+See :doc:`../llvm` for installation, examples, and the supported LLVM subset.
 
 .. automodule:: b_asic.llvm
    :members:

@@ -2,6 +2,7 @@
 
 import re
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -19,6 +20,7 @@ from b_asic import (
     cpp_to_sfg,
     llvm_file_to_sfg,
     llvm_to_sfg,
+    rust_to_sfg,
 )
 
 pytest.importorskip("llvmlite.binding")
@@ -45,6 +47,82 @@ define void @kernel(ptr noalias %src, ptr noalias %dst, float %gain) {
   ret void
 }
 """
+
+
+@pytest.fixture
+def rustc():
+    compiler = shutil.which("rustc")
+    if compiler is None:
+        pytest.skip("rustc is not installed")
+    return compiler
+
+
+RUST_ARRAYS = Path(__file__).resolve().parents[1] / "fixtures" / "rust_arrays.rs"
+
+
+def test_rust_inferred_memory_ports(rustc):
+    graph = rust_to_sfg(RUST_ARRAYS, "butterfly", rustc=rustc, infer_arrays=True)
+    assert graph.evaluate(3.0, 1.0) == [4.0, 2.0]
+    assert all(isinstance(op, MemoryRead) for op in graph.input_operations)
+    assert all(isinstance(op, MemoryWrite) for op in graph.output_operations)
+    assert [(op.memory_name, op.address) for op in graph.input_operations] == [
+        ("src", 0),
+        ("src", 1),
+    ]
+    assert [(op.memory_name, op.address) for op in graph.output_operations] == [
+        ("dst", 0),
+        ("dst", 1),
+    ]
+
+
+def test_rust_explicit_stream_ports(rustc):
+    graph = rust_to_sfg(
+        RUST_ARRAYS,
+        "butterfly",
+        rustc=rustc,
+        arrays={
+            "src": LLVMArray("input", 2, element_type="double", interface="stream"),
+            "dst": LLVMArray("output", 2, element_type="double", interface="stream"),
+        },
+    )
+    assert graph.evaluate(3.0, 1.0) == [4.0, 2.0]
+    assert all(type(op) is Input for op in graph.input_operations)
+    assert all(type(op) is Output for op in graph.output_operations)
+
+
+def test_rust_inferred_inout_is_external(rustc):
+    graph = rust_to_sfg(RUST_ARRAYS, "filter", rustc=rustc, infer_arrays=True)
+    assert not graph.find_by_type(Delay)
+    simulation = Simulation(graph, [[2.0, 4.0], 1.0, -1.0])
+    # Each step gets fresh history inputs; scalar return precedes array writes.
+    assert simulation.step() == [3.0, 2.0, 1.0]
+    assert simulation.step() == [5.0, 4.0, 1.0]
+
+
+def test_rust_explicit_state_retains_history(rustc):
+    graph = rust_to_sfg(
+        RUST_ARRAYS,
+        "filter",
+        rustc=rustc,
+        arrays={"history": LLVMArray("state", 2, initial_values=[1.0, -1.0])},
+    )
+    assert graph.input_count == graph.output_count == 1
+    assert len(graph.find_by_type(Delay)) == 2
+    simulation = Simulation(graph, [[2.0, 4.0, 8.0]])
+    assert [simulation.step()[0] for _ in range(3)] == [3.0, 9.0, 18.0]
+
+
+def test_rust_runtime_array_index_is_rejected(tmp_path, rustc):
+    path = tmp_path / "lookup.rs"
+    path.write_text(
+        """
+#[unsafe(no_mangle)]
+pub extern "C" fn lookup(src: &[f32; 8], index: usize) -> f32 { src[index % 8] }
+""",
+        encoding="utf-8",
+    )
+    with pytest.warns(LLVMImportWarning), pytest.raises(UnsupportedLLVMError):
+        rust_to_sfg(path, "lookup", rustc=rustc, arrays={"src": LLVMArray("input", 8)})
 
 
 @pytest.mark.parametrize("interface", ["memory", "stream"])

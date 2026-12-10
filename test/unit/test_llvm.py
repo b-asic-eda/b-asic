@@ -1,4 +1,4 @@
-"""LLVM importer validation and C/C++ compiler integration tests."""
+"""LLVM importer validation and source compiler integration tests."""
 
 import math
 import operator
@@ -22,6 +22,7 @@ from b_asic import (
     cpp_to_sfg,
     llvm_file_to_sfg,
     llvm_to_sfg,
+    rust_to_sfg,
 )
 
 pytest.importorskip("llvmlite.binding")
@@ -685,6 +686,24 @@ def test_compiler_failure(tmp_path, clang):
     path.write_text("this is invalid C", encoding="utf-8")
     with pytest.raises(RuntimeError, match="Clang failed"):
         c_to_sfg(path, clang=clang)
+
+
+def test_rust_library_to_sfg(tmp_path):
+    compiler = shutil.which("rustc")
+    if compiler is None:
+        pytest.skip("rustc is not installed")
+    path = tmp_path / "rust kernels.rs"
+    path.write_text(
+        """
+#[no_mangle]
+pub extern "C" fn kernel(x: f32, gain: f32) -> f32 { x * gain + 1.0 }
+#[no_mangle]
+pub extern "C" fn other(x: f32) -> f32 { -x }
+""",
+        encoding="utf-8",
+    )
+    graph = rust_to_sfg(path, "kernel", rustc=compiler, extra_args=["--edition=2021"])
+    assert graph.evaluate(2.0, 3.0) == 7.0
 
 
 def test_compiler_diagnostics_and_arguments(tmp_path, monkeypatch):
