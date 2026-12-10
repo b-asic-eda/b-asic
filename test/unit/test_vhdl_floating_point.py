@@ -42,11 +42,12 @@ def make_pe(cls):
     )
 
 
-def make_printer(is_complex):
+def make_printer(is_complex, vhdl_2008=False):
     return VhdlPrinter(
         DataType(
             (8, 23), num_repr=NumRepresentation.FLOATING_POINT, is_complex=is_complex
-        )
+        ),
+        vhdl_2008=vhdl_2008,
     )
 
 
@@ -82,8 +83,9 @@ def hex_float(value):
     "cls", [Addition, AddSub, Subtraction, Negation, ComplexConjugate]
 )
 @pytest.mark.parametrize("is_complex", [False, True])
-def test_floating_point_pe(tmp_path, cls, is_complex):
-    printer = make_printer(is_complex)
+@pytest.mark.parametrize("vhdl_2008", [False, True])
+def test_floating_point_pe(tmp_path, cls, is_complex, vhdl_2008):
+    printer = make_printer(is_complex, vhdl_2008)
     pe = make_pe(cls)
     code = printer.print_ProcessingElement(pe, fp_backend="amd")
     sources = []
@@ -98,7 +100,7 @@ def test_floating_point_pe(tmp_path, cls, is_complex):
         sources.append("ip.vhdl")
     (tmp_path / "dut.vhdl").write_text(code)
     sources.append("dut.vhdl")
-    kind = "complex" if is_complex else "std_logic_vector(31 downto 0)"
+    kind = printer.type_str
     use_types = "use work.types.all;" if is_complex else ""
     statements = []
     for cycle in range(2 if cls is AddSub else 1):
@@ -127,12 +129,16 @@ def test_floating_point_pe(tmp_path, cls, is_complex):
                     else f'x"{hex_float(re)}"'
                 )
 
+            actual = printer._dt.scalar_to_bits("result.re" if is_complex else "result")
+            comparison = f'{actual} = x"{hex_float(real)}"'
+            if is_complex:
+                comparison += f' and {printer._dt.scalar_to_bits("result.im")} = x"{hex_float(imag)}"'
             statements.extend(
                 [
                     f"a <= {literal(a, imag_a)};",
                     f"b <= {literal(b, imag_b)};",
                     "wait for 1 ns;",
-                    f'assert result = {literal(real, imag)} report "wrong result" severity failure;',
+                    f'assert {comparison} report "wrong result" severity failure;',
                 ]
             )
     second_input = ", p_1_in => b" if pe.input_count == 2 else ""
@@ -142,6 +148,7 @@ def test_floating_point_pe(tmp_path, cls, is_complex):
         f"""library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
+{"use ieee.float_pkg.all;" if vhdl_2008 else ""}
 {use_types}
 entity tb is end;
 architecture sim of tb is
