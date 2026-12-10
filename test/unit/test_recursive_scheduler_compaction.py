@@ -211,16 +211,18 @@ def test_scheduler_reuse_detects_feedback_each_run(scheduler_type, monkeypatch):
 
 
 @pytest.mark.parametrize("recursive", [False, True])
-def test_inferred_period_rejects_output_beyond_period(scheduler_type, recursive):
+@pytest.mark.parametrize("cyclic", [False, True])
+def test_fixed_output_extends_only_an_inferred_period(
+    scheduler_type, recursive, cyclic
+):
     if recursive:
         graph = _feedback()
     else:
         source = Input()
         op = ConstantMultiplication(2, source, latency=2, execution_time=1)
         graph = SFG(inputs=[source], outputs=[Output(op)])
-    with pytest.raises(ValueError, match="Solution could not be found"):
-        Schedule(
-            graph,
-            scheduler_type(output_times={"out0": 3}, max_time=4),
-            cyclic=True,
-        )
+    scheduler = scheduler_type(output_times={"out0": 3}, max_time=4 if cyclic else None)
+    schedule = Schedule(graph, scheduler, cyclic=cyclic)
+    assert schedule.schedule_time == schedule.start_times["out0"] == 3
+    with pytest.raises(ValueError, match="Cannot place output"):
+        Schedule(graph, scheduler, schedule_time=2, cyclic=cyclic)

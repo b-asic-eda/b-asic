@@ -2312,7 +2312,9 @@ class SFG(AbstractOperation):
             if isinstance(operation, Constant):
                 for signal in list(operation.output(0).signals)[1:]:
                     duplicate = cast(Constant, operation.copy())
-                    duplicate.graph_id = GraphID("")
+                    duplicate.graph_id = graph._graph_id_generator.next_id(
+                        duplicate.type_name(), graph._used_ids
+                    )
                     signal.set_source(duplicate.output(0))
             elif isinstance(operation, SFG):
                 replacement = operation.split_constant_fanout()

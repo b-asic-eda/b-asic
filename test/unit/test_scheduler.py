@@ -448,13 +448,17 @@ class TestILPScheduler:
             sfg,
             ILPScheduler(
                 input_times={"in0": 0, "in1": 4},
-                output_times={"out0": 1, "out1": 0},
+                output_times={"out0": 1, "out1": 0 if cyclic else 5},
             ),
             schedule_time=5,
             cyclic=cyclic,
         )
         # The deadlines force starts at 0 and 4. Check the resource count
         # optimized by the ILP, including executions longer than one period.
+        if cyclic:
+            assert schedule.start_times["out1"] % 5 == 0
+        else:
+            assert schedule.start_times["out1"] == 5
         counts = [0] * (5 if cyclic else 4 + execution_time)
         for start in (0, 4):
             for offset in range(execution_time):

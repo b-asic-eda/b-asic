@@ -359,6 +359,14 @@ def test_split_constant_fanout_nested_sfg():
     assert transformed.evaluate(2) == graph.evaluate(2) == 12
 
 
+def test_split_constant_fanout_preserves_existing_constant_ids():
+    shared = Constant(7)
+    graph = SFG(outputs=[Output(shared), Output(shared), Output(Constant(9))])
+    transformed = graph.split_constant_fanout()
+    for op in graph.find_by_type(Constant):
+        assert transformed.find_by_id(op.graph_id).value == op.value
+
+
 def test_split_constant_fanout_without_shared_constants():
     source = Input()
     graph = SFG(inputs=[source], outputs=[Output(Addition(source, Constant(4)))])
