@@ -367,8 +367,7 @@ def test_ilp_creates_only_feasible_start_variables(monkeypatch):
 
 @pytest.mark.parametrize("scheduler_type", [ILPScheduler, CPScheduler])
 def test_parallel_connections_keep_their_individual_delays(scheduler_type):
-    if scheduler_type is CPScheduler:
-        pytest.importorskip("cpmpy")
+
     source = Input()
     op = Addition(source, Delay(source), latency=2, execution_time=1)
     schedule = Schedule(
@@ -396,8 +395,7 @@ def test_recursive_list_retiming_preserves_fixed_io():
 
 @pytest.mark.parametrize("scheduler_type", [ILPScheduler, CPScheduler])
 def test_optimization_respects_input_port_offset(scheduler_type):
-    if scheduler_type is CPScheduler:
-        pytest.importorskip("cpmpy")
+
     source = Input()
     op = ConstantMultiplication(
         2, source, latency_offsets={"in0": 2, "out0": 3}, execution_time=1

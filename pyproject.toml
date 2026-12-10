@@ -31,6 +31,11 @@ dependencies = [
   "matplotlib>=3.11",
   "networkx>=3",
   "pulp[highs]>=4.2",
+  "cpmpy>=1.1",
+  # OR-Tools and highspy must share the HiGHS ABI:
+  # https://github.com/google/or-tools/issues/5246
+  "ortools>=9.15,<9.16",
+  "highspy>=1.12,<1.13",
   "qtawesome",
   "natsort",
   "setuptools_scm",
@@ -52,9 +57,6 @@ classifiers = [
 dynamic = ["version"]
 
 [project.optional-dependencies]
-# OR-Tools and highspy must share the HiGHS ABI:
-# https://github.com/google/or-tools/issues/5246
-cp = ["cpmpy>=1.1", "ortools>=9.15,<9.16", "highspy>=1.12,<1.13"]
 pyqt6 = ["PyQt6"]
 pyside6 = ["PySide6>=6.10"]
 llvm = ["llvmlite>=0.46"]

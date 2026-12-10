@@ -17,24 +17,24 @@ B-ASIC requires Python 3.12 or newer. Install the current source version with:
 python -m pip install git+https://github.com/b-asic-eda/b-asic.git
 ```
 
-This installs the core Python dependencies, including NumPy, SciPy, Matplotlib,
-NetworkX, APyTypes, and PuLP with HiGHS. The native simulation extension is built
-from C++ sources, so source installations need a C++17 compiler, such as GCC,
-Clang, or MSVC. Pip installs the Python build requirements automatically.
+Pip installs NumPy, SciPy, Matplotlib, NetworkX, APyTypes, PuLP with HiGHS,
+and the constraint-programming tools for scheduling and resource assignment
+(CPMpy, OR-Tools, and compatible HiGHS bindings) as core dependencies.
+The native simulation extension is built from C++ sources, so source installations
+need a C++17 compiler, such as GCC, Clang, or MSVC. Pip installs the Python build
+requirements automatically.
 
 Choose optional extras for the features you use. They can be combined in one
-installation; for example, this enables the PySide6 GUIs, constraint-programming
-schedulers, LLVM import, and symbolic analysis:
+installation; for example, this enables the PySide6 GUIs, LLVM import, and symbolic analysis:
 
 ```bash
-python -m pip install "b-asic[pyside6,cp,llvm,symbolic] @ git+https://github.com/b-asic-eda/b-asic.git"
+python -m pip install "b-asic[pyside6,llvm,symbolic] @ git+https://github.com/b-asic-eda/b-asic.git"
 ```
 
 | Extra           | Features and Python dependencies                                                                                           |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | `pyqt6`         | GUI support using PyQt6.                                                                                                   |
 | `pyside6`       | GUI support using PySide6. Choose either this or `pyqt6`.                                                                  |
-| `cp`            | Constraint-programming schedulers and resource assignment using CPMpy, OR-Tools, and compatible HiGHS bindings.            |
 | `llvm`          | LLVM IR import and C/C++ frontends using llvmlite. Clang is needed to compile C/C++.                                       |
 | `symbolic`      | Symbolic SFG equations, state-space models, and transfer matrices using SymPy.                                             |
 | `hdl`           | HDL testbench and simulation tools: cocotb and VUnit.                                                                      |
@@ -82,7 +82,7 @@ pytest
 python -m sphinx -b html docs_sphinx public
 ```
 
-Add `cp` or `hdl` to the extras as needed. The documentation executes gallery
+Add `hdl` to the extras for HDL simulation tests. The documentation executes gallery
 examples, so install Graphviz and Clang to render the LLVM example fully.
 Further setup details are in the [contributing guide](docs_sphinx/contributing.rst).
 

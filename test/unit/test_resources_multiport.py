@@ -18,9 +18,7 @@ STRATEGIES = [
 
 @pytest.fixture(params=STRATEGIES)
 def strategy(request):
-    if request.param.startswith("cp_"):
-        pytest.importorskip("cpmpy", exc_type=ImportError)
-        pytest.importorskip("ortools.sat.python.cp_model", exc_type=ImportError)
+
     return request.param
 
 
@@ -155,8 +153,7 @@ def test_individually_impossible_demand(strategy):
 @pytest.mark.parametrize("solver", ["ilp", "cp"])
 @pytest.mark.parametrize("ports", [(2, 1, 3), (2, 2, 3), (2, 2, 2)])
 def test_folded_read_write_and_shared_capacity(solver, ports):
-    if solver == "cp":
-        pytest.importorskip("cpmpy", exc_type=ImportError)
+
     collection = ProcessCollection(
         [
             PlainMemoryVariable(0, 0, {0: 1, 1: 9}, "double"),
@@ -178,8 +175,7 @@ def test_folded_read_write_and_shared_capacity(solver, ports):
 
 @pytest.mark.parametrize("solver", ["ilp", "cp"])
 def test_single_port_keeps_graph_model(solver, simple_collection, monkeypatch):
-    if solver == "cp":
-        pytest.importorskip("cpmpy", exc_type=ImportError)
+
     original = ProcessCollection.exclusion_graph_from_ports
     calls = []
 

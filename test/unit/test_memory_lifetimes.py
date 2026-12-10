@@ -52,8 +52,7 @@ def long_schedule():
 )
 @pytest.mark.parametrize("options", [{}, {"chain_split_strategy": None}])
 def test_default_preserves_long_lifetimes(strategy, options):
-    if strategy == "cp_min_mux":
-        pytest.importorskip("cpmpy")
+
     schedule = long_schedule()
     pes, memories, direct = assign_processing_elements_and_memories(
         schedule, strategy=strategy, **options
@@ -85,8 +84,7 @@ def test_long_lifetimes_work_with_both_storage_types(storage):
 
 @pytest.mark.parametrize("strategy", ["greedy_min_mux", "ilp_min_mux", "cp_min_mux"])
 def test_unfolding_preserves_pe_conflicts_at_period_boundary(strategy):
-    if strategy == "cp_min_mux":
-        pytest.importorskip("cpmpy")
+
     sources = [Input(), Input()]
     sources[1].execution_time = 2
     sinks = [Output(source) for source in sources]

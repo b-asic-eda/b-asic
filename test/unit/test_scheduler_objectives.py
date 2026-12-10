@@ -27,8 +27,7 @@ def _chain():
 
 @pytest.fixture(params=[ILPScheduler, CPScheduler])
 def scheduler_type(request):
-    if issubclass(request.param, CPScheduler):
-        pytest.importorskip("cpmpy")
+
     return request.param
 
 

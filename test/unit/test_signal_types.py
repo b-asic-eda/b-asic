@@ -199,8 +199,7 @@ def _typed_schedule():
     ],
 )
 def test_resource_assignment_separates_types(strategy, ports):
-    if strategy == "cp_min_mux":
-        pytest.importorskip("cpmpy", exc_type=ImportError)
+
     if ports == 2 and strategy in ("greedy_graph_color", "ilp_graph_color"):
         pytest.skip("Strategy supports only single-port assignment")
     pes, memories, direct = assign_processing_elements_and_memories(

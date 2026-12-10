@@ -205,8 +205,17 @@ def test_physical_routing_and_vhdl_interfaces(stored, registered):
         assert selector.values[-int(registered) % 8] == "0"
         assert selector.values[(1 - int(registered)) % 8] == "1"
     printer = VhdlPrinter(DataType(8))
+    control_port = control.Control("bf_select", "select_op", "std_logic", 1, ["0", "1"])
     interface = io.StringIO()
-    processing_element.entity(interface, pe, printer._dt)
+    processing_element.entity(interface, pe, printer._dt, controls=[control_port])
+    component = io.StringIO()
+    pe.write_component_declaration(
+        component, printer._dt, indent=0, control_ports=[("select_op", "std_logic")]
+    )
+    # The opening and closing lines differ (entity vs component); ports must not.
+    entity_ports = interface.getvalue().strip().splitlines()[1:-1]
+    assert entity_ports == component.getvalue().strip().splitlines()[1:-1]
+    assert "select_op : in std_logic;" in interface.getvalue()
     assert "p_0_in : in" in interface.getvalue()
     assert "p_0_out : out" in interface.getvalue()
     assert "p_1_in" not in interface.getvalue()
@@ -289,8 +298,7 @@ def test_joint_mux_problem_contains_physical_port_conflicts():
 )
 @pytest.mark.parametrize("stored", [False, True])
 def test_joint_assignment_preserves_shared_interfaces(strategy, stored):
-    if strategy == "cp_min_mux":
-        pytest.importorskip("cpmpy", exc_type=ImportError)
+
     arch, _ = make_architecture(stored)
     schedule = Mock()
     schedule.get_operations.return_value = ProcessCollection(

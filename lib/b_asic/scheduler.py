@@ -2531,8 +2531,6 @@ class CPScheduler(_OptimizationScheduler):
     times are fixed or memory costs are enabled, recursive I/O slack is compacted
     after solving while preserving relative output offsets.
 
-    Requires the optional ``cp`` dependencies (``pip install b-asic[cp]``).
-
     Parameters
     ----------
     solver : str or :class:`~cpmpy.solvers.solver_interface.SolverInterface`, optional
@@ -2614,12 +2612,8 @@ class CPScheduler(_OptimizationScheduler):
         self._solver_options = kwargs
 
     def apply_scheduling(self, schedule: "Schedule") -> None:
-        # Keep CPMpy optional for users of the other schedulers.
-        try:
-            import cpmpy as cp  # noqa: PLC0415
-            from cpmpy.solvers.solver_interface import SolverInterface  # noqa: PLC0415
-        except ImportError as exc:
-            raise ImportError("CPScheduler requires CPMpy; install b-asic[cp]") from exc
+        import cpmpy as cp  # noqa: PLC0415
+        from cpmpy.solvers.solver_interface import SolverInterface  # noqa: PLC0415
 
         if self._solver is not None and not isinstance(
             self._solver, (str, SolverInterface)

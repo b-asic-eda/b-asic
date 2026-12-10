@@ -1254,10 +1254,7 @@ def _cp_min_mux(
     Connection variables are exact ORs of their logical uses, and are created
     only for physical links that can be required by the dataflow graph.
     """
-    try:
-        import cpmpy as cp  # noqa: PLC0415
-    except ImportError as exc:
-        raise ImportError("cp_min_mux requires CPMpy; install b-asic[cp]") from exc
+    import cpmpy as cp  # noqa: PLC0415
 
     if max_mux_size is not None and max_mux_size < 1:
         raise ValueError("max_mux_size must be at least 1")

@@ -74,9 +74,9 @@ architecture rtl of first_order_iir is
         port (
             clk : in std_logic;
             en : in std_logic;
-            ctrl_write_adr_0 : in unsigned(1 downto 0);
+            ctrl_write_adr_0 : in unsigned(0 downto 0);
             ctrl_write_en_0 : in std_logic;
-            ctrl_read_adr_0 : in unsigned(1 downto 0);
+            ctrl_read_adr_0 : in unsigned(0 downto 0);
             ctrl_forward : in std_logic;
             p_0_in : in complex;
             p_0_out : out complex
@@ -106,9 +106,9 @@ architecture rtl of first_order_iir is
     signal schedule_cnt : unsigned(1 downto 0) := (others => '0');
 
     signal mult_value : std_logic_vector(54 downto 0);
-    signal mem0_ctrl_write_adr_0 : std_logic_vector(1 downto 0);
+    signal mem0_ctrl_write_adr_0 : std_logic_vector(0 downto 0);
     signal mem0_ctrl_write_en_0 : std_logic;
-    signal mem0_ctrl_read_adr_0 : std_logic_vector(1 downto 0);
+    signal mem0_ctrl_read_adr_0 : std_logic_vector(0 downto 0);
     signal mem0_ctrl_forward : std_logic;
     signal adder_0_sel : std_logic_vector(0 downto 0);
     signal adder_1_sel : std_logic_vector(0 downto 0);
@@ -197,9 +197,9 @@ begin
 
     -- Centralized control
     mult_value <= '0' & '0' & '1' & control_word(0) & '0' & '1' & '0' & '1' & '0' & (not control_word(0)) & (not control_word(0)) & (not control_word(0)) & (not control_word(0)) & '1' & '0' & (not control_word(0)) & '1' & control_word(0) & control_word(0) & control_word(0) & '0' & (not control_word(0)) & '1' & control_word(0) & '0' & (not control_word(0)) & '1' & '0' & '1' & control_word(0) & control_word(0) & '0' & '1' & control_word(0) & control_word(0) & '0' & (not control_word(0)) & (not control_word(0)) & (not control_word(0)) & '1' & '0' & (not control_word(0)) & '1' & control_word(0) & control_word(0) & control_word(0) & control_word(0) & '0' & '1' & control_word(0) & control_word(0) & control_word(0) & '0' & '1' & (not control_word(0));
-    mem0_ctrl_write_adr_0 <= '0' & control_word(0);
+    mem0_ctrl_write_adr_0 <= (0 => control_word(0));
     mem0_ctrl_write_en_0 <= control_word(1);
-    mem0_ctrl_read_adr_0 <= '0' & (not control_word(1));
+    mem0_ctrl_read_adr_0 <= (0 => (not control_word(1)));
     mem0_ctrl_forward <= control_word(2);
     adder_0_sel <= (0 => control_word(1));
     adder_1_sel <= (0 => control_word(1));

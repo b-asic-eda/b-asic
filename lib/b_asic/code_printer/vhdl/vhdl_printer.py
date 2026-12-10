@@ -7,6 +7,7 @@ import warnings
 import xml.etree.ElementTree as ET
 from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 from b_asic.code_printer.printer import CODE, WLS, Printer
@@ -313,51 +314,40 @@ class VhdlPrinter(Printer):
         dir_path = Path(path)
         dir_path.mkdir(parents=True, exist_ok=True)
 
-        if self.is_complex:
-            with (dir_path / "types.vhdl").open("w") as f:
-                common.write(f, 0, self.print_types(), end="")
+        # A rendering failure must not truncate an existing, working design.
+        with TemporaryDirectory(dir=dir_path) as staging:
+            staged = Path(staging)
+            if self.is_complex:
+                (staged / "types.vhdl").write_text(self.print_types())
 
-        for pe in arch.processing_elements:
-            inputs, outputs = pe.processes[0].operation.port_types
-            kind = next(iter(outputs or inputs), SignalType.ALGORITHM)
-            suffix = "" if kind == SignalType.ALGORITHM else f"_{kind.value}"
-            printer = getattr(self, f"print_ProcessingElement{suffix}")
-            with (dir_path / f"{pe.entity_name}.vhdl").open("w") as f:
-                common.write(
-                    f,
-                    0,
-                    printer(
-                        pe,
-                        _external_control=pe.entity_name in selected,
-                        **kwargs,
-                    ),
-                    end="",
+            for pe in arch.processing_elements:
+                inputs, outputs = pe.processes[0].operation.port_types
+                kind = next(iter(outputs or inputs), SignalType.ALGORITHM)
+                suffix = "" if kind == SignalType.ALGORITHM else f"_{kind.value}"
+                printer = getattr(self, f"print_ProcessingElement{suffix}")
+                source = printer(
+                    pe, _external_control=pe.entity_name in selected, **kwargs
                 )
+                (staged / f"{pe.entity_name}.vhdl").write_text(source)
 
-        for mem in arch.memories:
-            kind = mem.signal_type or SignalType.ALGORITHM
-            suffix = "" if kind == SignalType.ALGORITHM else f"_{kind.value}"
-            printer = getattr(self, f"print_Memory{suffix}")
-            with (dir_path / f"{mem.entity_name}.vhdl").open("w") as f:
-                common.write(
-                    f,
-                    0,
-                    printer(
-                        mem,
-                        _external_control=mem.entity_name in selected,
-                        **kwargs,
-                    ),
-                    end="",
+            for mem in arch.memories:
+                kind = mem.signal_type or SignalType.ALGORITHM
+                suffix = "" if kind == SignalType.ALGORITHM else f"_{kind.value}"
+                printer = getattr(self, f"print_Memory{suffix}")
+                source = printer(
+                    mem, _external_control=mem.entity_name in selected, **kwargs
                 )
+                (staged / f"{mem.entity_name}.vhdl").write_text(source)
 
-        with (dir_path / f"{arch.entity_name}.vhdl").open("w") as f:
-            common.write(f, 0, self.print_Architecture(arch, **kwargs), end="")
-
-        if vhdl_ls:
-            self.print_vhdl_ls_toml(arch, path=dir_path)
-
-        if ip_xact:
-            self.print_ip_xact(arch, path=dir_path, **kwargs)
+            (staged / f"{arch.entity_name}.vhdl").write_text(
+                self.print_Architecture(arch, **kwargs)
+            )
+            if vhdl_ls:
+                self.print_vhdl_ls_toml(arch, path=staged)
+            if ip_xact:
+                self.print_ip_xact(arch, path=staged, **kwargs)
+            for source in staged.iterdir():
+                source.replace(dir_path / source.name)
 
     def print_ip_xact(
         self,
@@ -546,7 +536,7 @@ class VhdlPrinter(Printer):
             options[name] = registered
         return options
 
-    def print_Architecture(self, arch: "Architecture", **kwargs) -> str | None:
+    def print_Architecture(self, arch: "Architecture", **kwargs) -> str:
         kwargs = self._control_options(kwargs)
         selected = self._centralized_units(
             arch, kwargs.get("centralize_control", False)
@@ -560,21 +550,29 @@ class VhdlPrinter(Printer):
         )
         enable_pin = bool(kwargs.get("enable_pin", True))
         controls = {}
-        if selected:
-            for pe in arch.processing_elements:
-                if pe.entity_name not in selected:
-                    continue
+        local_reset_units = set()
+        for pe in arch.processing_elements:
+            if pe.entity_name in selected or kwargs.get("pipeline_pe_control"):
                 split = self._resolve_pe_registers(pe, kwargs.get("pe_registers", {}))
-                controls[pe.entity_name] = self._scheduled_pe_controls(
-                    pe, kwargs, split
+                items = self._scheduled_pe_controls(pe, kwargs, split)
+                if pe.entity_name in selected:
+                    controls[pe.entity_name] = control.dynamic_controls(items)
+                elif control.needs_reset(items):
+                    local_reset_units.add(pe.entity_name)
+        for mem in arch.memories:
+            if mem.entity_name in selected or any(
+                kwargs.get(key)
+                for key in (
+                    "pipeline_mem_control",
+                    "pipeline_output_mux",
+                    "pipeline_back_edge_mux",
                 )
-            for mem in arch.memories:
+            ):
+                items = control.memory_controls(mem, kwargs)
                 if mem.entity_name in selected:
-                    controls[mem.entity_name] = control.memory_controls(mem, kwargs)
-            controls = {
-                name: control.dynamic_controls(items)
-                for name, items in controls.items()
-            }
+                    controls[mem.entity_name] = control.dynamic_controls(items)
+                elif control.needs_reset(items):
+                    local_reset_units.add(mem.entity_name)
         f = io.StringIO()
         if streams:
             f.write(streaming.fifo_source(arch.entity_name))
@@ -601,12 +599,13 @@ class VhdlPrinter(Printer):
             compress_control_columns=kwargs.get("compress_control_columns", True),
             external_schedule_counter=kwargs.get("external_schedule_counter", True),
             streams=streams,
+            std_logic_vector=kwargs.get("std_logic_vector", False),
+            local_reset_units=frozenset(local_reset_units),
         )
         return f.getvalue()
 
-    @staticmethod
     def _stream_options(
-        arch: "Architecture", options: dict
+        self, arch: "Architecture", options: dict
     ) -> list[streaming.Endpoint]:
         streams = streaming.endpoints(
             arch,
@@ -635,7 +634,25 @@ class VhdlPrinter(Printer):
             raise ValueError(
                 "Streaming FIFOs replace the optional top-level I/O registers"
             )
+        self._validate_design_names(arch, streams)
         return streams
+
+    def _validate_design_names(self, arch, streams) -> None:
+        names = [
+            arch.entity_name,
+            *(unit.entity_name for unit in (*arch.processing_elements, *arch.memories)),
+        ]
+        if self.is_complex:
+            names.append("types")
+        if streams:
+            names.append(f"{arch.entity_name}_stream_fifo")
+        seen = set()
+        for name in names:
+            if not common.is_valid_vhdl_identifier(name):
+                raise ValueError(f"Invalid VHDL design unit name: {name!r}")
+            if name.lower() in seen:
+                raise ValueError(f"Duplicate VHDL design unit name: {name!r}")
+            seen.add(name.lower())
 
     def print_Memory(self, mem: "Memory", **kwargs) -> str | None:
         if self._dt.is_boolean:
@@ -654,6 +671,7 @@ class VhdlPrinter(Printer):
         external_control = bool(kwargs.get("_external_control", False))
         compress = kwargs.get("compress_control_columns", True)
         controls = control.memory_controls(mem, kwargs)
+        control_reset = not external_control and control.needs_reset(controls)
 
         if mem._memory_type == "RAM":
             # Extract known kwargs for memory_storage, pass through others
@@ -665,6 +683,7 @@ class VhdlPrinter(Printer):
                 "std_logic_vector": kwargs.get("std_logic_vector", False),
                 "pipeline_control_signals": kwargs.get("pipeline_mem_control", False),
                 "external_control": external_control,
+                "control_reset": control_reset,
                 "controls": controls,
                 "compress_control_columns": compress,
             }
@@ -677,6 +696,7 @@ class VhdlPrinter(Printer):
                 std_logic_vector=memory_kwargs["std_logic_vector"],
                 controls=control.dynamic_controls(controls) if external_control else [],
                 external_control=external_control,
+                control_reset=control_reset,
             )
             memory_storage.architecture(f, mem, self._dt, **memory_kwargs)
         elif mem._memory_type == "register":
@@ -690,6 +710,7 @@ class VhdlPrinter(Printer):
                 "pipeline_output_mux": kwargs.get("pipeline_output_mux", False),
                 "pipeline_back_edge_mux": kwargs.get("pipeline_back_edge_mux", False),
                 "external_control": external_control,
+                "control_reset": control_reset,
                 "controls": controls,
                 "compress_control_columns": compress,
             }
@@ -700,6 +721,7 @@ class VhdlPrinter(Printer):
                 std_logic_vector=register_kwargs["std_logic_vector"],
                 controls=control.dynamic_controls(controls) if external_control else [],
                 external_control=external_control,
+                control_reset=control_reset,
             )
             register_storage.architecture(
                 f, mem._forward_backward_table, mem, self._dt, **register_kwargs
@@ -743,12 +765,14 @@ class VhdlPrinter(Printer):
             common.package_header(f, "types")
         external_control = bool(kwargs.get("_external_control", False))
         controls = self._scheduled_pe_controls(pe, kwargs, self._register_split)
+        control_reset = not external_control and control.needs_reset(controls)
         core_code = self.print_operation(pe)
         processing_element.entity(
             f,
             pe,
             self._dt,
             controls=control.dynamic_controls(controls) if external_control else [],
+            control_reset=control_reset,
         )
         processing_element.architecture(
             f,
@@ -757,6 +781,7 @@ class VhdlPrinter(Printer):
             core_code,
             register_split=self._register_split,
             pipeline_control_signals=pipeline_pe_control_signals,
+            control_reset=control_reset,
             compress_control_columns=kwargs.get("compress_control_columns", True),
             controls=controls,
             external_control=external_control,
@@ -1262,17 +1287,6 @@ class VhdlPrinter(Printer):
     # Fixed-point operation printers
     # ------------------------------
 
-    def _scalar_to_bits(self, value: str) -> str:
-        return f"to_slv({value})" if self.vhdl_2008 else f"std_logic_vector({value})"
-
-    def _scalar_from_bits(self, value: str) -> str:
-        if self.vhdl_2008:
-            if self._dt.num_repr == NumRepresentation.FLOATING_POINT:
-                return f"to_float({value}, {self.exp_bits}, {self.man_bits})"
-            function = "to_sfixed" if self._dt.is_signed else "to_ufixed"
-            return f"{function}({value}, {self.int_bits - 1}, {-self.frac_bits})"
-        return f"{self.scalar_type_name}({value})"
-
     def _write_value_result(
         self,
         declarations: io.StringIO,
@@ -1348,7 +1362,7 @@ class VhdlPrinter(Printer):
             )
             common.signal_declaration(declarations, word, self._slv_type_str)
             source_type = "signed" if self._dt.is_signed else "unsigned"
-            source = f"signed(resize({source_type}({self._scalar_to_bits(f'op_0{field}')}), {self.bits + 1}))"
+            source = f"signed(resize({source_type}({self._dt.scalar_to_bits(f'op_0{field}')}), {self.bits + 1}))"
             common.write(code, 1, f"{operand} <= {source};")
             value = f"-{operand}" if negate else operand
             if absolute:
@@ -1358,7 +1372,7 @@ class VhdlPrinter(Printer):
                     declarations, "copy_sign_word", self._slv_type_str
                 )
                 common.write(
-                    code, 1, f"copy_sign_word <= {self._scalar_to_bits('op_1')};"
+                    code, 1, f"copy_sign_word <= {self._dt.scalar_to_bits('op_1')};"
                 )
                 value = (
                     f"-{operand} when {operand}({self.bits}) /= "
@@ -1372,7 +1386,7 @@ class VhdlPrinter(Printer):
                     f'b"{bin_str(minimum, self.bits)}" when {result} < signed\'(b"{bin_str(minimum, self.bits + 1)}") else {value}'
                 )
             common.write(code, 1, f"{word} <= {value};")
-            components.append(self._scalar_from_bits(word))
+            components.append(self._dt.scalar_from_bits(word))
         self._write_value_result(declarations, code, components)
         return [], (declarations.getvalue(), code.getvalue())
 
@@ -1409,8 +1423,8 @@ class VhdlPrinter(Printer):
             common.signal_declaration(
                 declarations, "ordered_a, ordered_b", self._slv_type_str
             )
-            common.write(code, 1, f"ordered_a <= {self._scalar_to_bits('op_0')};")
-            common.write(code, 1, f"ordered_b <= {self._scalar_to_bits('op_1')};")
+            common.write(code, 1, f"ordered_a <= {self._dt.scalar_to_bits('op_0')};")
+            common.write(code, 1, f"ordered_b <= {self._dt.scalar_to_bits('op_1')};")
             self._print_float_ordering(declarations, code, "ordered_a", "ordered_b")
             ascending = "comparison_less = '1' or comparison_equal = '1'"
             descending = "comparison_less = '0'"
@@ -2471,7 +2485,7 @@ class VhdlPrinter(Printer):
         components = []
         if copy_sign:
             common.signal_declaration(declarations, "fp_sign_word", self._slv_type_str)
-            common.write(code, 1, f"fp_sign_word <= {self._scalar_to_bits('op_1')};")
+            common.write(code, 1, f"fp_sign_word <= {self._dt.scalar_to_bits('op_1')};")
         for suffix, field, negate in parts:
             operand = f"fp_word{suffix}"
             result = f"fp_result{suffix}"
@@ -2479,7 +2493,7 @@ class VhdlPrinter(Printer):
                 declarations, f"{operand}, {result}", self._slv_type_str
             )
             common.write(
-                code, 1, f"{operand} <= {self._scalar_to_bits(f'op_0{field}')};"
+                code, 1, f"{operand} <= {self._dt.scalar_to_bits(f'op_0{field}')};"
             )
             value = (
                 f"(not {operand}({self.bits - 1})) & {operand}({self.bits - 2} downto 0)"
@@ -2490,7 +2504,7 @@ class VhdlPrinter(Printer):
                 sign = "'0'" if absolute else f"fp_sign_word({self.bits - 1})"
                 value = f"{sign} & {operand}({self.bits - 2} downto 0)"
             common.write(code, 1, f"{result} <= {value};")
-            components.append(self._scalar_from_bits(result))
+            components.append(self._dt.scalar_from_bits(result))
         self._write_value_result(declarations, code, components)
         return [], (declarations.getvalue(), code.getvalue())
 

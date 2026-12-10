@@ -1,5 +1,6 @@
 """Recursive CP scheduling, including periods below the ASAP schedule length."""
 
+import cpmpy as cp
 import pytest
 
 from b_asic import (
@@ -13,8 +14,6 @@ from b_asic import (
     Schedule,
 )
 from test.unit.test_ilp_recursive_schedule import _feedback
-
-cp = pytest.importorskip("cpmpy")
 
 
 @pytest.mark.parametrize("cyclic", [False, True])

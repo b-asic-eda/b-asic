@@ -19,8 +19,7 @@ from test.unit.test_ilp_recursive_schedule import _feedback
 
 @pytest.fixture(params=[ILPScheduler, CPScheduler])
 def scheduler_type(request):
-    if request.param is CPScheduler:
-        pytest.importorskip("cpmpy")
+
     return request.param
 
 

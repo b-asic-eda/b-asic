@@ -5,7 +5,7 @@ Module for VHDL code generation of memory based storage.
 import math
 from typing import TYPE_CHECKING, TextIO, cast
 
-from b_asic.code_printer.util import bin_str, time_bin_str
+from b_asic.code_printer.util import bin_str, selector_bits, time_bin_str
 from b_asic.code_printer.vhdl import common, control
 from b_asic.code_printer.vhdl.util import schedule_time_type, unsigned_type
 from b_asic.data_type import _VhdlDataType
@@ -23,6 +23,7 @@ def entity(
     std_logic_vector: bool = False,
     controls=(),
     external_control: bool = False,
+    control_reset: bool = False,
 ) -> None:
     """
     Generate entity for memory storage.
@@ -37,6 +38,8 @@ def entity(
         Data type information.
     external_schedule_counter : bool, default: True
         If True, schedule counter is an input port. If False, it's generated internally.
+    control_reset : bool, default: False
+        Reset the registered local control word when the schedule restarts.
     controls : sequence
         Control ports supplied by the enclosing architecture.
     external_control : bool, default: False
@@ -55,6 +58,33 @@ def entity(
             "HDL can only be generated for ProcessCollection of (Plain)MemoryVariables"
         )
 
+    declarations = ports(
+        mem,
+        dt,
+        external_schedule_counter,
+        std_logic_vector,
+        ((item.port, item.vhdl_type) for item in controls),
+        external_control,
+        control_reset,
+    )
+    common.entity_declaration(f, mem.entity_name, ports=declarations)
+
+
+def word_type(dt: _VhdlDataType, packed: bool) -> str:
+    if packed and not dt.is_boolean:
+        return f"std_logic_vector({dt.bits * (2 if dt.is_complex else 1) - 1} downto 0)"
+    return dt.type_str
+
+
+def ports(
+    mem,
+    dt,
+    external_schedule_counter,
+    std_logic_vector,
+    control_ports,
+    external_control,
+    control_reset,
+):
     ports = ["clk : in std_logic"]
     # Add rst port if internal schedule counter
     if not external_control and not external_schedule_counter:
@@ -62,14 +92,13 @@ def entity(
     ports.append("en : in std_logic")
     if not external_control and external_schedule_counter:
         ports.append(f"schedule_cnt : in {schedule_time_type(mem.schedule_time)}")
-    ports += [f"{item.port} : in {item.vhdl_type}" for item in controls]
-    # Use dt.type_str or std_logic_vector for interface ports based on flag
-    data_type = (
-        f"std_logic_vector({dt.bits - 1} downto 0)" if std_logic_vector else dt.type_str
-    )
+    ports += [f"{name} : in {port_type}" for name, port_type in control_ports]
+    data_type = word_type(dt, std_logic_vector)
     ports += [f"p_{count}_in : in {data_type}" for count in range(mem.input_count)]
     ports += [f"p_{count}_out : out {data_type}" for count in range(mem.output_count)]
-    common.entity_declaration(f, mem.entity_name, ports=ports)
+    if control_reset and external_schedule_counter:
+        ports.append("rst : in std_logic := '0'")
+    return ports
 
 
 def architecture(
@@ -84,6 +113,7 @@ def architecture(
     external_control: bool = False,
     controls=(),
     compress_control_columns: bool = True,
+    control_reset: bool = False,
 ) -> None:
     """
     Generate the VHDL architecture for a memory-based storage architecture.
@@ -110,6 +140,8 @@ def architecture(
         If True, register the control signals.
     compress_control_columns : bool
         Share compatible columns in the local control ROM.
+    control_reset : bool, default: False
+        Reset the registered local control word when the schedule restarts.
     controls : sequence
         Control ports supplied by the enclosing architecture.
     external_control : bool, default: False
@@ -117,12 +149,13 @@ def architecture(
     """
     # Code settings
     mem_depth = len(memory.assignment)
-    mem_adress_bits = mem_depth.bit_length()
+    mem_adress_bits = selector_bits(mem_depth)
     schedule_time = next(iter(memory.assignment)).schedule_time
 
     # Data type selection based on flag
-    data_type = (
-        f"std_logic_vector({dt.high} downto 0)" if std_logic_vector else dt.type_str
+    data_type = word_type(dt, std_logic_vector)
+    initial = (
+        "(others => '0')" if std_logic_vector and not dt.is_boolean else dt.init_val
     )
 
     # Address generation "ROM" (single non-pipelined table)
@@ -166,7 +199,7 @@ def architecture(
         f,
         name="memory",
         signal_type="mem_type",
-        default_value=f"(others => {dt.init_val})",
+        default_value=f"(others => {initial})",
     )
 
     ADR_LEN = (memory.schedule_time - 1).bit_length()
@@ -207,11 +240,11 @@ def architecture(
     common.write(f, 1, "-- Type conversion for interface", start="\n")
     for i in range(memory.input_count):
         common.signal_declaration(
-            f, f"p_{i}_in_internal", data_type, default_value=dt.init_val
+            f, f"p_{i}_in_internal", data_type, default_value=initial
         )
     for i in range(memory.output_count):
         common.signal_declaration(
-            f, f"p_{i}_out_internal", data_type, default_value=dt.init_val
+            f, f"p_{i}_out_internal", data_type, default_value=initial
         )
 
     ports = memory.port_assignment
@@ -234,7 +267,7 @@ def architecture(
     # common.write(f, 1, "begin")
     common.write(f, 0, "begin", start="\n", end="\n\n")
     if local_table is not None:
-        local_table.statements(f)
+        local_table.statements(f, reset=control_reset or not external_schedule_counter)
 
     # Generate internal schedule counter if needed
     if not external_control and not external_schedule_counter:

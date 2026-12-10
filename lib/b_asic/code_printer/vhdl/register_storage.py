@@ -19,6 +19,7 @@ def entity(
     std_logic_vector: bool = True,
     controls=(),
     external_control: bool = False,
+    control_reset: bool = False,
 ) -> None:
     """
     Generate entity for register-based storage.
@@ -33,6 +34,8 @@ def entity(
         Data type information.
     std_logic_vector : bool, default: True
         If True, use std_logic_vector for data signals. If False, use dt.type_str.
+    control_reset : bool, default: False
+        Reset the registered local control word when the schedule restarts.
     controls : sequence
         Control ports supplied by the enclosing architecture.
     external_control : bool, default: False
@@ -46,6 +49,7 @@ def entity(
         std_logic_vector=std_logic_vector,
         controls=controls,
         external_control=external_control,
+        control_reset=control_reset,
     )
 
 
@@ -62,6 +66,7 @@ def architecture(
     external_control: bool = False,
     controls=(),
     compress_control_columns: bool = True,
+    control_reset: bool = False,
 ) -> None:
     """
     Generate architecture for register-based storage.
@@ -90,6 +95,8 @@ def architecture(
         one clock cycle earlier to compensate for the added register stage.
     compress_control_columns : bool
         Share compatible columns in the local control ROM.
+    control_reset : bool, default: False
+        Reset the registered local control word when the schedule restarts.
     controls : sequence
         Control ports supplied by the enclosing architecture.
     external_control : bool, default: False
@@ -136,12 +143,13 @@ def architecture(
             name_pad=18,
         )
 
+    initial = (
+        "(others => '0')" if std_logic_vector and not dt.is_boolean else dt.init_val
+    )
     # Shift register
     if reg_cnt:
         common.write(f, 1, "-- Shift register", start="\n")
-        data_type = (
-            f"std_logic_vector({dt.high} downto 0)" if std_logic_vector else dt.type_str
-        )
+        data_type = memory_storage.word_type(dt, std_logic_vector)
         common.type_declaration(
             f,
             name="shift_reg_type",
@@ -152,7 +160,7 @@ def architecture(
             name="shift_reg",
             signal_type="shift_reg_type",
             name_pad=18,
-            default_value=f"(others => {dt.init_val})",
+            default_value=f"(others => {initial})",
         )
 
     # Back edge mux decoder
@@ -184,7 +192,7 @@ def architecture(
     #
     common.write(f, 0, "begin", start="\n", end="\n\n")
     if local_table is not None:
-        local_table.statements(f)
+        local_table.statements(f, reset=control_reset)
 
     # Schedule counter logic
     # Convert external unsigned schedule_cnt to integer
@@ -208,7 +216,7 @@ def architecture(
             )
 
     if reg_cnt:
-        _write_shift_register(f, reg_cnt, dt.init_val, sync_rst, back_edge_table)
+        _write_shift_register(f, reg_cnt, initial, sync_rst, back_edge_table)
 
     for port, (sources, output_mux_table) in enumerate(
         zip(output_sources, output_mux_tables, strict=True)
@@ -239,7 +247,7 @@ def architecture(
         common.write(f, 2, f"p_{port}_out <=")
         for register, code in output_mux_table.items():
             common.write(f, 3, f"{_register_source(register)} when {code},")
-        common.write(f, 3, f"{dt.init_val} when others;")
+        common.write(f, 3, f"{initial} when others;")
 
     common.write(f, 0, "end architecture rtl;", start="\n")
 

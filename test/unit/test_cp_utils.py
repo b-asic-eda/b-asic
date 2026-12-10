@@ -1,13 +1,10 @@
 """Shared CP solve handling and interrupted incumbent recovery."""
 
+import cpmpy as cp
 import pytest
+from cpmpy.solvers.solver_interface import ExitStatus, SolverInterface
 
 from b_asic._cp_utils import _solve_cp_problem
-
-cp = pytest.importorskip("cpmpy")
-pytest.importorskip("ortools.sat.python.cp_model")
-
-from cpmpy.solvers.solver_interface import ExitStatus, SolverInterface  # noqa: E402
 
 
 class _InterruptedSolver(SolverInterface):
@@ -276,7 +273,7 @@ def test_display_expression_is_preserved(capsys):
     assert "[0]" in capsys.readouterr().out
 
 
-def test_import_does_not_require_cpmpy(monkeypatch):
+def test_solver_import_is_deferred(monkeypatch):
     import builtins
     import runpy
 
