@@ -378,10 +378,10 @@ def test_memory_vhdl_cell_addresses(assign):
         assert 'constant ctrl_write_adr_0 : unsigned(0 downto 0) := "0";' in vhdl
         assert 'constant ctrl_read_adr_0 : unsigned(0 downto 0) := "0";' in vhdl
     else:
-        # The word holds write address, write enable, and read address.
-        assert '0 => "00100"' in vhdl  # write first to cell 0
-        assert '2 => "01100"' in vhdl  # write second to cell 1 and read first
-        assert '4 => "--001"' in vhdl  # read second
+        # Two cells need one bit each for write address, write enable, and read address.
+        assert '0 => "010"' in vhdl  # write first to cell 0
+        assert '2 => "110"' in vhdl  # write second to cell 1 and read first
+        assert '4 => "-01"' in vhdl  # read second
 
 
 @pytest.mark.parametrize("fontname", [None, "DejaVu Sans"])
