@@ -17,13 +17,13 @@ if TYPE_CHECKING:
     from b_asic.architecture import Architecture
 
 
-def entity(
-    f: TextIO,
+def port_declarations(
     arch: "Architecture",
     dt: _VhdlDataType,
     enable_pin: bool = True,
     streams: list[streaming.Endpoint] | None = None,
-) -> None:
+) -> list[str]:
+    """Return the external ports of the generated VHDL entity."""
     ports = [
         "clk : in std_logic",
         "rst : in std_logic",
@@ -48,6 +48,17 @@ def entity(
     ]
     for pe in arch.processing_elements:
         ports.extend(memory_io.ports(pe, dt, pe.entity_name))
+    return ports
+
+
+def entity(
+    f: TextIO,
+    arch: "Architecture",
+    dt: _VhdlDataType,
+    enable_pin: bool = True,
+    streams: list[streaming.Endpoint] | None = None,
+) -> None:
+    ports = port_declarations(arch, dt, enable_pin, streams)
     common.entity_declaration(f, arch.entity_name, ports=ports)
 
 
