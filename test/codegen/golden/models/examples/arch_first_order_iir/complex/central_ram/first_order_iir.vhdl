@@ -26,7 +26,7 @@ end entity first_order_iir;
 architecture rtl of first_order_iir is
 
     -- Component declaration
-    component adder
+    component adder is
         port (
             clk : in std_logic;
             en : in std_logic;
@@ -39,9 +39,9 @@ architecture rtl of first_order_iir is
             p_1_in : in complex;
             p_0_out : out complex
         );
-    end component;
+    end component adder;
 
-    component input
+    component input is
         port (
             clk : in std_logic;
             en : in std_logic;
@@ -50,9 +50,9 @@ architecture rtl of first_order_iir is
             p_0_in_im : in std_logic_vector(7 downto 0);
             p_0_out : out complex
         );
-    end component;
+    end component input;
 
-    component mult
+    component mult is
         port (
             clk : in std_logic;
             en : in std_logic;
@@ -61,9 +61,9 @@ architecture rtl of first_order_iir is
             p_0_in : in complex;
             p_0_out : out complex
         );
-    end component;
+    end component mult;
 
-    component output
+    component output is
         port (
             clk : in std_logic;
             en : in std_logic;
@@ -72,9 +72,9 @@ architecture rtl of first_order_iir is
             p_0_out_re : out std_logic_vector(7 downto 0);
             p_0_out_im : out std_logic_vector(7 downto 0)
         );
-    end component;
+    end component output;
 
-    component mem0
+    component mem0 is
         port (
             clk : in std_logic;
             en : in std_logic;
@@ -85,7 +85,7 @@ architecture rtl of first_order_iir is
             p_0_in : in complex;
             p_0_out : out complex
         );
-    end component;
+    end component mem0;
 
     -- Component interconnect and schedule counter signals
     -- adder signals
