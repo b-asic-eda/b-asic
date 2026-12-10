@@ -1,6 +1,5 @@
 """Regression coverage for physical memory ports in VHDL generation."""
 
-import shutil
 import subprocess
 
 import pytest
@@ -12,6 +11,7 @@ from b_asic.data_type import DataType
 from b_asic.process import MemoryVariable, OperatorProcess, PlainMemoryVariable
 from b_asic.resources import ProcessCollection
 from b_asic.special_operations import Input, Output
+from test.vhdl import vhdl_commands
 
 
 @pytest.mark.parametrize("registered", [False, True])
@@ -131,26 +131,11 @@ def test_multiport_interconnect():
 
 
 def simulate(tmp_path, sources, tb):
-    if shutil.which("ghdl"):
-        simulator = "ghdl"
-        commands = (
-            ["-a", "--std=08", *sources, "tb.vhdl"],
-            ["-e", "--std=08", "tb"],
-            ["-r", "--std=08", "tb", "--assert-level=error"],
-        )
-    elif shutil.which("nvc"):
-        simulator = "nvc"
-        commands = (
-            ["--std=2008", "-a", *sources, "tb.vhdl"],
-            ["--std=2008", "-e", "tb"],
-            ["--std=2008", "-r", "tb", "--exit-severity=error"],
-        )
-    else:
-        pytest.skip("GHDL or NVC is required for memory simulation")
+    commands = vhdl_commands([*sources, "tb.vhdl"], "tb")
     (tmp_path / "tb.vhdl").write_text(tb)
-    for arguments in commands:
+    for command in commands:
         result = subprocess.run(
-            [simulator, *arguments],
+            command,
             cwd=tmp_path,
             capture_output=True,
             text=True,

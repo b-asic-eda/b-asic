@@ -1,6 +1,5 @@
 """Simulate generated streaming interfaces, including independently clocked FIFOs."""
 
-import shutil
 import subprocess
 
 import pytest
@@ -12,6 +11,7 @@ from b_asic.data_type import DataType
 from b_asic.process import MemoryVariable, OperatorProcess
 from b_asic.resources import ProcessCollection
 from b_asic.special_operations import Input, Output
+from test.vhdl import vhdl_commands
 
 
 def make_arch(shared=False, storage=None):
@@ -56,17 +56,13 @@ def make_arch(shared=False, storage=None):
 
 
 def run_vhdl(tmp_path, printer, arch, tb, **options):
-    if not shutil.which("ghdl"):
-        pytest.skip("GHDL is required for streaming simulation")
     printer.print(arch, path=tmp_path, **options)
     (tmp_path / "tb.vhdl").write_text(tb)
-    for args in (
-        ["-a", "--std=08", *printer.get_compile_order(arch), "tb.vhdl"],
-        ["-e", "--std=08", "tb"],
-        ["-r", "--std=08", "tb", "--assert-level=error", "--stop-time=30us"],
+    for command in vhdl_commands(
+        [*printer.get_compile_order(arch), "tb.vhdl"], "tb", stop_time="30us"
     ):
         result = subprocess.run(
-            ["ghdl", *args],
+            command,
             cwd=tmp_path,
             capture_output=True,
             text=True,
@@ -154,8 +150,6 @@ def test_fixed_interval_default():
 @pytest.mark.parametrize("complex_data", [False, True])
 @pytest.mark.parametrize("vhdl_2008", [False, True])
 def test_stream_top_level_port_shapes(tmp_path, complex_data, vhdl_2008):
-    if not shutil.which("ghdl"):
-        pytest.skip("GHDL is required")
     arch = make_arch()
     printer = VhdlPrinter(
         DataType((3, 4), is_complex=complex_data), vhdl_2008=vhdl_2008
@@ -166,14 +160,10 @@ def test_stream_top_level_port_shapes(tmp_path, complex_data, vhdl_2008):
         interface=StreamInterface("axi4_stream", clock_mode="asynchronous"),
     )
     result = subprocess.run(
-        [
-            "ghdl",
-            "-a",
-            "--std=08" if vhdl_2008 else "--std=93",
+        vhdl_commands(
             # Compile the streaming interface independently of arithmetic backends.
-            *(["types.vhdl"] if complex_data else []),
-            "stream_core.vhdl",
-        ],
+            [*(["types.vhdl"] if complex_data else []), "stream_core.vhdl"],
+        )[0],
         cwd=tmp_path,
         capture_output=True,
         text=True,

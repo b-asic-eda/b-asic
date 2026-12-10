@@ -38,6 +38,31 @@ The test suite can be run using `pytest <https://docs.pytest.org/>`_::
 
    pytest
 
+VHDL simulator tests
+~~~~~~~~~~~~~~~~~~~~
+
+Tests that require a VHDL compiler or simulator are marked ``vhdl``. Run only
+these tests with::
+
+   pytest -m vhdl -rs
+
+The shared VHDL simulation checks honor ``SIM=ghdl``, ``SIM=nvc`` or
+``SIM=yavs``. Without ``SIM``, they use the first available simulator in that
+order. Tests requiring an unavailable simulator are skipped.
+
+To run with `YAVS <https://github.com/ru551n/yavs>`_, install YAVS 0.22.1 or
+later on ``PATH`` and install its VUnit integration::
+
+   pip install vunit-yavs
+   SIM=yavs pytest -m vhdl -rs
+   VUNIT_SIMULATOR=yavs python lib/b_asic/code_printer/testbench/test.py
+
+``vunit-yavs`` installs the VUnit prerelease needed for simulator packages.
+Cocotb currently has no YAVS runner, so its tests are skipped for ``SIM=yavs``.
+The generated cocotb testbench smoke tests support GHDL and NVC. They prefer
+the supported simulator selected by ``SIM`` and fall back to whichever is
+available; an unsupported ``SIM`` is reported as a skip.
+
 Code-generation golden models
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -76,8 +101,8 @@ Analyzing the golden VHDL
 ^^^^^^^^^^^^^^^^^^^^^^^^
 
 ``test_vhdl_analysis.py`` discovers every checked-in VHDL model and analyzes
-each design independently with NVC and GHDL when available on ``PATH``. If both
-are installed, both run; an unavailable analyzer is reported as a skip. Run
+each design independently with NVC, GHDL and YAVS when available on ``PATH``.
+Every installed analyzer runs; an unavailable analyzer is reported as a skip. Run
 just these checks with::
 
    pytest test/codegen/golden/test_vhdl_analysis.py -rs

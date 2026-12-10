@@ -1,7 +1,6 @@
 """VHDL generation for scheduled external memory interfaces."""
 
 import io
-import shutil
 import subprocess
 
 import pytest
@@ -16,6 +15,7 @@ from b_asic.resources import ProcessCollection
 from b_asic.schedule import Schedule
 from b_asic.sfg_generators import ldlt_matrix_inverse
 from b_asic.special_operations import MemoryRead, MemoryWrite
+from test.vhdl import vhdl_commands
 
 
 def _architecture(latency=2):
@@ -183,36 +183,24 @@ def test_architecture_wiring_and_enable(options):
     ],
 )
 def test_generate_and_compile(tmp_path, data_type, options):
-    ghdl = shutil.which("ghdl")
-    if ghdl is None:
-        pytest.skip("GHDL is not installed")
     arch = _architecture()
     printer = VhdlPrinter(data_type)
     printer.print(arch, path=tmp_path, **options)
-    for filename in printer.get_compile_order(arch):
+    for command in vhdl_commands(
+        printer.get_compile_order(arch), arch.entity_name, simulate=False
+    ):
         result = subprocess.run(
-            [ghdl, "-a", "--std=08", filename],
+            command,
             cwd=tmp_path,
             capture_output=True,
             text=True,
             check=False,
         )
         assert result.returncode == 0, result.stdout + result.stderr
-    result = subprocess.run(
-        [ghdl, "-e", "--std=08", arch.entity_name],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.vhdl
 def test_matrix_inverse_memory_codegen(tmp_path):
-    ghdl = shutil.which("ghdl")
-    if ghdl is None:
-        pytest.skip("GHDL is not installed")
     graph = ldlt_matrix_inverse(2, pe="mads", mem=True)
     for operation_type in ("mads", "rec"):
         graph.set_latency_of_type_name(operation_type, 2)
@@ -235,30 +223,21 @@ def test_matrix_inverse_memory_codegen(tmp_path):
     arch = Architecture(pes, memories, "inverse_memory", direct)
     printer = VhdlPrinter(DataType((4, 4)))
     printer.print(arch, path=tmp_path)
-    for filename in printer.get_compile_order(arch):
+    for command in vhdl_commands(
+        printer.get_compile_order(arch), arch.entity_name, simulate=False
+    ):
         result = subprocess.run(
-            [ghdl, "-a", "--std=08", filename],
+            command,
             cwd=tmp_path,
             capture_output=True,
             text=True,
             check=False,
         )
         assert result.returncode == 0, result.stdout + result.stderr
-    result = subprocess.run(
-        [ghdl, "-e", "--std=08", arch.entity_name],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.vhdl
 def test_memory_timing_enable_and_reset_simulation(tmp_path):
-    ghdl = shutil.which("ghdl")
-    if ghdl is None:
-        pytest.skip("GHDL is not installed")
     arch = _architecture()
     printer = VhdlPrinter(DataType(8))
     printer.print(arch, path=tmp_path)
@@ -348,13 +327,9 @@ end architecture;
 """
     (tmp_path / "memory_test.vhdl").write_text(testbench)
     sources = [*printer.get_compile_order(arch), "memory_test.vhdl"]
-    for arguments in (
-        ["-a", "--std=08", *sources],
-        ["-e", "--std=08", "memory_test"],
-        ["-r", "--std=08", "memory_test", "--assert-level=error", "--stop-time=200ns"],
-    ):
+    for command in vhdl_commands(sources, "memory_test", stop_time="200ns"):
         result = subprocess.run(
-            [ghdl, *arguments],
+            command,
             cwd=tmp_path,
             capture_output=True,
             text=True,
