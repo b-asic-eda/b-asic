@@ -17,6 +17,7 @@ from b_asic.graph_component import GraphComponent
 from b_asic.port import InputPort
 from b_asic.schedule import Schedule
 from b_asic.sfg import SFG
+from b_asic.utility_operations import Probe
 
 
 def sfg_to_python(
@@ -167,9 +168,13 @@ def sfg_to_python(
     if not sfg_name_var.isidentifier() or iskeyword(sfg_name_var):
         sfg_name_var = f"sfg{counter}" if counter else "sfg"
     result += "\n# Signal flow graph:\n"
-    result += (
-        f"{sfg_name_var} = SFG(inputs={inputs}, outputs={outputs}, name={sfg_name!r})\n"
+    probes = sfg.find_by_type(Probe)
+    probe_roots = (
+        ", probes=[" + ", ".join(probe.graph_id for probe in probes) + "]"
+        if probes
+        else ""
     )
+    result += f"{sfg_name_var} = SFG(inputs={inputs}, outputs={outputs}, name={sfg_name!r}{probe_roots})\n"
     result += "\n# SFG Properties:\n" + "prop = {'name':" + f"{sfg_name_var}" + "}\n"
 
     if suffix is not None:

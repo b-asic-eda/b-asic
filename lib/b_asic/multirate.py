@@ -14,7 +14,7 @@ from b_asic.port import InputPort, OutputPort
 from b_asic.signal import Signal
 from b_asic.special_operations import Compression, Delay, Expansion, Input, Output
 from b_asic.types import GraphID
-from b_asic.utility_operations import Sink
+from b_asic.utility_operations import Probe, Sink
 
 if TYPE_CHECKING:
     from b_asic.sfg import SFG
@@ -255,11 +255,21 @@ def normalize_rates(sfg: SFG) -> RateNormalization:
         for operation in graph.operations
         for port in operation.outputs
     }
+    result_sources.update(
+        {
+            operation.key(0, operation.graph_id): tuple(
+                resolve(operation.input(0).connected_source, phase)
+                for phase in range(counts[operation])
+            )
+            for operation in graph.operations
+            if isinstance(operation, Probe)
+        }
+    )
     sink_roots = [
         replacement
         for replacements in copies.values()
         for replacement in replacements
-        if isinstance(replacement, Sink)
+        if isinstance(replacement, (Sink, Probe))
     ]
     for replacements in [*copies.values(), zeros]:
         for replacement in replacements:
