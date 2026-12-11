@@ -6,6 +6,7 @@ from pathlib import Path
 from apytypes import APyCFixed, APyCFloat
 
 from b_asic.architecture import Architecture
+from b_asic.code_printer.printer import _UNSET, _Unset
 from b_asic.code_printer.util import bin_str
 from b_asic.data_type import DataType
 from b_asic.simulation import ResultArrayMap
@@ -16,22 +17,28 @@ class VhdlTbPrinter:
     """
     Class for generating VHDL test benches.
 
+    All arguments are keyword-only and may be supplied in the constructor or
+    :meth:`print`. Constructor settings are defaults; explicit print options
+    override them for that call only. See :meth:`print` for generation options.
+
     Parameters
     ----------
-    sim_results : :data:`~b_asic.simulation.ResultArrayMap`
+    arch : :class:`~b_asic.architecture.Architecture`, optional
+        Default architecture. May instead be supplied to :meth:`print`.
+    dt : :class:`~b_asic.data_type.DataType`, optional
+        Default data type. May instead be supplied to :meth:`print`.
+    sim_results : :data:`~b_asic.simulation.ResultArrayMap`, optional
         Simulation results mapping graph IDs to their output values over iterations.
+        Must be obtained by simulating ``schedule.sfg``, not the original SFG.
+        May instead be supplied to :meth:`print`.
     """
 
-    _sim_results: ResultArrayMap
-
-    def __init__(self, sim_results: ResultArrayMap):
-        self._sim_results = sim_results
-
-    def print(
+    def __init__(
         self,
-        arch: Architecture,
-        dt: DataType,
         *,
+        arch: Architecture | None = None,
+        dt: DataType | None = None,
+        sim_results: ResultArrayMap | None = None,
         path: str | Path = Path(),
         asserts: bool = True,
         io_registers: bool = False,
@@ -43,17 +50,61 @@ class VhdlTbPrinter:
         rel_tol: float | None = None,
         vunit: bool = False,
     ) -> None:
+        self._print_defaults = {
+            "arch": arch,
+            "dt": dt,
+            "sim_results": sim_results,
+            "path": path,
+            "asserts": asserts,
+            "io_registers": io_registers,
+            "input_register": input_register,
+            "output_register": output_register,
+            "enable_pin": enable_pin,
+            "warmup_laps": warmup_laps,
+            "abs_tol": abs_tol,
+            "rel_tol": rel_tol,
+            "vunit": vunit,
+        }
+
+    def print(
+        self,
+        *,
+        arch: Architecture | _Unset = _UNSET,
+        dt: DataType | _Unset = _UNSET,
+        sim_results: ResultArrayMap | _Unset = _UNSET,
+        path: str | Path | _Unset = _UNSET,
+        asserts: bool | _Unset = _UNSET,
+        io_registers: bool | _Unset = _UNSET,
+        input_register: bool | _Unset = _UNSET,
+        output_register: bool | _Unset = _UNSET,
+        enable_pin: bool | _Unset = _UNSET,
+        warmup_laps: int | _Unset = _UNSET,
+        abs_tol: float | _Unset | None = _UNSET,
+        rel_tol: float | _Unset | None = _UNSET,
+        vunit: bool | _Unset = _UNSET,
+    ) -> None:
         """
         Generate the VHDL test bench file.
 
+        Omitted options retain their constructor settings. Explicit values,
+        including ``False``, ``0``, and ``None`` where supported, override them
+        for this call only. Overrides leave constructor defaults unchanged,
+        including when generation fails.
+
         Parameters
         ----------
-        arch : :class:`~b_asic.architecture.Architecture`
+        arch : :class:`~b_asic.architecture.Architecture`, optional
             The architecture to generate the testbench for.
-        dt : :class:`~b_asic.data_type.DataType`
+            Must be supplied to the constructor or this method.
+        dt : :class:`~b_asic.data_type.DataType`, optional
             The data type used for port widths in signal declarations.
-        path : str or Path, default Path()
-            The output directory path, defaults to the current directory.
+            Must be supplied to the constructor or this method.
+        sim_results : :data:`~b_asic.simulation.ResultArrayMap`, optional
+            Simulation results obtained from ``schedule.sfg``. Must be supplied
+            to the constructor or this method.
+        path : str or Path, optional
+            The output directory path. Defaults to the constructor setting,
+            or the current directory if neither call supplies it.
         asserts : bool, default True
             Whether to include output assertions in the testbench.
         io_registers : bool, default False
@@ -72,19 +123,71 @@ class VhdlTbPrinter:
         abs_tol : float or None, default None
             Absolute tolerance for output assertions. When set (together with
             or instead of *rel_tol*), assertions use ``ieee.float_pkg`` real
-            comparisons instead of exact bit patterns.
+            comparisons instead of exact bit patterns. Pass ``None`` to clear
+            the constructor's absolute tolerance for this call.
         rel_tol : float or None, default None
             Relative tolerance for output assertions. Combined with *abs_tol*
-            as ``max(abs_tol, rel_tol * abs(expected))``.
+            as ``max(abs_tol, rel_tol * abs(expected))``. Pass ``None`` to clear
+            the constructor's relative tolerance for this call.
         vunit : bool, default False
             Generate a VUnit testbench with a ``runner_cfg`` generic and test
             runner setup and cleanup instead of stopping the simulation directly.
         """
+        overrides = {
+            "arch": arch,
+            "dt": dt,
+            "sim_results": sim_results,
+            "path": path,
+            "asserts": asserts,
+            "io_registers": io_registers,
+            "input_register": input_register,
+            "output_register": output_register,
+            "enable_pin": enable_pin,
+            "warmup_laps": warmup_laps,
+            "abs_tol": abs_tol,
+            "rel_tol": rel_tol,
+            "vunit": vunit,
+        }
+        options = self._print_defaults | {
+            key: value for key, value in overrides.items() if value is not _UNSET
+        }
+        if options["arch"] is None:
+            raise ValueError(
+                "An architecture must be supplied as arch to the constructor or print"
+            )
+        if options["dt"] is None:
+            raise ValueError(
+                "A data type must be supplied as dt to the constructor or print"
+            )
+        if options["sim_results"] is None:
+            raise ValueError(
+                "Simulation results must be supplied as sim_results to the constructor or print"
+            )
+        self._print(**options)
+
+    def _print(
+        self,
+        *,
+        arch: Architecture,
+        dt: DataType,
+        sim_results: ResultArrayMap,
+        path: str | Path,
+        asserts: bool,
+        io_registers: bool,
+        input_register: bool,
+        output_register: bool,
+        enable_pin: bool,
+        warmup_laps: int,
+        abs_tol: float | None,
+        rel_tol: float | None,
+        vunit: bool,
+    ) -> None:
+        """Generate files using the resolved options without changing defaults."""
         path = Path(path)
 
         is_complex = any(
             isinstance(v[0], (complex, APyCFixed, APyCFloat))
-            for v in self._sim_results.values()
+            for v in sim_results.values()
         )
 
         # Track which graph_ids have been marked as input/output and their schedule
@@ -108,7 +211,7 @@ class VhdlTbPrinter:
         output_offset = (1 if input_register else 0) + (1 if output_register else 0)
 
         for gid in io_marked:
-            values = self._sim_results[gid]
+            values = sim_results[gid]
             pe_name = io_marked[gid]["pe_name"]
             is_input = io_marked[gid]["is_input"]
             start_time = io_marked[gid]["start_time"]

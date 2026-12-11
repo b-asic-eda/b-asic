@@ -1,4 +1,5 @@
 import ast
+from copy import copy
 
 import pytest
 
@@ -6,6 +7,131 @@ from b_asic import QuantizationMode
 from b_asic.data_type import DataType
 from b_asic.simulation import Simulation
 from b_asic.tb_printer import CocotbPrinter
+
+
+@pytest.fixture
+def sim_results(schedule_simple_loop):
+    sim = Simulation(schedule_simple_loop.sfg, [lambda n: n / 16], DataType((3, 7)))
+    sim.run_for(3)
+    return sim.results
+
+
+def read_settings(path):
+    """Read generated constants without importing or running cocotb."""
+    return {
+        node.targets[0].id: ast.literal_eval(node.value)
+        for node in ast.parse((path / "tb.py").read_text()).body
+        if isinstance(node, ast.Assign)
+        and isinstance(node.targets[0], ast.Name)
+        and node.targets[0].id != "SOURCES"
+    }
+
+
+@pytest.mark.parametrize("init_arch", [False, True])
+@pytest.mark.parametrize("init_results", [False, True])
+def test_settings_in_either_call(
+    tmp_path, arch_simple_loop, sim_results, init_arch, init_results
+):
+    settings = {"arch": arch_simple_loop, "sim_results": sim_results}
+    constructor_keys = ({"arch"} if init_arch else set()) | (
+        {"sim_results"} if init_results else set()
+    )
+    printer = CocotbPrinter(
+        path=tmp_path,
+        **{key: value for key, value in settings.items() if key in constructor_keys},
+    )
+    printer.print(
+        **{key: value for key, value in settings.items() if key not in constructor_keys}
+    )
+    assert read_settings(tmp_path)["ENTITY_NAME"] == arch_simple_loop.entity_name
+    assert read_settings(tmp_path)["SEQUENCE"]
+
+
+def test_constructor_defaults_and_overrides(tmp_path, arch_simple_loop, sim_results):
+    defaults = {
+        "simulator": "yavs",
+        "waves": True,
+        "gui": True,
+        "csv": True,
+        "asserts": False,
+        "io_registers": True,
+        "input_register": True,
+        "output_register": True,
+        "enable_pin": False,
+    }
+    printer = CocotbPrinter(
+        arch=arch_simple_loop, sim_results=sim_results, path=tmp_path, **defaults
+    )
+    printer.print()
+    original = (tmp_path / "tb.py").read_text()
+    original_makefile = (tmp_path / "Makefile").read_text()
+    settings = read_settings(tmp_path)
+    assert (tmp_path / "yavs_runner.py").is_file()
+    for name in ("simulator", "waves", "gui", "csv", "asserts", "enable_pin"):
+        assert settings[name.upper()] == defaults[name]
+
+    overrides = {
+        name: not value for name, value in defaults.items() if isinstance(value, bool)
+    }
+    overrides["simulator"] = "nvc"
+    variant = tmp_path / "variant"
+    variant.mkdir()
+    printer.print(path=str(variant), **overrides)
+    variant_settings = read_settings(variant)
+    assert not (variant / "yavs_runner.py").exists()
+    for name in ("simulator", "waves", "gui", "csv", "asserts", "enable_pin"):
+        assert variant_settings[name.upper()] == overrides[name]
+    assert variant_settings["SEQUENCE"] != settings["SEQUENCE"]
+
+    reference = tmp_path / "reference"
+    reference.mkdir()
+    CocotbPrinter().print(
+        arch=arch_simple_loop,
+        sim_results=sim_results,
+        path=reference,
+        **(defaults | overrides),
+    )
+    assert (variant / "tb.py").read_text() == (reference / "tb.py").read_text()
+    assert (variant / "Makefile").read_text() == (reference / "Makefile").read_text()
+
+    printer.print()
+    assert (tmp_path / "tb.py").read_text() == original
+    assert (tmp_path / "Makefile").read_text() == original_makefile
+
+
+def test_architecture_and_results_overrides_are_temporary(
+    tmp_path, arch_simple_loop, sim_results
+):
+    printer = CocotbPrinter(
+        arch=arch_simple_loop, sim_results=sim_results, path=tmp_path
+    )
+    printer.print()
+    original = (tmp_path / "tb.py").read_text()
+    original_settings = read_settings(tmp_path)
+
+    other_arch = copy(arch_simple_loop)
+    other_arch.set_entity_name("variant")
+    other_results = {gid: list(reversed(values)) for gid, values in sim_results.items()}
+    printer.print(arch=other_arch, sim_results=other_results)
+    settings = read_settings(tmp_path)
+    assert settings["ENTITY_NAME"] == "variant"
+    assert settings["SEQUENCE"] != original_settings["SEQUENCE"]
+
+    with pytest.raises(KeyError):
+        printer.print(arch=other_arch, sim_results={}, waves=True)
+    printer.print()
+    assert (tmp_path / "tb.py").read_text() == original
+
+
+def test_required_settings_and_keyword_only_arguments(arch_simple_loop, sim_results):
+    with pytest.raises(ValueError, match="architecture"):
+        CocotbPrinter(sim_results=sim_results).print()
+    with pytest.raises(ValueError, match="sim_results"):
+        CocotbPrinter(arch=arch_simple_loop).print()
+    with pytest.raises(TypeError, match="positional"):
+        CocotbPrinter(sim_results)
+    with pytest.raises(TypeError, match="positional"):
+        CocotbPrinter(sim_results=sim_results).print(arch_simple_loop)
 
 
 def test_simple_loop(tmp_path, arch_simple_loop, schedule_simple_loop):
@@ -17,8 +143,8 @@ def test_simple_loop(tmp_path, arch_simple_loop, schedule_simple_loop):
     sim = Simulation(schedule_simple_loop.sfg, [lambda n: n / 16], dt)
     sim.run_for(20)
 
-    tb_printer = CocotbPrinter(sim.results)
-    tb_printer.print(arch_simple_loop, schedule_simple_loop, path=tmp_path)
+    tb_printer = CocotbPrinter(sim_results=sim.results)
+    tb_printer.print(arch=arch_simple_loop, path=tmp_path)
 
     # find python testbench file(s)
     py_files = [p for p in list(tmp_path.rglob("*")) if p.suffix == ".py"]
@@ -99,7 +225,6 @@ def test_multiple_io(
     tmp_path,
     sfg_two_inputs_two_outputs_independent_with_cmul_scaled,
     arch_two_inputs_two_outputs_independent_with_cmul_scaled,
-    schedule_two_inputs_two_outputs_independent_with_cmul_scaled,
 ):
     dt = DataType(
         wl=(1, 7),
@@ -113,10 +238,9 @@ def test_multiple_io(
     )
     sim.run_for(20)
 
-    tb_printer = CocotbPrinter(sim.results)
+    tb_printer = CocotbPrinter(sim_results=sim.results)
     tb_printer.print(
-        arch_two_inputs_two_outputs_independent_with_cmul_scaled,
-        schedule_two_inputs_two_outputs_independent_with_cmul_scaled,
+        arch=arch_two_inputs_two_outputs_independent_with_cmul_scaled,
         path=tmp_path,
     )
 

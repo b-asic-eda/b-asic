@@ -175,8 +175,8 @@ sim.run_for(10 * schedule.schedule_time)
 # If a VHDL testbench is preferred, :class:`~b_asic.tb_printer.VhdlTbPrinter` is also available.
 from b_asic.tb_printer import CocotbPrinter
 
-cocotb_printer = CocotbPrinter(sim.results)
-cocotb_printer.print(arch, schedule, path="generated", simulator = "ghdl", waves=True)
+cocotb_printer = CocotbPrinter(sim_results=sim.results)
+cocotb_printer.print(arch=arch, path="generated", simulator = "ghdl", waves=True)
 
 # %%
 # This writes a ``tb.py`` file containing the testbench.
