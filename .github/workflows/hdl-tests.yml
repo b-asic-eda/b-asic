@@ -18,6 +18,33 @@ on:
   pull_request:
     branches: ["main"]
 
+env:
+  # Build, runtime, and test dependencies shared by the headless HDL jobs.
+  HDL_DEPENDENCIES: |
+    ninja
+    meson-python>=0.16
+    setuptools_scm>=8.1
+    numpy>=2
+    scipy>=1.9
+    qtpy>=2
+    graphviz>=0.21
+    matplotlib>=3.11
+    networkx>=3
+    pulp[highs]>=4.2
+    cpmpy>=1.1
+    ortools>=9.15,<9.16
+    highspy>=1.12,<1.13
+    qtawesome
+    natsort
+    apytypes>=0.5
+    lxml
+    pyEDAA.IPXACT>=0.6.6
+    pytest
+    pytest-cov
+    pytest-timeout
+    sympy
+    cocotb>=2
+
 jobs:
   yavs:
     runs-on: "ubuntu-latest"
@@ -26,41 +53,41 @@ jobs:
       VUNIT_SIMULATOR: yavs
 
     steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
       - name: Set up YAVS
-        uses: ru551n/yavs-action@d96b24149cc9e0e77b28ddfa709f537723d580b6 # v1
+        uses: ru551n/yavs-action@d96b24149cc9e0e77b28ddfa709f537723d580b6 # v1.1.0
         with:
           version: "0.22.1"
       - name: Check simulator installation
         run: yavs --version
       - name: Set up Python 3.12
-        uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            .github/workflows/hdl-tests.yml
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pytest numpy meson-python setuptools_scm cocotb pytest-cov ninja matplotlib networkx scipy "pulp[highs]>=4.2" qtawesome natsort qtpy apytypes graphviz "vunit-yavs==0.22.1" "llvmlite>=0.46" sympy
-          if ! command -v clang >/dev/null 2>&1; then
-            sudo apt-get update -yy
-            sudo apt-get install -yy clang
-          fi
+          python -m pip install vunit-yavs -r /dev/stdin <<< "$HDL_DEPENDENCIES"
       - name: Install B-ASIC
         run: |
           git fetch --tags
           python -m pip install --no-deps --no-build-isolation -v --editable .
       - name: Test with pytest
         run: |
-          pytest -m vhdl --color=yes --cov=lib --log-level=DEBUG test
+          pytest -m vhdl --durations=10 --color=yes --cov=lib --log-level=DEBUG test
       - name: Run VUnit tests
         run: python lib/b_asic/code_printer/testbench/test.py
       - name: Upload coverage reports to Codecov
         if: ${{ !cancelled()}}
-        uses: codecov/codecov-action@5a1091511ad55cbe89839c7260b706298ca349f7 # v5.5.1
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
@@ -70,44 +97,41 @@ jobs:
     runs-on: "ubuntu-latest"
 
     steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
-      # - uses: nickg/setup-nvc@40dcbd31cf07b60479a31f94a5df70c0bfbb9ce5  # v1v1
-      - uses: nickg/setup-nvc@master # v1v1
+      - uses: nickg/setup-nvc@48f966dfc9b27bf13e873a473fcf1649ef8f5a0f # v1
         with:
           version: latest
       - name: Check simulator installation
         run: |
           nvc --version # Make sure nvc was installed successfully
       - name: Set up Python 3.12
-        uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            .github/workflows/hdl-tests.yml
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pytest numpy meson-python setuptools_scm cocotb pytest-cov ninja matplotlib networkx scipy "pulp[highs]>=4.2" qtawesome natsort qtpy apytypes graphviz vunit_hdl "llvmlite>=0.46" sympy
-          if ! command -v clang >/dev/null 2>&1; then
-            sudo apt-get update -yy
-            sudo apt-get install -yy clang
-          fi
+          python -m pip install vunit_hdl -r /dev/stdin <<< "$HDL_DEPENDENCIES"
       - name: Install B-ASIC
         run: |
           git fetch --tags
-          python -m pip install --no-build-isolation -v --editable .
+          python -m pip install --no-deps --no-build-isolation -v --editable .
       - name: Test with pytest
         run: |
-          SIM=nvc pytest -m vhdl --color=yes --cov=lib --log-level=DEBUG test
+          SIM=nvc pytest -m vhdl --durations=10 --color=yes --cov=lib --log-level=DEBUG test
       - name: Run VUnit tests
-        run: |
-          python -m pip install vunit-hdl
-          python lib/b_asic/code_printer/testbench/test.py
+        run: python lib/b_asic/code_printer/testbench/test.py
       - name: Upload coverage reports to Codecov
         if: ${{ !cancelled()}}
-        uses: codecov/codecov-action@5a1091511ad55cbe89839c7260b706298ca349f7 # v5.5.1
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
@@ -117,38 +141,38 @@ jobs:
     runs-on: "ubuntu-latest"
 
     steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
       - name: Run VHDL Simulation
-        uses: ghdl/setup-ghdl@v1
+        uses: ghdl/setup-ghdl@75eff367dadc0cd06454a118db0b458d44fdc3c3 # v1.5.1
         with:
           version: nightly
           backend: mcode
           investigate: true
       - name: Set up Python 3.12
-        uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            .github/workflows/hdl-tests.yml
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pytest numpy meson-python setuptools_scm cocotb pytest-cov ninja matplotlib networkx scipy "pulp[highs]>=4.2" qtawesome natsort qtpy apytypes graphviz "llvmlite>=0.46" sympy
-          if ! command -v clang >/dev/null 2>&1; then
-            sudo apt-get update -yy
-            sudo apt-get install -yy clang
-          fi
+          python -m pip install vunit_hdl -r /dev/stdin <<< "$HDL_DEPENDENCIES"
       - name: Install B-ASIC
         run: |
           git fetch --tags
-          python -m pip install --no-build-isolation -v --editable .
+          python -m pip install --no-deps --no-build-isolation -v --editable .
       - name: Test with pytest
         run: |
-          SIM=ghdl pytest -m vhdl --color=yes --cov=lib --log-level=DEBUG test
+          SIM=ghdl pytest -m vhdl --durations=10 --color=yes --cov=lib --log-level=DEBUG test
       - name: Upload coverage reports to Codecov
         if: ${{ !cancelled()}}
-        uses: codecov/codecov-action@5a1091511ad55cbe89839c7260b706298ca349f7 # v5.5.1
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}

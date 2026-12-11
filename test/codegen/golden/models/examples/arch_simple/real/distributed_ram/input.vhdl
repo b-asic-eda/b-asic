@@ -25,8 +25,6 @@ architecture rtl of input is
 
     -- Arithmetic core signals
     signal res_arith_io : signed(15 downto 0);
-    signal res_quant_io : signed(15 downto 0);
-    signal res_overflow_io : signed(15 downto 0);
     signal res_overflow_0 : signed(15 downto 0);
 
 begin
@@ -36,12 +34,6 @@ begin
 
     -- Arithmetic core
     res_arith_io <= resize(signed(std_logic_vector'(p_0_in & "00")), 16);
-
-    -- Quantization of io: magnitude truncation, no fractional bits removed
-    res_quant_io <= res_arith_io(15 downto 0);
-
-    -- Overflow handling of io: saturation
-    res_overflow_io <= res_quant_io(15 downto 0);
-    res_overflow_0 <= signed(std_logic_vector(res_overflow_io));
+    res_overflow_0 <= signed(std_logic_vector(res_arith_io));
 
 end architecture rtl;

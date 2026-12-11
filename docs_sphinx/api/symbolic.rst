@@ -1,5 +1,5 @@
 Symbolic SFG analysis
-====================
+=====================
 
 Install the optional dependency with ``pip install 'b-asic[symbolic]'``.
 The :meth:`~b_asic.sfg.SFG.to_sympy` method returns a
@@ -71,7 +71,7 @@ the source graph. Constants introduced by automatic composite expansion keep
 their numerical values.
 
 States and transfer functions
-----------------------------
+-----------------------------
 
 All expression vectors are immutable SymPy column matrices. Inputs and outputs
 follow graph interface order, with ``input_ids`` and ``output_ids`` identifying
@@ -127,7 +127,7 @@ feedback through delays is supported. Multirate graphs require explicit
 to interpret the resulting transfer matrix over one common period.
 
 Transforming symbolic results
-----------------------------
+-----------------------------
 
 The graph and state-space result classes support immutable, elementwise SymPy
 transformations. Each call returns the same result type with its mathematical

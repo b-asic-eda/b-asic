@@ -147,7 +147,7 @@ by Clang. The return value becomes the graph's single output. LLVM value names
 are used as operation names where available.
 
 Runtime if/else and conditional expressions
-------------------------------------------
+-------------------------------------------
 
 Simple runtime conditions can select between values. For example:
 

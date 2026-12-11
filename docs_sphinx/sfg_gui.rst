@@ -163,7 +163,7 @@ including on flipped or rotated operations.
    * - Constant / constant multiplication
      - c / k×
    * - Square root / magnitude / complex conjugate
-     - √ / |x| / x*
+     - √ / ``|x|`` / ``x*``
    * - Minimum / maximum
      - min / max
    * - Symmetric twoport adaptor

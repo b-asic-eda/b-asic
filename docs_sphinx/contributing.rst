@@ -38,6 +38,11 @@ The test suite can be run using `pytest <https://docs.pytest.org/>`_::
 
    pytest
 
+On Ubuntu, if pytest reports that ``libEGL.so.1`` is missing while loading
+Qt, install the EGL runtime and rerun pytest::
+
+   sudo apt-get install libegl1
+
 VHDL simulator tests
 ~~~~~~~~~~~~~~~~~~~~
 
@@ -98,7 +103,7 @@ package when needed, and VHDL language-server configuration. The compile order
 is saved separately as ``compile_order.txt`` and compared too.
 
 Analyzing the golden VHDL
-^^^^^^^^^^^^^^^^^^^^^^^^
+^^^^^^^^^^^^^^^^^^^^^^^^^
 
 ``test_vhdl_analysis.py`` discovers every checked-in VHDL model and analyzes
 each design independently with NVC, GHDL and YAVS when available on ``PATH``.
@@ -116,7 +121,7 @@ the design, so floating-point vendor IP implementations are not required.
 New golden-model directories are discovered automatically.
 
 Reviewing and approving changes
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 A normal run never creates or updates golden files. A missing model, an added
 or removed generated file, or any changed text causes a failure. The failure
