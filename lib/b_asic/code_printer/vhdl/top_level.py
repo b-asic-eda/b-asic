@@ -140,19 +140,14 @@ def architecture(
     if streams:
         streaming.declarations(f, streams, dt)
     pe_mux_info, mem_mux_info = _collect_mux_info(arch)
-    if controls:
-        controls = dict(controls)
-        controls[""] = control.mux_controls(
-            arch.memory_schedule_time,
-            [mux for mux in pe_mux_info if mux[0].entity_name in controls],
-            [mux for mux in mem_mux_info if mux[0].entity_name in controls],
-            multiplexer_control_registered,
-        )
-    local_pe_muxes = [mux for mux in pe_mux_info if mux[0].entity_name not in controls]
-    local_mem_muxes = [
-        mux for mux in mem_mux_info if mux[0].entity_name not in controls
-    ]
-    all_controls = [item for items in controls.values() for item in items]
+    # Interconnect muxes live at the top level regardless of which units
+    # generate their own controls. Their routing repeats on the memory period.
+    mux_controls = control.mux_controls(
+        arch.memory_schedule_time,
+        pe_mux_info,
+        mem_mux_info,
+        multiplexer_control_registered,
+    )
     if unfolded:
         pe_controls = [
             item
@@ -160,32 +155,22 @@ def architecture(
             for item in controls.get(pe.entity_name, [])
         ]
         memory_controls = [
-            item
-            for name in [*(mem.entity_name for mem in arch.memories), ""]
-            for item in controls.get(name, [])
+            item for mem in arch.memories for item in controls.get(mem.entity_name, [])
         ]
         control_groups = [
             (pe_controls, arch.schedule_time, "pe_", "schedule_cnt"),
-            (memory_controls, arch.memory_schedule_time, "memory_", memory_counter),
+            (
+                memory_controls + mux_controls,
+                arch.memory_schedule_time,
+                "memory_",
+                memory_counter,
+            ),
         ]
     else:
-        control_groups = [(all_controls, arch.schedule_time, "", "schedule_cnt")]
-    local_tables = []
-    # Muxes for the same destination can share columns, but remain
-    # independent of other units and of the centralized control ROM.
-    for unit, items in control.mux_controls_by_unit(
-        arch.memory_schedule_time,
-        [*local_pe_muxes, *local_mem_muxes],
-        multiplexer_control_registered,
-    ).items():
-        local_tables.append(
-            control.LocalControlTable(
-                items,
-                arch.memory_schedule_time,
-                f"{unit}_mux_",
-                compress=compress_control_columns,
-            )
-        )
+        unit_controls = [item for items in controls.values() for item in items]
+        control_groups = [
+            (unit_controls + mux_controls, arch.schedule_time, "", "schedule_cnt")
+        ]
     compressed = {
         prefix: control.compress_columns(items, period, prefix)
         for items, period, prefix, _ in control_groups
@@ -195,8 +180,6 @@ def architecture(
         control.declarations(
             f, items, period, prefix=prefix, compressed=compressed.get(prefix)
         )
-    for table in local_tables:
-        table.declarations(f)
     has_memory_io = any(memory_io.is_memory_io(pe) for pe in arch.processing_elements)
     if has_memory_io:
         common.signal_declaration(f, "memory_io_en", "std_logic")
@@ -261,8 +244,13 @@ def architecture(
             schedule_time=arch.memory_schedule_time,
             counter=memory_counter,
         )
-    if all_controls:
-        common.write(f, 1, "-- Centralized control")
+    has_top_controls = any(items for items, _, _, _ in control_groups)
+    if has_top_controls:
+        common.write(
+            f,
+            1,
+            "-- Centralized control" if controls else "-- Interconnect mux control",
+        )
     for items, period, prefix, counter in control_groups:
         control.statements(
             f,
@@ -273,11 +261,8 @@ def architecture(
             counter=counter,
             compressed=compressed.get(prefix),
         )
-    if all_controls:
+    if has_top_controls:
         common.blank(f)
-
-    for table in local_tables:
-        table.statements(f, en_sig, memory_counter, reset=True)
 
     _write_interconnect(f, dt, pe_mux_info, mem_mux_info, arch)
 

@@ -342,17 +342,8 @@ def memory_controls(memory: "Memory", options: dict) -> list[Control]:
 def mux_controls(
     schedule_time: int, pe_mux_info: list, mem_mux_info: list, registered: bool
 ) -> list[Control]:
-    groups = mux_controls_by_unit(
-        schedule_time, [*pe_mux_info, *mem_mux_info], registered
-    )
-    return [item for group in groups.values() for item in group]
-
-
-def mux_controls_by_unit(
-    schedule_time: int, muxes: list, registered: bool
-) -> dict[str, list[Control]]:
-    groups = {}
-    for unit, port, assignments in muxes:
+    controls = []
+    for unit, port, assignments in [*pe_mux_info, *mem_mux_info]:
         name = unit.entity_name
         sources = unique_sources(assignments)
         if len(sources) < 2:
@@ -363,7 +354,7 @@ def mux_controls_by_unit(
             values[(time - int(registered)) % schedule_time] = bin_str(
                 sources.index(source), bits
             )
-        groups.setdefault(name, []).append(
+        controls.append(
             Control(
                 f"{name}_{port}_sel",
                 "",
@@ -373,7 +364,7 @@ def mux_controls_by_unit(
                 registered,
             )
         )
-    return groups
+    return controls
 
 
 @dataclass

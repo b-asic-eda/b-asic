@@ -92,6 +92,7 @@ def test_selective_control(tmp_path, arch_simple, registered):
         compress_control_columns=False,
     )
     top = (tmp_path / "simple.vhdl").read_text()
+    assert top.count("control_rom_type is array") == 1
     assert "alias mem0_ctrl_write_en_0 " in top
     assert "alias mem0_0_sel " in top
     assert "alias adder_1_sel " in top
@@ -101,10 +102,14 @@ def test_selective_control(tmp_path, arch_simple, registered):
         in (tmp_path / "mult.vhdl").read_text()
     )
 
-    # Selecting a unit with only constant controls needs no ROM.
+    # Selecting a unit with only constant controls adds no bits to the mux ROM.
     for selection in ([], ["mult"]):
-        assert "constant control_rom " not in printer.print_Architecture(
+        mux_only = printer.print_Architecture(
             arch_simple, centralize_control=selection, compress_control_columns=False
+        )
+        assert (
+            "type control_rom_type is array (0 to 7) of std_logic_vector(1 downto 0);"
+            in mux_only
         )
 
 
@@ -204,15 +209,20 @@ def test_central_and_distributed_mux_compression(arch_simple):
     local = printer.print_Architecture(
         arch_simple, centralize_control=False, compress_control_columns=True
     )
-    assert "constant control_rom " not in local
-    assert "constant adder_mux_control_rom " in local
+    assert local.count("control_rom_type is array") == 1
+    assert (
+        "type control_rom_type is array (0 to 7) of std_logic_vector(0 downto 0);"
+        in local
+    )
+    assert "adder_1_sel <= (0 => control_word(0));" in local
+    assert "mem0_0_sel <= (0 => control_word(0));" in local
 
 
 def test_simple_distributed_control(tmp_path, arch_simple):
     printer = VhdlPrinter(DataType(7))
     printer.print(arch_simple, path=tmp_path)
 
-    assert "constant control_rom " not in (tmp_path / "simple.vhdl").read_text().lower()
+    assert "constant control_rom " in (tmp_path / "simple.vhdl").read_text().lower()
     for memory in arch_simple.memories:
         code = (tmp_path / f"{memory.entity_name}.vhdl").read_text().lower()
         assert "constant local_control_rom " in code
