@@ -9,6 +9,7 @@
 #include <fmt/format.h>
 #include <limits>
 #include <pybind11/numpy.h>
+#include <unordered_map>
 #include <utility>
 
 namespace py = pybind11;
@@ -16,8 +17,31 @@ namespace py = pybind11;
 namespace asic {
 
 simulation::simulation(pybind11::handle sfg, std::optional<std::vector<std::optional<input_provider_type>>> input_providers)
-	: m_code(compile_simulation(sfg))
-	, m_input_functions(sfg.attr("input_count").cast<std::size_t>(), [](iteration_type) -> number { return number{}; }) {
+	: m_input_functions(sfg.attr("input_count").cast<std::size_t>(), [](iteration_type) -> number { return number{}; })
+	, m_input_samples(m_input_functions.size(), 1)
+	, m_output_samples(sfg.attr("output_count").cast<std::size_t>(), 1) {
+	if (sfg.attr("is_multirate").cast<bool>()) {
+		auto const normalization = sfg.attr("to_single_rate")();
+		m_code = compile_simulation(normalization.attr("sfg"));
+		m_input_samples = normalization.attr("input_samples").cast<std::vector<std::size_t>>();
+		m_output_samples = normalization.attr("output_samples").cast<std::vector<std::size_t>>();
+		auto indices = std::unordered_map<result_key, result_index_type>{};
+		for (auto const& [i, key] : enumerate(m_code.result_keys)) {
+			indices.emplace(key, static_cast<result_index_type>(i));
+		}
+		for (auto const& [key, index] : m_code.result_aliases) {
+			indices[key] = index;
+		}
+		for (auto const& item : normalization.attr("result_phases").cast<py::dict>()) {
+			auto phases = std::vector<result_index_type>{};
+			for (auto const phase : item.second) {
+				phases.push_back(indices.at(phase.cast<result_key>()));
+			}
+			m_result_phases.emplace_back(item.first.cast<result_key>(), std::move(phases));
+		}
+	} else {
+		m_code = compile_simulation(sfg);
+	}
 	m_delays.reserve(m_code.delays.size());
 	for (auto const& delay : m_code.delays) {
 		m_delays.push_back(delay.initial_value);
@@ -38,10 +62,20 @@ void simulation::set_input(std::size_t index, input_provider_type input_provider
 			return value;
 		};
 	} else if (auto* const list = std::get_if<std::vector<number>>(&input_provider)) {
+		auto const count = m_input_samples[index];
+		if (list->size() % count != 0) {
+			throw py::value_error{
+				fmt::format("Input arrays must contain whole simulation periods ({} samples per iteration for input {}).", count, index)};
+		}
+		auto const length = list->size() / count;
+		if (length > std::numeric_limits<iteration_type>::max()) {
+			throw py::value_error{"Simulation input length overflow"};
+		}
 		if (!m_input_length) {
-			m_input_length = static_cast<iteration_type>(list->size());
-		} else if (*m_input_length != static_cast<iteration_type>(list->size())) {
-			throw py::value_error{fmt::format("Inconsistent input length for simulation (was {}, got {})", *m_input_length, list->size())};
+			m_input_length = static_cast<iteration_type>(length);
+		} else if (*m_input_length != length) {
+			throw py::value_error{
+				fmt::format("Inconsistent input length for simulation (was {} iterations, got {})", *m_input_length, length)};
 		}
 		m_input_functions[index] = [values = std::move(*list)](iteration_type n) -> number {
 			return values.at(n);
@@ -72,11 +106,23 @@ std::vector<number> simulation::run_until(iteration_type iteration, bool save_re
 	while (m_iteration < iteration) {
 		ASIC_DEBUG_MSG("Running simulation iteration.");
 		auto inputs = std::vector<number>(m_code.input_count);
-		for (auto&& [input, function] : zip(inputs, m_input_functions)) {
-			input = function(m_iteration);
+		auto input_offset = std::size_t{};
+		for (auto const& [i, function] : enumerate(m_input_functions)) {
+			auto const count = m_input_samples[i];
+			if (m_iteration > (std::numeric_limits<iteration_type>::max() - (count - 1)) / count) {
+				throw py::value_error{"Simulation sample index overflow"};
+			}
+			for (auto const phase : range(count)) {
+				inputs[input_offset++] = function(static_cast<iteration_type>(m_iteration * count + phase));
+			}
 		}
 		auto state = run_simulation(m_code, inputs, m_delays, bits_override, quantize);
-		result = std::move(state.stack);
+		result.clear();
+		auto output_offset = std::size_t{};
+		for (auto const count : m_output_samples) {
+			output_offset += count;
+			result.push_back(state.stack[output_offset - 1]);
+		}
 		if (save_results) {
 			m_results.push_back(std::move(state.results));
 		}
@@ -104,9 +150,30 @@ iteration_type simulation::iteration() const noexcept {
 	return m_iteration;
 }
 
+pybind11::tuple simulation::input_samples_per_iteration() const {
+	return py::tuple(py::cast(m_input_samples));
+}
+
+pybind11::tuple simulation::output_samples_per_iteration() const {
+	return py::tuple(py::cast(m_output_samples));
+}
+
 pybind11::dict simulation::results() const noexcept {
 	auto results = py::dict{};
 	if (!m_results.empty()) {
+		if (!m_result_phases.empty()) {
+			for (auto const& [key, phases] : m_result_phases) {
+				auto values = std::vector<number>{};
+				values.reserve(m_results.size() * phases.size());
+				for (auto const& result : m_results) {
+					for (auto const phase : phases) {
+						values.push_back(result[phase]);
+					}
+				}
+				results[py::str{key}] = py::array{static_cast<py::ssize_t>(values.size()), values.data()};
+			}
+			return results;
+		}
 		for (auto const& [i, key] : enumerate(m_code.result_keys)) {
 			auto values = std::vector<number>{};
 			values.reserve(m_results.size());
@@ -127,7 +194,9 @@ void simulation::clear_results() noexcept {
 }
 
 void simulation::clear_state() noexcept {
-	m_delays.clear();
+	for (auto const& [i, delay] : enumerate(m_code.delays)) {
+		m_delays[i] = delay.initial_value;
+	}
 }
 
 } // namespace asic

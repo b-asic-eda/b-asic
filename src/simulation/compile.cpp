@@ -10,6 +10,7 @@
 #include <fmt/format.h>
 #include <limits>
 #include <optional>
+#include <pybind11/stl.h>
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
@@ -91,10 +92,10 @@ private:
 	void add_probes(py::handle sfg, std::string_view prefix, sfg_info_stack const& sfg_stack, delay_queue& deferred_delays) {
 		for (auto const op : sfg.attr("operations")) {
 			auto const type_name = op.attr("type_name")().cast<std::string_view>();
-			if (type_name == "probe") {
+			if (type_name == "probe" || type_name == "sink") {
 				auto const source = py::object{op.attr("inputs")[py::int_{0}].attr("connected_source")};
 				if (source.is_none()) {
-					throw py::value_error{"Missing source in probe."};
+					throw py::value_error{"Missing source in observation."};
 				}
 				auto const pointer = source.ptr();
 				if (m_added_results.count(pointer) == 0) {
@@ -102,7 +103,9 @@ private:
 					// by run_simulation. Compile otherwise unreachable branches too.
 					this->add_source(op, 0, prefix, sfg_stack, deferred_delays);
 				}
-				m_code.result_aliases.emplace_back(key_base(op, prefix), m_added_results.at(pointer));
+				if (type_name == "probe") {
+					m_code.result_aliases.emplace_back(key_base(op, prefix), m_added_results.at(pointer));
+				}
 			} else if (type_name == "sfg") {
 				this->add_probes(op, key_base(op, prefix), push_sfg(sfg_stack, op, prefix.size()), deferred_delays);
 			}
@@ -237,15 +240,30 @@ private:
 		this->add_instruction(type, result_index, -1);
 	}
 
+	void add_operation_inputs(py::handle op, std::size_t output_index, std::size_t input_count, std::string_view prefix,
+							  sfg_info_stack const& sfg_stack, delay_queue& deferred_delays) {
+		auto required = std::vector<bool>(input_count, false);
+		for (auto const index : op.attr("inputs_required_for_output")(output_index)) {
+			required.at(index.cast<std::size_t>()) = true;
+		}
+		for (auto const i : range(input_count)) {
+			if (required[i]) {
+				this->add_source(op, i, prefix, sfg_stack, deferred_delays);
+			} else {
+				// Evaluators still receive the full input list, but unused inputs
+				// must not introduce dependencies (e.g. reflection-free adaptors).
+				this->add_instruction(instruction_type::push_constant, no_result_index, 1).value = number{};
+			}
+		}
+	}
+
 	void add_operation_output(py::handle op, std::size_t output_index, std::string_view prefix, sfg_info_stack const& sfg_stack,
 							  delay_queue& deferred_delays) {
 		auto const type_name = op.attr("type_name")().cast<std::string_view>();
-		auto const native_addsub = (type_name == "add" || type_name == "sub")
-			&& !op.attr("mul_j").cast<bool>()
-			&& op.attr("in0_scale").cast<int>() == 0
-			&& op.attr("in1_scale").cast<int>() == 0
-			&& op.attr("out0_scale").cast<int>() == 0;
-		if (type_name == "out") {
+		auto const real_valued = py::hasattr(op, "real_valued") && op.attr("real_valued").cast<std::optional<bool>>().value_or(false);
+		auto const native_addsub = (type_name == "add" || type_name == "sub") && !op.attr("mul_j").cast<bool>() &&
+			op.attr("in0_scale").cast<int>() == 0 && op.attr("in1_scale").cast<int>() == 0 && op.attr("out0_scale").cast<int>() == 0;
+		if (type_name == "out" || type_name == "write") {
 			this->add_source(op, 0, prefix, sfg_stack, deferred_delays);
 		} else if (auto const result_index = this->begin_operation_output(op, output_index, prefix)) {
 			if (type_name == "c") {
@@ -256,18 +274,18 @@ private:
 				this->add_binary_operation_output(op, *result_index, prefix, sfg_stack, deferred_delays, instruction_type::subtraction);
 			} else if (type_name == "mul") {
 				this->add_binary_operation_output(op, *result_index, prefix, sfg_stack, deferred_delays, instruction_type::multiplication);
-			} else if (type_name == "div") {
+			} else if (type_name == "div" && !real_valued) {
 				this->add_binary_operation_output(op, *result_index, prefix, sfg_stack, deferred_delays, instruction_type::division);
 			} else if (type_name == "min") {
 				this->add_binary_operation_output(op, *result_index, prefix, sfg_stack, deferred_delays, instruction_type::min);
 			} else if (type_name == "max") {
 				this->add_binary_operation_output(op, *result_index, prefix, sfg_stack, deferred_delays, instruction_type::max);
-			} else if (type_name == "sqrt") {
+			} else if (type_name == "sqrt" && !real_valued) {
 				this->add_unary_operation_output(op, *result_index, prefix, sfg_stack, deferred_delays, instruction_type::square_root);
 			} else if (type_name == "conj") {
 				this->add_unary_operation_output(
 					op, *result_index, prefix, sfg_stack, deferred_delays, instruction_type::complex_conjugate);
-			} else if (type_name == "abs") {
+			} else if (type_name == "abs" && !real_valued) {
 				this->add_unary_operation_output(op, *result_index, prefix, sfg_stack, deferred_delays, instruction_type::absolute);
 			} else if (type_name == "cmul") {
 				this->add_source(op, 0, prefix, sfg_stack, deferred_delays);
@@ -282,7 +300,7 @@ private:
 					this->add_source(op, 1, prefix, sfg_stack, deferred_delays);
 					this->add_instruction(instruction_type::subtraction, *result_index, -1);
 				}
-			} else if (type_name == "in") {
+			} else if (type_name == "in" || type_name == "read") {
 				if (sfg_stack.empty()) {
 					throw py::value_error{"Encountered Input operation outside SFG in simulation"};
 				}
@@ -301,14 +319,20 @@ private:
 			} else if (type_name == "sfg") {
 				auto const output_op = py::handle{op.attr("output_operations")[py::int_{output_index}]};
 				this->add_source(output_op, 0, key_base(op, prefix), push_sfg(sfg_stack, op, prefix.size()), deferred_delays);
+				m_code.result_aliases.emplace_back(key_base(output_op, key_base(op, prefix)), *result_index);
 				this->add_instruction(instruction_type::forward_value, *result_index, 0);
+			} else if (auto native = compile_native_operation(op, output_index)) {
+				auto const input_count = native->input_count;
+				auto const native_index = m_code.native_operations.size();
+				m_code.native_operations.push_back(std::move(*native));
+				this->add_operation_inputs(op, output_index, input_count, prefix, sfg_stack, deferred_delays);
+				this->add_instruction(instruction_type::native, *result_index, std::ptrdiff_t{1} - static_cast<std::ptrdiff_t>(input_count))
+					.index = native_index;
 			} else {
 				auto const custom_operation_index = this->try_add_custom_operation(op);
 				// Compiling sources can append custom operations and reallocate the vector.
 				auto const input_count = m_code.custom_operations[custom_operation_index].input_count;
-				for (auto const i : range(input_count)) {
-					this->add_source(op, i, prefix, sfg_stack, deferred_delays);
-				}
+				this->add_operation_inputs(op, output_index, input_count, prefix, sfg_stack, deferred_delays);
 				auto const custom_source_index = m_code.custom_sources.size();
 				auto& custom_source = m_code.custom_sources.emplace_back();
 				custom_source.custom_operation_index = custom_operation_index;

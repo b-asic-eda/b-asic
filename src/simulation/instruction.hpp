@@ -25,6 +25,7 @@ enum class instruction_type : std::uint8_t {
 	absolute,                // push(abs(pop()))
 	constant_multiplication, // push(pop() * value)
 	update_delay,            // delays[index] = pop()
+	native,                  // Native evaluator. Uses native_operations[index].
 	custom,                  // Custom operation. Uses custom_source[index].
 	forward_value            // Forward the current value on the stack (push(pop()), i.e. do nothing).
 };
@@ -36,7 +37,7 @@ struct instruction final {
 		: index(0) {}
 
 	union {
-		// Index used by push_input, push_result, delay and custom.
+		// Index used by push_input, push_result, delay, native and custom.
 		std::size_t index;
 		// Constant value used by push_constant and constant_multiplication.
 		number value;

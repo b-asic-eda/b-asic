@@ -45,6 +45,12 @@ void define_simulation_class(pybind11::module& module) {
 		.def_property_readonly("iteration", &simulation::iteration,
 			"Get the current iteration number of the simulation.")
 
+		.def_property_readonly("input_samples_per_iteration", &simulation::input_samples_per_iteration,
+			"Get the number of samples consumed per original input in one period.")
+
+		.def_property_readonly("output_samples_per_iteration", &simulation::output_samples_per_iteration,
+			"Get the number of samples produced per original output in one period.")
+
 		.def_property_readonly("results", &simulation::results,
 			"Get a mapping from result keys to numpy arrays containing all results, including intermediate values,\n"
 			"calculated for each iteration up until now that was run with save_results enabled.\n"

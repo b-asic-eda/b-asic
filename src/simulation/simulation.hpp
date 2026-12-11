@@ -36,6 +36,8 @@ public:
 	[[nodiscard]] std::vector<number> run(bool save_results, std::optional<std::uint8_t> bits_override, bool quantize);
 
 	[[nodiscard]] iteration_type iteration() const noexcept;
+	[[nodiscard]] pybind11::tuple input_samples_per_iteration() const;
+	[[nodiscard]] pybind11::tuple output_samples_per_iteration() const;
 	[[nodiscard]] pybind11::dict results() const noexcept;
 
 	void clear_results() noexcept;
@@ -44,6 +46,9 @@ public:
 private:
 	simulation_code m_code;
 	std::vector<input_function_type> m_input_functions;
+	std::vector<std::size_t> m_input_samples;
+	std::vector<std::size_t> m_output_samples;
+	std::vector<std::pair<result_key, std::vector<result_index_type>>> m_result_phases{};
 	std::vector<number> m_delays{};
 	std::optional<iteration_type> m_input_length{};
 	iteration_type m_iteration = 0;

@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <fmt/format.h>
 #include <iterator>
+#include <limits>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include <stdexcept>
@@ -112,14 +113,14 @@ simulation_state run_simulation(simulation_code const& code, span<number const> 
 			case instruction_type::division: {
 				auto const rhs = pop();
 				auto const lhs = pop();
-				push(lhs / rhs);
+				push(rhs == number{} ? number{std::numeric_limits<double>::infinity()} : lhs / rhs);
 				break;
 			}
 			case instruction_type::min: {
 				auto const rhs = pop();
 				auto const lhs = pop();
 				if (lhs.imag() != 0 || rhs.imag() != 0) {
-					throw std::runtime_error{"Min does not support complex numbers."};
+					throw py::value_error{"core_operations.Min does not support complex numbers."};
 				}
 				push(std::min(lhs.real(), rhs.real()));
 				break;
@@ -128,7 +129,7 @@ simulation_state run_simulation(simulation_code const& code, span<number const> 
 				auto const rhs = pop();
 				auto const lhs = pop();
 				if (lhs.imag() != 0 || rhs.imag() != 0) {
-					throw std::runtime_error{"Max does not support complex numbers."};
+					throw py::value_error{"core_operations.Max does not support complex numbers."};
 				}
 				push(std::max(lhs.real(), rhs.real()));
 				break;
@@ -148,6 +149,14 @@ simulation_state run_simulation(simulation_code const& code, span<number const> 
 			case instruction_type::update_delay:
 				delays[instruction.index] = pop();
 				break;
+			case instruction_type::native: {
+				auto const& op = code.native_operations[instruction.index];
+				ASIC_ASSERT(std::distance(state.stack.data(), stack_pointer) >= static_cast<std::ptrdiff_t>(op.input_count));
+				stack_pointer -= op.input_count;
+				auto const result = op.evaluate(span<number const>{stack_pointer, op.input_count});
+				push(result);
+				break;
+			}
 			case instruction_type::custom: {
 				auto const& src = code.custom_sources[instruction.index];
 				auto const& op = code.custom_operations[src.custom_operation_index];

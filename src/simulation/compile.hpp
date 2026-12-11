@@ -2,6 +2,7 @@
 #define ASIC_SIMULATION_COMPILE_HPP
 
 #include "instruction.hpp"
+#include "native_operation.hpp"
 
 #define NOMINMAX
 #include <cstddef>
@@ -40,6 +41,8 @@ struct simulation_code final {
 
 	// Instructions to execute for one full iteration of the simulation.
 	std::vector<instruction> instructions{};
+	// Built-in operations with parameters captured as native C++ evaluators.
+	std::vector<native_operation> native_operations{};
 	// Custom operations used by the simulation.
 	std::vector<custom_operation> custom_operations{};
 	// Signal sources that use custom operations.

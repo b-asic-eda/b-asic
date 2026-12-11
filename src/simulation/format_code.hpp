@@ -64,6 +64,7 @@ namespace asic {
 		case instruction_type::absolute:                return "absolute";
 		case instruction_type::constant_multiplication: return fmt::format("constant_multiplication {}", format_number(instruction.value));
 		case instruction_type::update_delay:            return fmt::format("update_delay delays[{}]", instruction.index);
+		case instruction_type::native:                  return fmt::format("native native_operations[{}]", instruction.index);
 		case instruction_type::custom:                  return fmt::format("custom custom_sources[{}]", instruction.index);
 		case instruction_type::forward_value:           return "forward_value";
 	}
@@ -75,6 +76,9 @@ namespace asic {
 	auto result = std::string{};
 	for (auto const& [i, instruction] : enumerate(code.instructions)) {
 		auto instruction_string = format_compiled_simulation_code_instruction(instruction);
+		if (instruction.type == instruction_type::native) {
+			instruction_string += fmt::format(" ({})", code.native_operations[instruction.index].name);
+		}
 		if (instruction.result_index < code.result_keys.size()) {
 			instruction_string = fmt::format(
 				"{:<26} -> {}: \"{}\"", instruction_string, instruction.result_index, code.result_keys[instruction.result_index]);

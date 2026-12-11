@@ -5,6 +5,7 @@ py3.extension_module(
         'main.cpp',
 	    'simulation.cpp',
         'simulation/compile.cpp',
+        'simulation/native_operation.cpp',
         'simulation/run.cpp',
         'simulation/simulation.cpp',
     ]),
