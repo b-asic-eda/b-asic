@@ -69,7 +69,7 @@ def test_address_width_uses_values(maximum, bits, operation_type):
         ),
         entity_name="memory_access",
     )
-    printer = VhdlPrinter(DataType(8))
+    printer = VhdlPrinter(dt=DataType(8))
     code = printer.print_ProcessingElement(pe)
     assert f"p_memory_0_address : out std_logic_vector({bits - 1} downto 0)" in code
     assert pe.control_table == {}
@@ -82,12 +82,12 @@ def test_invalid_address(address):
         entity_name="memory_access",
     )
     with pytest.raises(ValueError, match="non-negative integers"):
-        VhdlPrinter(DataType(8)).print_ProcessingElement(pe)
+        VhdlPrinter(dt=DataType(8)).print_ProcessingElement(pe)
 
 
 def test_local_columns_shared_across_memory_io_tables():
     reader, _ = _architecture().processing_elements
-    code = VhdlPrinter(DataType(8)).print_ProcessingElement(reader)
+    code = VhdlPrinter(dt=DataType(8)).print_ProcessingElement(reader)
     # Bank B is requested in the cycle that bank A returns. The address,
     # request enable, and return mux must all use the same physical column.
     assert "signal local_control_word : std_logic_vector(2 downto 0);" in code
@@ -114,7 +114,7 @@ def test_local_columns_shared_across_memory_io_tables():
 def test_requests_and_read_return_timing():
     arch = _architecture()
     reader, writer = arch.processing_elements
-    printer = VhdlPrinter(DataType(8))
+    printer = VhdlPrinter(dt=DataType(8))
     read_code = printer.print_ProcessingElement(reader, compress_control_columns=False)
     write_code = printer.print_ProcessingElement(writer, compress_control_columns=False)
     assert "-- memory_0: memory name 'A'" in read_code
@@ -145,7 +145,7 @@ def test_requests_and_read_return_timing():
 )
 def test_architecture_wiring_and_enable(options):
     arch = _architecture()
-    printer = VhdlPrinter(DataType(8))
+    printer = VhdlPrinter(dt=DataType(8))
     code = printer.print_Architecture(arch, **options)
     assert "reader_memory_0_address : out std_logic_vector(0 downto 0)" in code
     assert "reader_memory_1_address : out std_logic_vector(4 downto 0)" in code
@@ -184,8 +184,8 @@ def test_architecture_wiring_and_enable(options):
 )
 def test_generate_and_compile(tmp_path, data_type, options):
     arch = _architecture()
-    printer = VhdlPrinter(data_type)
-    printer.print(arch, path=tmp_path, **options)
+    printer = VhdlPrinter(dt=data_type)
+    printer.print(arch=arch, path=tmp_path, **options)
     for command in vhdl_commands(
         printer.get_compile_order(arch), arch.entity_name, simulate=False
     ):
@@ -221,8 +221,8 @@ def test_matrix_inverse_memory_codegen(tmp_path):
         memory_total_ports=2,
     )
     arch = Architecture(pes, memories, "inverse_memory", direct)
-    printer = VhdlPrinter(DataType((4, 4)))
-    printer.print(arch, path=tmp_path)
+    printer = VhdlPrinter(dt=DataType((4, 4)))
+    printer.print(arch=arch, path=tmp_path)
     for command in vhdl_commands(
         printer.get_compile_order(arch), arch.entity_name, simulate=False
     ):
@@ -239,8 +239,8 @@ def test_matrix_inverse_memory_codegen(tmp_path):
 @pytest.mark.vhdl
 def test_memory_timing_enable_and_reset_simulation(tmp_path):
     arch = _architecture()
-    printer = VhdlPrinter(DataType(8))
-    printer.print(arch, path=tmp_path)
+    printer = VhdlPrinter(dt=DataType(8))
+    printer.print(arch=arch, path=tmp_path)
     testbench = """
 library ieee;
 use ieee.std_logic_1164.all;

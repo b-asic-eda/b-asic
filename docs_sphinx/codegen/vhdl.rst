@@ -14,14 +14,41 @@
    :undoc-members:
    :no-index:
 
+Reusing printer settings
+-----------------------
+
+Set shared generation options when constructing the printer, then override any
+of them for individual variants::
+
+    printer = VhdlPrinter(
+        arch=architecture, dt=data_type, path="hdl/default", vhdl_ls=True, ip_xact="2014",
+        centralize_control=True, reciprocal_method="auto",
+    )
+    printer.print()
+    printer.print(
+        path="hdl/distributed", centralize_control=False,
+        ip_xact=None,
+    )
+    printer.print()  # Uses the constructor defaults again.
+    printer.print(arch=other_architecture, dt=other_data_type, path="hdl/other")
+
+All generation keyword arguments can be supplied in the constructor. Explicit
+values passed to ``print`` take precedence, including ``False`` and ``None``
+where the option supports them. ``dt``, ``vhdl_2008``, ``integer_bits``, and
+``integer_signed`` can also be overridden for a single print call. Overrides
+leave the printer's defaults unchanged, including when generation fails.
+All arguments to the constructor and ``print`` are keyword-only. The architecture
+and data type must each be supplied in at least one of the two calls; a printer
+can also be constructed without either and configured entirely in ``print``.
+
 Replacing PE arithmetic
 -----------------------
 
-Choose the hardware implementation when generating VHDL, not when constructing
-the graph or printer. Each operation reads only the print keywords it knows::
+Choose the hardware implementation through printer defaults or print options.
+Each operation reads only the generation keywords it knows::
 
     printer.print(
-        architecture, path="hdl",
+        arch=architecture, path="hdl",
         reciprocal_method="auto",
         reciprocal_sqrt_method="digit_recurrence",
         reciprocal_lut_bits=6,
@@ -60,7 +87,7 @@ ports. For example::
     from b_asic.code_printer.vhdl.streaming import StreamInterface
 
     printer.print(
-        architecture,
+        arch=architecture,
         path="hdl",
         interface=StreamInterface(
             protocol="axi4_stream",       # or "avalon_st", "synchronous"

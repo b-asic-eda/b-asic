@@ -103,7 +103,7 @@ def test_fixed_operator(tmp_path, assert_golden, operator_name, factory, format_
         tmp_path,
         assert_golden,
         f"operators/{operator_name}/{format_name}",
-        VhdlPrinter(FIXED_FORMATS[format_name]),
+        VhdlPrinter(dt=FIXED_FORMATS[format_name]),
         make_pe([factory()]),
     )
 
@@ -139,7 +139,7 @@ def test_reciprocal_generator(
     tmp_path, assert_golden, name, factory, option, method, dt, fixed_pkg, latency
 ):
     pe = make_pe([factory()], latency=latency)
-    printer = VhdlPrinter(dt, vhdl_2008=fixed_pkg)
+    printer = VhdlPrinter(dt=dt, vhdl_2008=fixed_pkg)
     # Widths 5 and 6 straddle this cutoff. Automatic and callable selection
     # should emit the explicit method's RTL, not require duplicate snapshots.
     options = {option: method, "reciprocal_lut_bits": 5}
@@ -176,7 +176,9 @@ def test_floating_operator(
         tmp_path,
         assert_golden,
         f"operators/{operator_name}/{format_name}",
-        VhdlPrinter(FLOAT_FORMATS[format_name], vhdl_2008=format_name.endswith("2008")),
+        VhdlPrinter(
+            dt=FLOAT_FORMATS[format_name], vhdl_2008=format_name.endswith("2008")
+        ),
         make_pe([factory()]),
         fp_backend="amd",
     )
@@ -204,7 +206,7 @@ def test_quantization_and_overflow(tmp_path, assert_golden, quantization, overfl
         tmp_path,
         assert_golden,
         f"casts/{quantization.name.lower()}/{overflow.name.lower()}",
-        VhdlPrinter(dt),
+        VhdlPrinter(dt=dt),
         make_pe([Multiplication()]),
     )
 
@@ -219,7 +221,7 @@ def test_unsupported_quantization_is_not_approved(quantization):
     with pytest.raises(
         NotImplementedError, match=f"{quantization.name} not implemented"
     ):
-        VhdlPrinter(dt).print_ProcessingElement(make_pe([Multiplication()]))
+        VhdlPrinter(dt=dt).print_ProcessingElement(make_pe([Multiplication()]))
 
 
 @pytest.mark.parametrize("format_name", ["q4_12_sat", "cq2_6"])
@@ -247,7 +249,7 @@ def test_shared_addsub_controls(tmp_path, assert_golden, format_name, latency, o
         tmp_path,
         assert_golden,
         f"shared_addsub/{format_name}/latency{latency}",
-        VhdlPrinter(dt),
+        VhdlPrinter(dt=dt),
         pe,
         **options,
     )

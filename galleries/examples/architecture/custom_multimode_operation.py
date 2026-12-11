@@ -99,6 +99,6 @@ pe = ProcessingElement(
     ProcessCollection(processes, schedule_time=len(modes), cyclic=True),
     entity_name="audio_selector",
 )
-printer = VhdlPrinter(DataType((1, 7)))  # Signed samples with seven fractional bits.
+printer = VhdlPrinter(dt=DataType((1, 7)))  # Signed samples with seven fractional bits.
 vhdl = printer.print_ProcessingElement(pe)
 print(vhdl)

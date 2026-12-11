@@ -9,8 +9,8 @@ from b_asic.data_type import DataType
 def test_mat_inv_compile(tmp_path, arch_mat_inv):
     runner = get_runner()
     dt = DataType(7)
-    printer = VhdlPrinter(dt)
-    printer.print(arch_mat_inv, path=tmp_path)
+    printer = VhdlPrinter(dt=dt)
+    printer.print(arch=arch_mat_inv, path=tmp_path)
 
     sources = [
         tmp_path / filename for filename in printer.get_compile_order(arch_mat_inv)
@@ -27,8 +27,8 @@ def test_mat_inv_compile(tmp_path, arch_mat_inv):
 def test_mat_inv_simulate(tmp_path, arch_mat_inv):
     runner = get_runner()
     dt = DataType((3, 13))
-    printer = VhdlPrinter(dt)
-    printer.print(arch_mat_inv, path=tmp_path)
+    printer = VhdlPrinter(dt=dt)
+    printer.print(arch=arch_mat_inv, path=tmp_path)
 
     sources = [
         tmp_path / filename for filename in printer.get_compile_order(arch_mat_inv)

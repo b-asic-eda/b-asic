@@ -79,8 +79,8 @@ def test_five_value_sorter_vhdl(tmp_path, data_type):
             for output in schedule.sfg.output_operations
         ] == sorted(vector)
 
-    printer = VhdlPrinter(data_type)
-    printer.print(arch, path=tmp_path)
+    printer = VhdlPrinter(dt=data_type)
+    printer.print(arch=arch, path=tmp_path)
     VhdlTbPrinter(results).print(arch, data_type, path=tmp_path)
 
     for command in vhdl_commands([*printer.get_compile_order(arch), "tb.vhdl"], "tb"):

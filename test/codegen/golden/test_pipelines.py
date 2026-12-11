@@ -75,7 +75,7 @@ def test_pipeline_depth(
         tmp_path,
         assert_golden,
         f"pipelines/depth/{operator_name}/{format_name}/latency{latency}",
-        VhdlPrinter(FORMATS[format_name]),
+        VhdlPrinter(dt=FORMATS[format_name]),
         make_pe([factory()], latency=latency),
     )
 
@@ -93,7 +93,7 @@ def test_register_placement(
         tmp_path,
         assert_golden,
         f"pipelines/placement/{operator_name}/{format_name}/{placement}",
-        VhdlPrinter(FORMATS[format_name]),
+        VhdlPrinter(dt=FORMATS[format_name]),
         pe,
         pe_registers={key: split},
     )
@@ -111,7 +111,7 @@ def test_symmetric_twoport_internal_pipeline(tmp_path, assert_golden, latency):
         tmp_path,
         assert_golden,
         f"pipelines/symmetric_twoport/latency{latency}",
-        VhdlPrinter(FORMATS["real"]),
+        VhdlPrinter(dt=FORMATS["real"]),
         pe,
     )
 
@@ -139,7 +139,7 @@ def test_control_offsets(tmp_path, assert_golden, format_name, timing, registere
         tmp_path,
         assert_golden,
         f"pipelines/control/{format_name}/{timing}/{mode}",
-        VhdlPrinter(dt),
+        VhdlPrinter(dt=dt),
         pe,
         pe_registers={"operator": (2, 2)},
         pipeline_pe_control=registered,
@@ -168,7 +168,7 @@ def test_mads_latency_offsets(tmp_path, assert_golden, format_name, wl, timing):
         tmp_path,
         assert_golden,
         f"pipelines/mads/{format_name}/{timing}",
-        VhdlPrinter(DataType(wl, num_repr=NumRepresentation.FLOATING_POINT)),
+        VhdlPrinter(dt=DataType(wl, num_repr=NumRepresentation.FLOATING_POINT)),
         pe,
         fp_backend="amd",
     )

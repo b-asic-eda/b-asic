@@ -61,7 +61,7 @@ def test_generator_dispatch():
         seen.append((resource, dtype.wl, pre))
         return GeneratedCore("    -- custom declarations", "    -- custom body")
 
-    printer = VhdlPrinter(dt)
+    printer = VhdlPrinter(dt=dt)
     opts = {"reciprocal_method": custom, "reciprocal_sqrt_method": "lut"}
     assert "-- custom body" in printer.print_ProcessingElement(pe, **opts)
     assert seen == [(pe, dt.wl, 1)]
@@ -76,7 +76,7 @@ def test_generator_dispatch():
 
 def test_invalid_generator():
     pe = element(Reciprocal, 0, "dut")
-    printer = VhdlPrinter(DataType(9))
+    printer = VhdlPrinter(dt=DataType(9))
     with pytest.raises(ValueError, match="register budget"):
         printer.print_ProcessingElement(
             pe, reciprocal_method=lambda *_: GeneratedCore("", "", 1)
@@ -120,7 +120,7 @@ def test_formats(tmp_path, wl, signed, package, latency):
 def check_cores(tmp_path, dt, package, latency):
     signals, instances, sources = [], [], []
     methods = ["lut", "digit_recurrence"] if dt.bits <= 8 else ["auto"]
-    printer = VhdlPrinter(dt, vhdl_2008=package)
+    printer = VhdlPrinter(dt=dt, vhdl_2008=package)
     dtype = printer._dt
     outputs = []
     for cls in (Reciprocal, ReciprocalSquareRoot):

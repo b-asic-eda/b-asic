@@ -145,12 +145,15 @@ def test_comparison_counters(tmp_path, pipeline_control, integer_signed):
     assert sum(pe.operation_type is Comparison for pe in arch.processing_elements) == 1
     assert sum(pe.operation_type is Addition for pe in arch.processing_elements) == 1
     printer = VhdlPrinter(
-        DataType((1, 8)),
+        dt=DataType((1, 8)),
         integer_bits=11 if integer_signed else 10,
         integer_signed=integer_signed,
     )
     printer.print(
-        arch, path=tmp_path, centralize_control=True, pipeline_control=pipeline_control
+        arch=arch,
+        path=tmp_path,
+        centralize_control=True,
+        pipeline_control=pipeline_control,
     )
     code = (tmp_path / "comparison_counters.vhdl").read_text()
     kind = "signed" if integer_signed else "unsigned"

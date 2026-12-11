@@ -204,7 +204,7 @@ def test_physical_routing_and_vhdl_interfaces(stored, registered):
         selector = next(item for item in controls if item.name == "bf_0_sel")
         assert selector.values[-int(registered) % 8] == "0"
         assert selector.values[(1 - int(registered)) % 8] == "1"
-    printer = VhdlPrinter(DataType(8))
+    printer = VhdlPrinter(dt=DataType(8))
     control_port = control.Control("bf_select", "select_op", "std_logic", 1, ["0", "1"])
     interface = io.StringIO()
     processing_element.entity(interface, pe, printer._dt, controls=[control_port])

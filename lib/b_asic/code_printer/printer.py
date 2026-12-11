@@ -18,6 +18,13 @@ WLS = list[tuple[int, int]]
 CODE = tuple[str, ...]
 
 
+class _Unset:
+    """Distinguish omitted print options from explicit values such as None."""
+
+
+_UNSET = _Unset()
+
+
 class Printer(ABC):
     """
     Base class for code generators.
@@ -26,18 +33,47 @@ class Printer(ABC):
 
     Parameters
     ----------
-    dt : :class:`~b_asic.data_type.DataType`
-        Data type used by the printer.
+    arch : :class:`~b_asic.architecture.Architecture`, optional
+        Default architecture. May instead be supplied to :meth:`print`.
+    dt : :class:`~b_asic.data_type.DataType`, optional
+        Default data type. May instead be supplied to :meth:`print`.
+    path : str | Path, optional
+        Default output directory. Defaults to the current directory.
+    **kwargs
+        Default printer-specific settings. Explicit options passed to
+        :meth:`print` override these defaults for that call only.
     """
 
     CUSTOM_PRINTER_PREFIX = "generic"
 
-    def __init__(self, dt: DataType) -> None:
-        self.set_data_type(dt)
+    def __init__(
+        self,
+        *,
+        arch: "Architecture | None" = None,
+        dt: DataType | None = None,
+        path: str | Path = Path(),
+        **kwargs,
+    ) -> None:
+        if dt is None:
+            self._dt = None
+        else:
+            self.set_data_type(dt)
+        self._print_defaults = {"arch": arch, "path": path, **kwargs}
+
+    def _resolve_print_options(self, **kwargs) -> dict:
+        """Merge constructor defaults with explicitly supplied print options."""
+        return self._print_defaults | {
+            key: value for key, value in kwargs.items() if value is not _UNSET
+        }
 
     @abstractmethod
     def print(
-        self, arch: "Architecture", *, path: str | Path = Path(), **kwargs
+        self,
+        *,
+        arch: "Architecture | _Unset" = _UNSET,
+        path: str | Path | _Unset = _UNSET,
+        dt: DataType | None = None,
+        **kwargs,
     ) -> None:
         """
         Write generated files for an :class:`~b_asic.architecture.Architecture`.
@@ -45,11 +81,16 @@ class Printer(ABC):
         Parameters
         ----------
         arch : :class:`~b_asic.architecture.Architecture`
-            Architecture instance to generate code for.
+            Architecture instance to generate code for. Defaults to the
+            constructor setting. Must be supplied in one of the two calls.
         path : str | Path, optional
-            Output directory. Defaults to the current directory.
+            Output directory. Defaults to the constructor setting.
+        dt : :class:`~b_asic.data_type.DataType`, optional
+            Data type override for this call only.
         **kwargs
-            Optional printer-specific settings used by subclasses.
+            Optional printer-specific settings used by subclasses. Explicit
+            values, including ``False`` and ``None``, override constructor
+            defaults for this call only.
         """
         raise NotImplementedError
 

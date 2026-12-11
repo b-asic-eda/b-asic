@@ -19,7 +19,7 @@ def render(ops, dt):
         op.graph_id = f"op{cycle}"
         processes.append(OperatorProcess(cycle, op))
     pe = ProcessingElement(ProcessCollection(processes, 4), entity_name="dut")
-    return VhdlPrinter(dt).print_ProcessingElement(pe)
+    return VhdlPrinter(dt=dt).print_ProcessingElement(pe)
 
 
 def check_vectors(tmp_path, rtl, dt, vectors):

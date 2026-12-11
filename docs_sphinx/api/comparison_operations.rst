@@ -71,7 +71,7 @@ complex-double storage; counts should remain below ``2**52``. Simulation with
 a global quantizing ``DataType`` has not been extended to mixed types.
 
 VHDL generation supports integer ``Addition``, ``Subtraction``, and ``AddSub``
-using ``VhdlPrinter(data_type, integer_bits=32, integer_signed=True)``. The
+using ``VhdlPrinter(dt=data_type, integer_bits=32, integer_signed=True)``. The
 integer width includes the sign bit when signed and is shared by every integer
 PE, memory, and interface,
 independently of the algorithm representation. Boolean ports, pipeline registers,
