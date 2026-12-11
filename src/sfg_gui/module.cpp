@@ -1,11 +1,17 @@
 #include "engine.hpp"
 
 #include <cmath>
-#include <pybind11/pybind11.h>
-#include <pybind11/stl.h>
+#include <nanobind/nanobind.h>
+#include <nanobind/stl/array.h>
+#include <nanobind/stl/map.h>
+#include <nanobind/stl/optional.h>
+#include <nanobind/stl/pair.h>
+#include <nanobind/stl/string.h>
+#include <nanobind/stl/tuple.h>
+#include <nanobind/stl/vector.h>
 #include <stdexcept>
 
-namespace py = pybind11;
+namespace nb = nanobind;
 using namespace asic::gui;
 namespace {
 void configuration(double grid, double spacing) {
@@ -42,32 +48,32 @@ void direction_valid(Point direction) {
 		throw std::invalid_argument("Port direction must be an axis unit vector");
 }
 } // namespace
-PYBIND11_MODULE(_sfg_gui, module) {
+NB_MODULE(_sfg_gui, module) {
 	module.doc() = "Persistent native place-and-route engine for the SFG editor.";
-	py::enum_<TerminalKind>(module, "TerminalKind")
+	nb::enum_<TerminalKind>(module, "TerminalKind")
 		.value("OPERATION", TerminalKind::Operation)
 		.value("INPUT", TerminalKind::Input)
 		.value("OUTPUT", TerminalKind::Output)
 		.value("LOCAL_SOURCE", TerminalKind::LocalSource)
 		.value("SINK", TerminalKind::Sink);
-	py::class_<Engine>(module, "PlaceRouteEngine")
-		.def(py::init<double, double>(), py::arg("grid"), py::arg("spacing"))
+	nb::class_<Engine>(module, "PlaceRouteEngine", nb::is_weak_referenceable())
+		.def(nb::init<double, double>(), nb::arg("grid"), nb::arg("spacing"))
 		.def("update",
 			 &Engine::update,
-			 py::arg("nodes"),
-			 py::arg("ports"),
-			 py::arg("wires"),
-			 py::arg("removed_nodes") = std::vector<Id>{},
-			 py::arg("removed_ports") = std::vector<Id>{},
-			 py::arg("removed_wires") = std::vector<Id>{},
-			 py::call_guard<py::gil_scoped_release>())
-		.def("route", &Engine::route, py::arg("incremental") = false, py::arg("force") = false, py::call_guard<py::gil_scoped_release>())
-		.def("layout", &Engine::layout, py::call_guard<py::gil_scoped_release>())
-		.def("reset", &Engine::reset, py::call_guard<py::gil_scoped_release>())
-		.def("statistics", &Engine::statistics, py::call_guard<py::gil_scoped_release>())
-		.def("wire_path", &Engine::wire_path, py::call_guard<py::gil_scoped_release>())
-		.def("crossing_updates", &Engine::crossing_updates, py::call_guard<py::gil_scoped_release>())
-		.def("routed_ids", &Engine::routed_ids, py::call_guard<py::gil_scoped_release>());
+			 nb::arg("nodes"),
+			 nb::arg("ports"),
+			 nb::arg("wires"),
+			 nb::arg("removed_nodes") = std::vector<Id>{},
+			 nb::arg("removed_ports") = std::vector<Id>{},
+			 nb::arg("removed_wires") = std::vector<Id>{},
+			 nb::call_guard<nb::gil_scoped_release>())
+		.def("route", &Engine::route, nb::arg("incremental") = false, nb::arg("force") = false, nb::call_guard<nb::gil_scoped_release>())
+		.def("layout", &Engine::layout, nb::call_guard<nb::gil_scoped_release>())
+		.def("reset", &Engine::reset, nb::call_guard<nb::gil_scoped_release>())
+		.def("statistics", &Engine::statistics, nb::call_guard<nb::gil_scoped_release>())
+		.def("wire_path", &Engine::wire_path, nb::call_guard<nb::gil_scoped_release>())
+		.def("crossing_updates", &Engine::crossing_updates, nb::call_guard<nb::gil_scoped_release>())
+		.def("routed_ids", &Engine::routed_ids, nb::call_guard<nb::gil_scoped_release>());
 	module.def(
 		"place_graph",
 		[](std::size_t count,
@@ -80,11 +86,11 @@ PYBIND11_MODULE(_sfg_gui, module) {
 			sizes_valid(sizes);
 			return place(Graph(count, edges), sizes, delays, spacing, grid);
 		},
-		py::call_guard<py::gil_scoped_release>());
+		nb::call_guard<nb::gil_scoped_release>());
 	module.def(
 		"feedback_delays",
 		[](std::size_t count, const Edges& edges, const std::vector<bool>& delays) { return feedback(Graph(count, edges), delays); },
-		py::call_guard<py::gil_scoped_release>());
+		nb::call_guard<nb::gil_scoped_release>());
 	module.def(
 		"choose_orientations",
 		[](std::size_t count,
@@ -101,7 +107,7 @@ PYBIND11_MODULE(_sfg_gui, module) {
 						throw std::invalid_argument("Positions must be finite");
 			return orient(Graph(count, edges), positions, sizes, delays, spacing);
 		},
-		py::call_guard<py::gil_scoped_release>());
+		nb::call_guard<nb::gil_scoped_release>());
 	module.def(
 		"route_orthogonal",
 		[](Point start, Point end, const std::vector<Rect>& obstacles, const Segments& occupied, const Segments& shared, double grid) {
@@ -113,7 +119,7 @@ PYBIND11_MODULE(_sfg_gui, module) {
 			segments_valid(shared);
 			return orthogonal(start, end, obstacles, occupied, shared, grid);
 		},
-		py::call_guard<py::gil_scoped_release>());
+		nb::call_guard<nb::gil_scoped_release>());
 	module.def(
 		"route_signal",
 		[](Point start,
@@ -142,7 +148,7 @@ PYBIND11_MODULE(_sfg_gui, module) {
 				throw std::invalid_argument("Branch fraction must be between zero and one");
 			return signal_route(start, end, source_direction, target_direction, boxes, ports, occupied, shared, parent, fraction, grid);
 		},
-		py::call_guard<py::gil_scoped_release>());
+		nb::call_guard<nb::gil_scoped_release>());
 	module.def(
 		"junction_points",
 		[](const std::vector<Path>& paths) {
@@ -152,7 +158,7 @@ PYBIND11_MODULE(_sfg_gui, module) {
 			auto result = junctions(paths);
 			return Path(result.begin(), result.end());
 		},
-		py::call_guard<py::gil_scoped_release>());
+		nb::call_guard<nb::gil_scoped_release>());
 	module.def(
 		"route_is_clear",
 		[](const Path& path, const std::vector<Rect>& obstacles) {
@@ -161,7 +167,7 @@ PYBIND11_MODULE(_sfg_gui, module) {
 			obstacles_valid(obstacles);
 			return clear(path, obstacles);
 		},
-		py::call_guard<py::gil_scoped_release>());
+		nb::call_guard<nb::gil_scoped_release>());
 	module.def(
 		"overlap_length",
 		[](Point a, Point b, Point c, Point d) {
@@ -169,7 +175,7 @@ PYBIND11_MODULE(_sfg_gui, module) {
 				point_valid(p);
 			return overlap({a, b}, {c, d});
 		},
-		py::call_guard<py::gil_scoped_release>());
+		nb::call_guard<nb::gil_scoped_release>());
 	module.def(
 		"route_cost",
 		[](const Path& path, const Segments& occupied, const Segments& shared, double grid) {
@@ -180,5 +186,5 @@ PYBIND11_MODULE(_sfg_gui, module) {
 			segments_valid(shared);
 			return route_cost(path, occupied, shared, grid);
 		},
-		py::call_guard<py::gil_scoped_release>());
+		nb::call_guard<nb::gil_scoped_release>());
 }

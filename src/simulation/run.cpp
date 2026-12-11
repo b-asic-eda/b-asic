@@ -11,34 +11,15 @@
 #include <fmt/format.h>
 #include <iterator>
 #include <limits>
-#include <pybind11/pybind11.h>
-#include <pybind11/stl.h>
-#include <stdexcept>
+#include <nanobind/nanobind.h>
+#include <nanobind/stl/complex.h>
+#include <nanobind/stl/vector.h>
 
-namespace py = pybind11;
+namespace nb = nanobind;
 
 namespace asic {
 
-[[nodiscard]] static number quantize_value(number value, std::int64_t bit_mask) {
-	if (value.imag() != 0) {
-		throw py::type_error{"Complex value cannot be quantized"};
-	}
-	return number{static_cast<number::value_type>(static_cast<std::int64_t>(value.real()) & bit_mask)};
-}
-
-[[nodiscard]] static std::int64_t setup_truncation_parameters(bool quantize, std::optional<std::uint8_t>& bits_override) {
-	if (quantize && bits_override) {
-		if (*bits_override > 64) {
-			throw py::value_error{"Cannot quantize to more than 64 bits"};
-		}
-		return static_cast<std::int64_t>((std::int64_t{1} << *bits_override) - 1); // Return the bit mask override to use.
-	}
-	bits_override.reset(); // Don't use bits_override if quantize is false.
-	return std::int64_t{};
-}
-
-simulation_state run_simulation(simulation_code const& code, span<number const> inputs, span<number> delays,
-								std::optional<std::uint8_t> bits_override, bool quantize) {
+simulation_state run_simulation(simulation_code const& code, span<number const> inputs, span<number> delays) {
 	ASIC_ASSERT(inputs.size() == code.input_count);
 	ASIC_ASSERT(delays.size() == code.delays.size());
 	ASIC_ASSERT(code.output_count <= code.required_stack_size);
@@ -71,9 +52,6 @@ simulation_state run_simulation(simulation_code const& code, span<number const> 
 		ASIC_ASSERT(std::distance(state.stack.data(), stack_pointer) <= static_cast<std::ptrdiff_t>(state.stack.size()));
 		return *(stack_pointer - 1);
 	};
-
-	// Check if results should be quantized.
-	auto const bit_mask_override = setup_truncation_parameters(quantize, bits_override);
 
 	// Hot instruction evaluation loop.
 	for (auto const& instruction : code.instructions) {
@@ -120,7 +98,7 @@ simulation_state run_simulation(simulation_code const& code, span<number const> 
 				auto const rhs = pop();
 				auto const lhs = pop();
 				if (lhs.imag() != 0 || rhs.imag() != 0) {
-					throw py::value_error{"core_operations.Min does not support complex numbers."};
+					throw nb::value_error("core_operations.Min does not support complex numbers.");
 				}
 				push(std::min(lhs.real(), rhs.real()));
 				break;
@@ -129,7 +107,7 @@ simulation_state run_simulation(simulation_code const& code, span<number const> 
 				auto const rhs = pop();
 				auto const lhs = pop();
 				if (lhs.imag() != 0 || rhs.imag() != 0) {
-					throw py::value_error{"core_operations.Max does not support complex numbers."};
+					throw nb::value_error("core_operations.Max does not support complex numbers.");
 				}
 				push(std::max(lhs.real(), rhs.real()));
 				break;
@@ -164,16 +142,12 @@ simulation_state run_simulation(simulation_code const& code, span<number const> 
 				for (auto input_index = op.input_count; input_index > 0; --input_index) {
 					input_values[input_index - 1] = pop();
 				}
-				push(op.evaluate_output(src.output_index, std::move(input_values)).cast<number>());
+				push(nb::cast<number>(op.evaluate_output(src.output_index, std::move(input_values))));
 				break;
 			}
 			case instruction_type::forward_value:
 				// Do nothing, since doing push(pop()) would be pointless.
 				break;
-		}
-		// If we've been given a global override for how many bits to use, always quantize the result.
-		if (bits_override) {
-			push(quantize_value(pop(), bit_mask_override));
 		}
 		// Store the result.
 		state.results[instruction.result_index] = peek();

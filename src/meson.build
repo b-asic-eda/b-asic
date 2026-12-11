@@ -9,7 +9,7 @@ py3.extension_module(
         'simulation/run.cpp',
         'simulation/simulation.cpp',
     ]),
-    dependencies : [py3_dep, pybind11_dep, fmt_dep],
+    dependencies : [py3_dep, nanobind_dep, fmt_dep],
     subdir: 'b_asic',
     install: true,
 )
@@ -23,7 +23,7 @@ py3.extension_module(
         'sfg_gui/placement.cpp',
         'sfg_gui/routing.cpp',
     ]),
-    dependencies : [py3_dep, pybind11_dep],
+    dependencies : [py3_dep, nanobind_dep],
     subdir: 'b_asic',
     install: true,
 )

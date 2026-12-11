@@ -6,7 +6,7 @@
 
 #define NOMINMAX
 #include <cstddef>
-#include <pybind11/pybind11.h>
+#include <nanobind/nanobind.h>
 #include <string>
 #include <utility>
 #include <vector>
@@ -18,7 +18,7 @@ using result_key = std::string;
 struct simulation_code final {
 	struct custom_operation final {
 		// Python function used to evaluate the custom operation.
-		pybind11::object evaluate_output{};
+		nanobind::object evaluate_output{};
 		// Number of inputs that the custom operation takes.
 		std::size_t input_count = 0;
 		// Number of outputs that the custom operation gives.
@@ -61,7 +61,7 @@ struct simulation_code final {
 	std::size_t required_stack_size = 0;
 };
 
-[[nodiscard]] simulation_code compile_simulation(pybind11::handle sfg);
+[[nodiscard]] simulation_code compile_simulation(nanobind::handle sfg);
 
 } // namespace asic
 

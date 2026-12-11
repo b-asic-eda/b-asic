@@ -37,8 +37,8 @@ endif
 fmt = subproject('fmt', default_options: ['header-only=true'])
 fmt_dep = fmt.get_variable('fmt_header_only_dep')
 
-# pybind11
-pybind11_dep = dependency('pybind11')
+# Python bindings for the simulation and GUI extensions.
+nanobind_dep = dependency('nanobind', version: '>=3.1.0')
 
 subdir('lib')
 subdir('src')

@@ -3,9 +3,12 @@
 #include <array>
 #include <cmath>
 #include <limits>
-#include <pybind11/stl.h>
+#include <nanobind/stl/array.h>
+#include <nanobind/stl/complex.h>
+#include <nanobind/stl/optional.h>
+#include <nanobind/stl/string.h>
 
-namespace py = pybind11;
+namespace nb = nanobind;
 
 namespace asic {
 
@@ -17,7 +20,7 @@ constexpr auto imaginary_unit = number{0, 1};
 
 void require_real(number a, number b, char const* message) {
 	if (a.imag() != 0 || b.imag() != 0) {
-		throw py::value_error{message};
+		throw nb::value_error(message);
 	}
 }
 
@@ -107,8 +110,8 @@ number winograd7(span<number const> x, std::size_t output) {
 
 } // namespace
 
-std::optional<native_operation> compile_native_operation(py::handle op, std::size_t output) {
-	auto const name = op.attr("type_name")().cast<std::string>();
+std::optional<native_operation> compile_native_operation(nb::handle op, std::size_t output) {
+	auto const name = nb::cast<std::string>(op.attr("type_name")());
 	auto evaluate = evaluator{};
 	if (name == "neg") {
 		evaluate = [](auto x) {
@@ -119,19 +122,19 @@ std::optional<native_operation> compile_native_operation(py::handle op, std::siz
 			return x[0] * imaginary_unit;
 		};
 	} else if (name == "add" || name == "sub" || name == "addsub") {
-		auto const scale0 = std::pow(2.0, op.attr("in0_scale").cast<int>());
-		auto const scale1 = std::pow(2.0, op.attr("in1_scale").cast<int>());
-		auto const scale_out = std::pow(2.0, op.attr("out0_scale").cast<int>());
-		auto const mul_j = op.attr("mul_j").cast<bool>();
-		auto const is_add = name == "add" || (name == "addsub" && op.attr("is_add").cast<bool>());
+		auto const scale0 = std::pow(2.0, nb::cast<int>(op.attr("in0_scale")));
+		auto const scale1 = std::pow(2.0, nb::cast<int>(op.attr("in1_scale")));
+		auto const scale_out = std::pow(2.0, nb::cast<int>(op.attr("out0_scale")));
+		auto const mul_j = nb::cast<bool>(op.attr("mul_j"));
+		auto const is_add = name == "add" || (name == "addsub" && nb::cast<bool>(op.attr("is_add")));
 		evaluate = [=](auto x) {
 			auto const a = x[0] / scale0;
 			auto const b = mul_j ? (x[1] / scale1) * imaginary_unit : x[1] / scale1;
 			return (is_add ? a + b : a - b) / scale_out;
 		};
 	} else if (name == "div" || name == "sqrt" || name == "abs" || name == "rec" || name == "recsqrt" || name == "replacezero") {
-		auto const real_valued = op.attr("real_valued").cast<std::optional<bool>>().value_or(false);
-		auto const value = name == "replacezero" ? op.attr("value").cast<number>() : number{};
+		auto const real_valued = nb::cast<std::optional<bool>>(op.attr("real_valued")).value_or(false);
+		auto const value = name == "replacezero" ? nb::cast<number>(op.attr("value")) : number{};
 		evaluate = [=](auto x) -> number {
 			auto const a = real_valued ? number{x[0].real()} : x[0];
 			if (name == "div") {
@@ -153,7 +156,7 @@ std::optional<native_operation> compile_native_operation(py::handle op, std::siz
 			return name == "rec" ? 1.0 / a : std::pow(a, -0.5);
 		};
 	} else if (name == "rshift" || name == "lshift" || name == "shift") {
-		auto const value = op.attr("value").cast<int>();
+		auto const value = nb::cast<int>(op.attr("value"));
 		auto const scale = std::pow(2.0, name == "lshift" ? double(value) : -double(value));
 		auto const divisor = std::pow(2.0, value);
 		if (name == "shift") {
@@ -166,18 +169,18 @@ std::optional<native_operation> compile_native_operation(py::handle op, std::siz
 			};
 		}
 	} else if (name == "mad") {
-		auto const do_add = op.attr("do_add").cast<bool>();
+		auto const do_add = nb::cast<bool>(op.attr("do_add"));
 		evaluate = [=](auto x) {
 			return do_add ? x[0] * x[1] + x[2] : x[0] * x[1];
 		};
 	} else if (name == "mads") {
-		auto const is_add = op.attr("is_add").cast<bool>();
-		auto const do_addsub = op.attr("do_addsub").cast<bool>();
+		auto const is_add = nb::cast<bool>(op.attr("is_add"));
+		auto const do_addsub = nb::cast<bool>(op.attr("do_addsub"));
 		evaluate = [=](auto x) {
 			auto const product = x[1] * x[2];
 			return do_addsub ? (is_add ? x[0] + product : x[0] - product) : (is_add ? product : -product);
 		};
-	} else if (name == "cmp" && !py::hasattr(op, "comparison_type")) {
+	} else if (name == "cmp" && !nb::hasattr(op, "comparison_type")) {
 		evaluate = [=](auto x) {
 			require_real(x[0], x[1], "core_operations.Comparator does not support complex numbers.");
 			return x[(x[0].real() <= x[1].real()) ? output : 1 - output];
@@ -187,9 +190,9 @@ std::optional<native_operation> compile_native_operation(py::handle op, std::siz
 			require_real(x[0], x[1], "core_operations.CopySign does not support complex numbers.");
 			return std::copysign(x[0].real(), x[1].real());
 		};
-	} else if (py::hasattr(op, "comparison_type") &&
+	} else if (nb::hasattr(op, "comparison_type") &&
 			   (name == "cmp" || name == "lt" || name == "le" || name == "gt" || name == "ge" || name == "eq" || name == "ne")) {
-		auto const predicate = py::str(op.attr("comparison_type")).cast<std::string>();
+		auto const predicate = nb::cast<std::string>(op.attr("comparison_type"));
 		evaluate = [=](auto x) -> number {
 			if (predicate == "==") {
 				return double(x[0] == x[1]);
@@ -222,13 +225,13 @@ std::optional<native_operation> compile_native_operation(py::handle op, std::siz
 	} else if (name == "r2c") {
 		evaluate = [](auto x) {
 			if (x[0].imag() != 0 || x[1].imag() != 0) {
-				throw py::type_error{"RealToComplex requires real inputs"};
+				throw nb::type_error("RealToComplex requires real inputs");
 			}
 			return number{x[0].real(), x[1].real()};
 		};
 	} else if (name == "r2difbfly" || name == "r2ditbfly" || name == "r2tfbfly") {
-		auto const w0 = name == "r2tfbfly" ? op.attr("w0").cast<number>() : op.attr("w").cast<number>();
-		auto const w1 = name == "r2tfbfly" ? op.attr("w1").cast<number>() : w0;
+		auto const w0 = name == "r2tfbfly" ? nb::cast<number>(op.attr("w0")) : nb::cast<number>(op.attr("w"));
+		auto const w1 = name == "r2tfbfly" ? nb::cast<number>(op.attr("w1")) : w0;
 		evaluate = [=](auto x) {
 			if (name == "r2ditbfly") {
 				auto const b = w0 * x[1];
@@ -260,7 +263,7 @@ std::optional<native_operation> compile_native_operation(py::handle op, std::siz
 			return winograd7(x, output);
 		};
 	} else if (name == "sym2p" || name == "ser2p" || name == "par2p" || name == "rfs3p" || name == "rfp3p") {
-		auto const value = op.attr("value").cast<number>();
+		auto const value = nb::cast<number>(op.attr("value"));
 		evaluate = [=](auto x) {
 			auto const a = x[0];
 			auto const b = x[1];
@@ -292,7 +295,7 @@ std::optional<native_operation> compile_native_operation(py::handle op, std::siz
 			return std::array<number, 3>{y1 + b - a, y1, b + product}[output];
 		};
 	} else if (name == "ser3p" || name == "par3p") {
-		auto const values = op.attr("value").cast<std::array<number, 2>>();
+		auto const values = nb::cast<std::array<number, 2>>(op.attr("value"));
 		evaluate = [=](auto x) {
 			if (name == "ser3p") {
 				auto const s = x[0] + x[1] + x[2];
@@ -308,7 +311,7 @@ std::optional<native_operation> compile_native_operation(py::handle op, std::siz
 	} else {
 		return std::nullopt;
 	}
-	return native_operation{std::move(evaluate), op.attr("input_count").cast<std::size_t>(), name};
+	return native_operation{std::move(evaluate), nb::cast<std::size_t>(op.attr("input_count")), name};
 }
 
 } // namespace asic
