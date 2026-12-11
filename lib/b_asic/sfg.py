@@ -54,6 +54,7 @@ if TYPE_CHECKING:
     from b_asic.rewrites import RewriteMatch, RewriteRule
     from b_asic.simulation import Simulation
     from b_asic.symbolic import CoefficientPolicy, SymbolicSFG
+    from b_asic.utility_operations import Probe
 
 DelayQueue = list[tuple[str, ResultKey, OutputPort]]
 OpSpecifier = GraphID | type[Operation] | Operation
@@ -136,6 +137,9 @@ class SFG(AbstractOperation):
     name : :data:`~b_asic.types.Name`, optional
 
     input_sources :
+    probes : Probe or sequence of Probe, optional
+        Additional observation roots, including probes disconnected from the
+        input/output interface. Probes on connected branches are found automatically.
     """
 
     _components_by_id: dict[GraphID, GraphComponent]
@@ -161,6 +165,7 @@ class SFG(AbstractOperation):
         id_number_offset: GraphIDNumber = GraphIDNumber(0),
         name: Name = Name(""),
         input_sources: Sequence[SignalSourceProvider | None] | None = None,
+        probes: "Probe | Sequence[Probe] | None" = None,
     ) -> None:
         if isinstance(inputs, Input):
             inputs = [inputs]
@@ -302,12 +307,9 @@ class SFG(AbstractOperation):
                         new_signal.destination.operation,
                     ]
                 )
-                self._operations_dfs_order.extend(
-                    [
-                        source.operation,
-                        new_signal.destination.operation,
-                    ]
-                )
+                for operation in (source.operation, new_signal.destination.operation):
+                    if operation not in self._operations_dfs_order:
+                        self._operations_dfs_order.append(operation)
 
         # Search the graph inwards from each output signal.
         for (
@@ -331,6 +333,17 @@ class SFG(AbstractOperation):
             raise ValueError(
                 "At least one output operation is not connected!, Tips: Check for output ports that are connected to the same signal"
             )
+
+        if probes is not None:
+            from b_asic.utility_operations import Probe  # noqa: PLC0415
+
+            if isinstance(probes, Probe):
+                probes = [probes]
+            for probe in probes:
+                if not isinstance(probe, Probe):
+                    raise TypeError("probes must contain Probe operations")
+                if probe not in self._original_components_to_new:
+                    self._add_operation_connected_tree_copy(probe)
 
         for operation in self.operations:
             operation._signal_type_parent = self
@@ -408,15 +421,26 @@ class SFG(AbstractOperation):
         return result
 
     def _copy_sink_roots_to(self, result: "SFG") -> None:
-        """Retain sink branches disconnected from the graph interface."""
-        from b_asic.utility_operations import Sink  # noqa: PLC0415
+        """Retain sink and probe branches disconnected from the graph interface."""
+        from b_asic.utility_operations import Probe, Sink  # noqa: PLC0415
 
         for operation in self.operations:
+            terminal = isinstance(operation, (Sink, Probe)) and (
+                operation.input(0).connected_source is not None
+            )
+            # A nested observation can retain an otherwise disconnected graph.
+            # Detached interfaces during flattening must not restore that SFG.
+            observed_graph = (
+                isinstance(operation, SFG)
+                and operation.has_probes
+                and any(
+                    port.signals for port in (*operation.inputs, *operation.outputs)
+                )
+                and all(port.connected_source is not None for port in operation.inputs)
+            )
             if (
-                isinstance(operation, Sink)
-                and operation.input(0).connected_source is not None
-                and operation not in result._original_components_to_new
-            ):
+                terminal or observed_graph
+            ) and operation not in result._original_components_to_new:
                 result._add_operation_connected_tree_copy(operation)
 
     def _copy_dontcare_roots_to(self, result: "SFG") -> None:
@@ -483,6 +507,19 @@ class SFG(AbstractOperation):
             prefix,
             deferred_delays,
         )
+        # Observe before advancing delay states, using the same cached values
+        # as ordinary outputs. Probes may be the only consumers of a branch.
+        from b_asic.utility_operations import Probe  # noqa: PLC0415
+
+        for probe in self.find_by_type(Probe):
+            key_base = f"{prefix}.{probe.graph_id}" if prefix else probe.graph_id
+            results[probe.key(0, key_base)] = self._evaluate_source(
+                probe.input(0).connected_source,
+                results,
+                delays,
+                prefix,
+                deferred_delays,
+            )
         while deferred_delays:
             new_deferred_delays = []
             for key_base, key, src in deferred_delays:
@@ -666,7 +703,7 @@ class SFG(AbstractOperation):
         Any operation in this SFG that is itself an SFG will have its internal
         operations merged into the returned SFG. This is applied recursively
         until no nested SFGs remain.
-        Sinks and their feeding branches are retained, including branches
+        Sinks, probes, and their feeding branches are retained, including branches
         disconnected from the graph interface.
 
         Parameters
@@ -677,7 +714,7 @@ class SFG(AbstractOperation):
             Operations whose ``to_sfg()`` only wraps themselves (i.e. primitives)
             are left unchanged.
         """
-        from b_asic.utility_operations import Sink  # noqa: PLC0415
+        from b_asic.utility_operations import Probe, Sink  # noqa: PLC0415
 
         sfg_copy = self()
 
@@ -716,7 +753,7 @@ class SFG(AbstractOperation):
                     sfg_copy = flattened
                     changed = True
                     break
-                if expand and not isinstance(op, (Input, Output, Sink)):
+                if expand and not isinstance(op, (Input, Output, Sink, Probe)):
                     op_sfg = op.to_sfg()
                     inner = [
                         o
@@ -729,6 +766,75 @@ class SFG(AbstractOperation):
                         break
 
         return sfg_copy
+
+    @property
+    def has_probes(self) -> bool:
+        """Whether this graph or any nested SFG contains a Probe."""
+        from b_asic.utility_operations import Probe  # noqa: PLC0415
+
+        pending = [self]
+        while pending:
+            for operation in pending.pop().operations:
+                if isinstance(operation, Probe):
+                    return True
+                if isinstance(operation, SFG):
+                    pending.append(operation)
+        return False
+
+    def without_probes(self) -> "SFG":
+        """
+        Return a copy without probes or computations used only by probes.
+
+        Apply recursively to nested SFGs, retaining the graph interface,
+        existing sinks, and IDs of retained components. Unused outputs of
+        retained operations are terminated with sinks. Scheduling applies this
+        automatically so observations do not consume implementation resources.
+        """
+        from b_asic.utility_operations import Probe, Sink  # noqa: PLC0415
+
+        graph = self()
+        if not graph.has_probes:
+            return graph
+
+        def strip(current: SFG) -> None:
+            operations = current.operations
+            for operation in operations:
+                if isinstance(operation, SFG):
+                    strip(operation)
+                elif isinstance(operation, Probe):
+                    for signal in list(operation.input(0).signals):
+                        signal.remove_source()
+                        signal.remove_destination()
+            live = set()
+            pending = [
+                *current.input_operations,
+                *current.output_operations,
+                *(op for op in operations if isinstance(op, Sink)),
+            ]
+            while pending:
+                operation = pending.pop()
+                if operation in live:
+                    continue
+                live.add(operation)
+                pending.extend(
+                    source.operation
+                    for port in operation.inputs
+                    if (source := port.connected_source) is not None
+                )
+            for operation in operations:
+                if operation not in live:
+                    for port in operation.inputs:
+                        for signal in list(port.signals):
+                            signal.remove_source()
+                            signal.remove_destination()
+            for operation in live:
+                for port in operation.outputs:
+                    if not port.signals:
+                        Sink(port)
+            current._refresh_components()
+
+        strip(graph)
+        return graph
 
     def inputs_required_for_output(self, output_index: int) -> Iterable[int]:
         """
@@ -914,7 +1020,7 @@ class SFG(AbstractOperation):
         return self._components_by_name.get(name, [])
 
     def find_result_keys_by_name(
-        self, name: Name, output_index: int = 0
+        self, name: Name, output_index: int = 0, *, recursive: bool = False
     ) -> Sequence[ResultKey]:
         """
         Find all graph components with the specified name.
@@ -927,13 +1033,26 @@ class SFG(AbstractOperation):
         name : :data:`~b_asic.types.Name`
             Name of the desired component(s).
         output_index : int, default: 0
-            The desired output index to get the result from.
+            The desired output index, or zero for a Probe observation.
+        recursive : bool, default: False
+            Also search nested SFGs, returning hierarchical result keys.
         """
-        return [
-            comp.key(output_index, comp.graph_id)
-            for comp in self.find_by_name(name)
-            if isinstance(comp, Operation)
-        ]
+        keys = []
+        graphs = [(self, "")]
+        while graphs:
+            graph, prefix = graphs.pop()
+            keys.extend(
+                comp.key(output_index, prefix + comp.graph_id)
+                for comp in graph.find_by_name(name)
+                if isinstance(comp, Operation)
+            )
+            if recursive:
+                graphs.extend(
+                    (op, prefix + op.graph_id + ".")
+                    for op in graph.operations
+                    if isinstance(op, SFG)
+                )
+        return keys
 
     def extract(self, targets: Iterable[GraphID]) -> "SFG":
         sfg_copy = self()
@@ -1314,6 +1433,8 @@ class SFG(AbstractOperation):
     def _constant_propagation(self) -> "SFG | None":
         # A nested graph with delays can have an initial transient even when
         # all of its external inputs are constant.
+        if self.has_probes:
+            return None
         pending = list(self.operations)
         while pending:
             operation = pending.pop()
@@ -1322,6 +1443,10 @@ class SFG(AbstractOperation):
             if isinstance(operation, SFG):
                 pending.extend(operation.operations)
         return super()._constant_propagation()
+
+    def _sink_propagation(self) -> "SFG | None":
+        # An unused external output does not make internal observations unused.
+        return None if self.has_probes else super()._sink_propagation()
 
     def constant_propagation(
         self,
@@ -1575,7 +1700,7 @@ class SFG(AbstractOperation):
         removed negations' timing and quantization are not preserved.
         """
         from b_asic.core_operations import Negation  # noqa: PLC0415
-        from b_asic.utility_operations import Sink  # noqa: PLC0415
+        from b_asic.utility_operations import Probe, Sink  # noqa: PLC0415
 
         if direction not in ("forward", "backward"):
             raise ValueError("direction must be 'forward' or 'backward'")
@@ -1659,7 +1784,8 @@ class SFG(AbstractOperation):
         roots = [
             *graph.input_operations,
             *graph.output_operations,
-            *(op for op in graph.operations if isinstance(op, Sink)),
+            *(op for op in graph.operations if isinstance(op, (Sink, Probe))),
+            *(op for op in graph.operations if isinstance(op, SFG) and op.has_probes),
         ]
         known = set(graph.components) | set(roots)
         seen_operations = set(graph.operations)
@@ -1736,7 +1862,8 @@ class SFG(AbstractOperation):
         live = set()
         pending = [
             *graph.output_operations,
-            *(op for op in seen_operations if isinstance(op, Sink)),
+            *(op for op in seen_operations if isinstance(op, (Sink, Probe))),
+            *(op for op in seen_operations if isinstance(op, SFG) and op.has_probes),
         ]
         while pending:
             operation = pending.pop()
@@ -1814,7 +1941,7 @@ class SFG(AbstractOperation):
     ) -> "SFG":
         """Apply operation hooks and inline their replacements until stable."""
         from b_asic.core_operations import Constant, ConstantMultiplication  # noqa: PLC0415
-        from b_asic.utility_operations import DontCare, Sink  # noqa: PLC0415
+        from b_asic.utility_operations import DontCare, Probe, Sink  # noqa: PLC0415
 
         sink_mode = method == "_sink_propagation"
         # Discarded sink outputs use DontCare placeholders; they are not
@@ -2043,6 +2170,10 @@ class SFG(AbstractOperation):
             # propagation explicit sinks are roots alongside graph outputs.
             live = set()
             pending = deque(sfg_copy.output_operations)
+            pending.extend(op for op in operations if isinstance(op, Probe))
+            pending.extend(
+                op for op in operations if isinstance(op, SFG) and op.has_probes
+            )
             if not sink_mode:
                 pending.extend(op for op in operations if isinstance(op, Sink))
             while pending:
@@ -3259,13 +3390,22 @@ class SFG(AbstractOperation):
 
     def _refresh_components(self) -> None:
         """Reindex connected components in place after rewiring owned operations."""
-        from b_asic.utility_operations import DontCare, Sink  # noqa: PLC0415
+        from b_asic.utility_operations import DontCare, Probe, Sink  # noqa: PLC0415
 
         operations = self.operations
         roots: list[Operation] = [
             op
             for op in operations
-            if isinstance(op, Sink) and op.input(0).connected_source is not None
+            if (
+                isinstance(op, (Sink, Probe))
+                and op.input(0).connected_source is not None
+            )
+            or (
+                isinstance(op, SFG)
+                and op.has_probes
+                and any(port.signals for port in (*op.inputs, *op.outputs))
+                and all(port.connected_source is not None for port in op.inputs)
+            )
         ]
         roots.extend(
             op for op in operations if isinstance(op, DontCare) and op.output(0).signals
@@ -3308,9 +3448,9 @@ class SFG(AbstractOperation):
                 self._components_dfs_order.extend(
                     [input_source.operation, signal, destination.operation]
                 )
-                self._operations_dfs_order.extend(
-                    [input_source.operation, destination.operation]
-                )
+                for operation in (input_source.operation, destination.operation):
+                    if operation not in self._operations_dfs_order:
+                        self._operations_dfs_order.append(operation)
         for signal in self._original_output_signals_to_indices:
             source = signal.source
             if source is None:

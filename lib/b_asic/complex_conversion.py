@@ -20,7 +20,7 @@ from b_asic.operation import Operation, _ComplexPair
 from b_asic.port import OutputPort, SignalSourceProvider
 from b_asic.special_operations import Input, Output
 from b_asic.types import GraphID
-from b_asic.utility_operations import ComplexToReal, RealToComplex, Sink
+from b_asic.utility_operations import ComplexToReal, Probe, RealToComplex, Sink
 
 if TYPE_CHECKING:
     from b_asic.sfg import SFG
@@ -274,7 +274,7 @@ def complex_to_real(
     placeholders: dict[Operation, list[Input] | list[_ComplexPair]] = {}
     inputs: list[Input] = []
     output_by_operation: dict[Operation, list[Output]] = {}
-    sinks: list[Sink] = []
+    sinks: list[Sink | Probe] = []
     preserved: set[Operation] = set()
     for input_operation in graph.input_operations:
         original_input = cast(Input, input_operation)
@@ -303,7 +303,9 @@ def complex_to_real(
     for operation in graph.operations:
         if isinstance(operation, Input):
             continue
-        convert = operation.graph_id in selected
+        # Keep observations in their original domain, joining converted parts
+        # only on the probe branch. Scheduling removes this instrumentation.
+        convert = operation.graph_id in selected and not isinstance(operation, Probe)
         if isinstance(operation, Output):
             convert = convert and (split_io or bool(operation.real_valued))
         if convert:
@@ -338,7 +340,7 @@ def complex_to_real(
                 output_by_operation[operation] = [cast(Output, replacement)]
             else:
                 sources.update(zip(operation.outputs, replacement.outputs, strict=True))
-                if isinstance(replacement, Sink):
+                if isinstance(replacement, (Sink, Probe)):
                     sinks.append(replacement)
     outputs = [out for op in graph.output_operations for out in output_by_operation[op]]
     aliases: dict[OutputPort, OutputPort] = {}

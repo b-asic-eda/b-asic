@@ -115,6 +115,9 @@ pybind11::dict simulation::results() const noexcept {
 			}
 			results[py::str{key}] = py::array{static_cast<py::ssize_t>(values.size()), values.data()};
 		}
+		for (auto const& [key, index] : m_code.result_aliases) {
+			results[py::str{key}] = results[py::str{m_code.result_keys[index]}];
+		}
 	}
 	return results;
 }

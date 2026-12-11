@@ -30,6 +30,13 @@ def test_complex_interface_apyfixed():
     assert RealToComplex().evaluate(real, imag) == 2.5 - 1.25j
 
 
+def test_complex_interface_join_preserves_wide_fixed_bits():
+    bits = ((1 << 62) + 1, (1 << 61) + 3)
+    real, imag = (apy.APyFixed(part, int_bits=2, frac_bits=62) for part in bits)
+    value = RealToComplex().evaluate(real, imag)
+    assert value.is_identical(apy.APyCFixed(bits, int_bits=2, frac_bits=62))
+
+
 def test_complex_interface_conversion_hooks():
     assert ComplexToReal().to_sfg().evaluate(3 + 4j) == [3, 4]
     assert RealToComplex().to_sfg().evaluate(3, 4) == 3 + 4j

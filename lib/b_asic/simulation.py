@@ -19,6 +19,7 @@ from b_asic.port import InputPort
 from b_asic.sfg import SFG
 from b_asic.special_operations import Delay
 from b_asic.types import Num
+from b_asic.utility_operations import Probe
 
 ResultArrayMap = Mapping[ResultKey, Sequence[Num]]
 MutableResultArrayMap = MutableMapping[ResultKey, MutableSequence[Num]]
@@ -149,6 +150,8 @@ class Simulation:
             for op in current_graph.operations:
                 key_base = prefix + op.graph_id
                 operations.append((op, key_base))
+                if isinstance(op, Probe):
+                    aliases[op.key(0, key_base)] = source_key(op.input(0), prefix)
                 if isinstance(op, SFG):
                     inner_prefix = key_base + "."
                     graphs.append((op, inner_prefix))
@@ -455,43 +458,38 @@ class Simulation:
         """
         if self._data_type:
             if self._data_type.num_repr == NumRepresentation.FIXED_POINT:
-                if self._data_type.is_complex:
-                    return {
-                        key: apy.APyCFixedArray(
-                            [v.to_bits() for v in value],
-                            int_bits=self._data_type.int_bits,
-                            frac_bits=self._data_type.frac_bits,
-                        )
-                        for key, value in self._results.items()
-                    }
-                else:
-                    return {
-                        key: apy.APyFixedArray(
-                            [v.to_bits() for v in value],
-                            int_bits=self._data_type.int_bits,
-                            frac_bits=self._data_type.frac_bits,
-                        )
-                        for key, value in self._results.items()
-                    }
+                # Complex observations may coexist with a converted real graph.
+                # Choose each trace's array type from its stored scalar values.
+                return {
+                    key: (
+                        apy.APyCFixedArray
+                        if isinstance(value[0], apy.APyCFixed)
+                        else apy.APyFixedArray
+                    )(
+                        [v.to_bits() for v in value],
+                        int_bits=self._data_type.int_bits,
+                        frac_bits=self._data_type.frac_bits,
+                    )
+                    for key, value in self._results.items()
+                }
             if self._data_type.num_repr == NumRepresentation.FLOATING_POINT:
-                if self._data_type.is_complex:
-                    return {
-                        key: apy.APyCFloatArray(
+                return {
+                    key: (
+                        apy.APyCFloatArray(
                             [(value.real.sign, value.imag.sign) for value in values],
                             [(value.real.exp, value.imag.exp) for value in values],
                             [(value.real.man, value.imag.man) for value in values],
                             exp_bits=self._data_type.exp_bits,
                             man_bits=self._data_type.man_bits,
                         )
-                        for key, values in self._results.items()
-                    }
-                return {
-                    key: apy.APyFloatArray.from_bits(
-                        [v.to_bits() for v in value],
-                        exp_bits=self._data_type.exp_bits,
-                        man_bits=self._data_type.man_bits,
+                        if isinstance(values[0], apy.APyCFloat)
+                        else apy.APyFloatArray.from_bits(
+                            [v.to_bits() for v in values],
+                            exp_bits=self._data_type.exp_bits,
+                            man_bits=self._data_type.man_bits,
+                        )
                     )
-                    for key, value in self._results.items()
+                    for key, values in self._results.items()
                 }
         return {key: np.array(value) for key, value in self._results.items()}
 

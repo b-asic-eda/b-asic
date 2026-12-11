@@ -80,7 +80,8 @@ class Schedule:
     Parameters
     ----------
     sfg : :class:`~b_asic.sfg.SFG`
-        The signal flow graph to schedule.
+        The signal flow graph to schedule. Probes and computations used only by
+        probes are removed from an internal copy before scheduling.
     scheduler : :class:`~b_asic.scheduler.Scheduler`, optional
         The automatic scheduler to be used.
     schedule_time : int, optional
@@ -115,6 +116,8 @@ class Schedule:
         """Construct a Schedule from an SFG."""
         if not isinstance(sfg, SFG):
             raise TypeError("An SFG must be provided")
+        if sfg.has_probes:
+            sfg = sfg.without_probes()
         if sfg.is_multirate:
             raise ValueError(
                 "Rate-changing operations must be normalized before scheduling. "

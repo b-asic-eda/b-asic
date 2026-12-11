@@ -7,11 +7,81 @@ Contains some operations that are not really operations, but needed for other re
 import random
 from collections.abc import Sequence
 
+import apytypes as apy
+
 from b_asic.graph_component import Name, TypeName
-from b_asic.operation import AbstractOperation, _ComplexPair
+from b_asic.operation import AbstractOperation, ResultKey, _ComplexPair
 from b_asic.port import SignalSourceProvider
 from b_asic.signal_type import SignalType
 from b_asic.types import Num, ShapeCoordinates
+
+
+class Probe(AbstractOperation):
+    """
+    Observe a signal under a stable, user-supplied name during simulation.
+
+    A probe has one input and no outputs. Attach it as a branch before creating
+    the SFG, for example ``Probe(value, name="accumulator")``. Fetch its trace
+    using ``sfg.find_result_keys_by_name("accumulator")`` and ``sim.results``.
+    Duplicate names return multiple keys, as for other named operations.
+
+    Probes do not evaluate or quantize their input. They retain observed branches
+    during graph simplification, but are removed, together with branches used
+    only by probes, before scheduling. Complex-to-real conversion preserves
+    the probe's name and reconstructs its complex input for observation only.
+
+    Parameters
+    ----------
+    in0 : :class:`~b_asic.port.SignalSourceProvider`, optional
+        Signal to observe.
+    name : :data:`~b_asic.types.Name`, optional
+        Name used to look up the recorded signal.
+    signal_type : :class:`~b_asic.signal_type.SignalType`, optional
+        Logical input type. Inferred from the connected signal when omitted.
+    """
+
+    __slots__ = ()
+    _polymorphic_signal_types = frozenset(SignalType)
+    is_linear = True
+
+    def __init__(
+        self,
+        in0: SignalSourceProvider | None = None,
+        name: Name = "",
+        signal_type: SignalType | None = None,
+    ) -> None:
+        super().__init__(
+            input_count=1,
+            output_count=0,
+            input_sources=[in0],
+            name=name,
+            latency_offsets={"in0": 0},
+            execution_time=0,
+        )
+        self.signal_type = signal_type
+
+    @classmethod
+    def type_name(cls) -> TypeName:
+        return TypeName("probe")
+
+    @property
+    def latency(self) -> int:
+        return 0
+
+    def key(self, index: int = 0, prefix: str = "") -> ResultKey:
+        """Return the observation key; index zero denotes the observed input."""
+        if index != 0:
+            raise IndexError("A Probe has only one observation (index 0)")
+        return ResultKey(prefix or "0")
+
+    def evaluate(self, *args, **kwargs) -> None:
+        raise TypeError("Probe records its input without evaluating it")
+
+    def get_plot_coordinates(
+        self,
+    ) -> tuple[ShapeCoordinates, ShapeCoordinates]:
+        outline = ((0, 0.5), (0.25, 1), (0.5, 0.5), (0.25, 0), (0, 0.5))
+        return outline, outline
 
 
 class ComplexToReal(AbstractOperation):
@@ -112,6 +182,36 @@ class RealToComplex(AbstractOperation):
         return inputs[0] + context.sp.I * inputs[1]
 
     def evaluate(self, a, b, data_type=None) -> Num:
+        # Preserve the exact component bits, including formats wider than a
+        # Python float. Joining already quantized parts adds no rounding.
+        if isinstance(a, apy.APyFixed) and isinstance(b, apy.APyFixed):
+            int_bits = max(a.int_bits, b.int_bits)
+            frac_bits = max(a.frac_bits, b.frac_bits)
+            a = a.cast(int_bits=int_bits, frac_bits=frac_bits)
+            b = b.cast(int_bits=int_bits, frac_bits=frac_bits)
+            value = apy.APyCFixed(
+                (a.to_bits(), b.to_bits()), int_bits=int_bits, frac_bits=frac_bits
+            )
+            return self._cast_to_data_type(value, data_type)
+        if (
+            isinstance(a, apy.APyFloat)
+            and isinstance(b, apy.APyFloat)
+            and (a.exp_bits, a.man_bits, a.bias) == (b.exp_bits, b.man_bits, b.bias)
+        ):
+            value = apy.APyCFloat(
+                (a.sign, b.sign),
+                (a.exp, b.exp),
+                (a.man, b.man),
+                exp_bits=a.exp_bits,
+                man_bits=a.man_bits,
+                bias=a.bias,
+            )
+            return self._cast_to_data_type(value, data_type)
+        # FastSimulation represents real scalar values as complex numbers too.
+        if isinstance(a, complex) and a.imag == 0:
+            a = a.real
+        if isinstance(b, complex) and b.imag == 0:
+            b = b.real
         return self._cast_to_data_type(complex(float(a), float(b)), data_type)
 
     def _complex_to_real(

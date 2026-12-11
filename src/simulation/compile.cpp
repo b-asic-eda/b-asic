@@ -42,6 +42,7 @@ public:
 		this->initialize_code(sfg.attr("input_count").cast<std::size_t>(), sfg.attr("output_count").cast<std::size_t>());
 		auto deferred_delays = delay_queue{};
 		this->add_outputs(sfg, deferred_delays);
+		this->add_probes(sfg, std::string_view{}, push_sfg(sfg_info_stack{}, sfg, 0), deferred_delays);
 		this->add_deferred_delays(std::move(deferred_delays));
 		this->resolve_invalid_result_indices();
 		ASIC_DEBUG_MSG("Compiled code:\n{}\n", format_compiled_simulation_code(m_code));
@@ -84,6 +85,27 @@ private:
 	void add_outputs(py::handle sfg, delay_queue& deferred_delays) {
 		for (auto const i : range(m_code.output_count)) {
 			this->add_operation_output(sfg, i, std::string_view{}, sfg_info_stack{}, deferred_delays);
+		}
+	}
+
+	void add_probes(py::handle sfg, std::string_view prefix, sfg_info_stack const& sfg_stack, delay_queue& deferred_delays) {
+		for (auto const op : sfg.attr("operations")) {
+			auto const type_name = op.attr("type_name")().cast<std::string_view>();
+			if (type_name == "probe") {
+				auto const source = py::object{op.attr("inputs")[py::int_{0}].attr("connected_source")};
+				if (source.is_none()) {
+					throw py::value_error{"Missing source in probe."};
+				}
+				auto const pointer = source.ptr();
+				if (m_added_results.count(pointer) == 0) {
+					// Extra stack values follow the graph outputs and are discarded
+					// by run_simulation. Compile otherwise unreachable branches too.
+					this->add_source(op, 0, prefix, sfg_stack, deferred_delays);
+				}
+				m_code.result_aliases.emplace_back(key_base(op, prefix), m_added_results.at(pointer));
+			} else if (type_name == "sfg") {
+				this->add_probes(op, key_base(op, prefix), push_sfg(sfg_stack, op, prefix.size()), deferred_delays);
+			}
 		}
 	}
 
