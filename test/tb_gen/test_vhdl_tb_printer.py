@@ -49,8 +49,8 @@
 #     sim = Simulation(sfg_simple_loop, [lambda n: n / 16], dt)
 #     sim.run_for(20)
 
-#     tb_printer = VhdlTbPrinter(sim.results)
-#     tb_printer.print(arch_simple_loop, dt, path=tmp_path)
+#     tb_printer = VhdlTbPrinter(sim_results=sim.results)
+#     tb_printer.print(arch=arch_simple_loop, dt=dt, path=tmp_path)
 
 #     vhdl_files = list(tmp_path.rglob("*.vhdl"))
 #     assert vhdl_files, f"No VHDL testbench generated in {tmp_path}"
@@ -125,7 +125,7 @@
 #     sim = Simulation(sfg_simple_loop, [lambda n: n / 16], dt)
 #     sim.run_for(5)
 
-#     VhdlTbPrinter(sim.results).print(arch_simple_loop, dt, path=tmp_path)
+#     VhdlTbPrinter(sim_results=sim.results).print(arch=arch_simple_loop, dt=dt, path=tmp_path)
 
 #     assert (tmp_path / "tb.vhdl").exists()
 
@@ -135,7 +135,7 @@
 #     sim = Simulation(sfg_simple_loop, [lambda n: n / 16], dt)
 #     sim.run_for(5)
 
-#     VhdlTbPrinter(sim.results).print(arch_simple_loop, dt, path=tmp_path)
+#     VhdlTbPrinter(sim_results=sim.results).print(arch=arch_simple_loop, dt=dt, path=tmp_path)
 
 #     content = (tmp_path / "tb.vhdl").read_text()
 #     assert f"entity work.{arch_simple_loop.entity_name}" in content

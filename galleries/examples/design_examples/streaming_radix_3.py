@@ -178,10 +178,9 @@ sim = Simulation(schedule.sfg, data, dt)
 sim.run_for(N)
 
 # Generate the testbench for the simulation results
-tb_printer = CocotbPrinter(sim.results)
+tb_printer = CocotbPrinter(sim_results=sim.results)
 tb_printer.print(
-    arch,
-    schedule,
+    arch=arch,
     path="generated_separate",
     simulator="questa", # can be set to any simulator that Cocotb supports, e.g. "ghdl" or "nvc"
     waves=True, # enable waveform generation
@@ -232,10 +231,9 @@ printer.print(arch=arch, path="generated_addsub", io_registers=True)
 sim = Simulation(schedule.sfg, data, dt)
 sim.run_for(N)
 
-tb_printer = CocotbPrinter(sim.results)
+tb_printer = CocotbPrinter(sim_results=sim.results)
 tb_printer.print(
-    arch,
-    schedule,
+    arch=arch,
     path="generated_addsub",
     simulator="questa",
     waves=True,
@@ -315,10 +313,9 @@ data = [_rand_unit_disk(rng, N) for _ in range(3)]
 sim = Simulation(schedule.sfg, data, dt)
 sim.run_for(N)
 
-tb_printer = CocotbPrinter(sim.results)
+tb_printer = CocotbPrinter(sim_results=sim.results)
 tb_printer.print(
-    arch,
-    schedule,
+    arch=arch,
     path="generated_shiftandadd",
     simulator="questa",
     waves=True,
@@ -395,10 +392,9 @@ data = [_rand_unit_disk(rng, N) for _ in range(6)]
 sim = Simulation(schedule.sfg, data, dt)
 sim.run_for(N)
 
-tb_printer = CocotbPrinter(sim.results)
+tb_printer = CocotbPrinter(sim_results=sim.results)
 tb_printer.print(
-    arch,
-    schedule,
+    arch=arch,
     path="generated_optimized",
     simulator="questa",
     waves=True,

@@ -8,7 +8,7 @@ from pprint import pformat
 from apytypes import APyCFixed, APyCFloat
 
 from b_asic.architecture import Architecture
-from b_asic.schedule import Schedule
+from b_asic.code_printer.printer import _UNSET, _Unset
 from b_asic.simulation import ResultArrayMap
 from b_asic.special_operations import Input, Output
 
@@ -17,23 +17,25 @@ class CocotbPrinter:
     """
     Class for generating cocotb test benches.
 
+    All arguments are keyword-only and may be supplied in the constructor or
+    :meth:`print`. Constructor settings are defaults; explicit print options
+    override them for that call only. See :meth:`print` for generation options.
+
     Parameters
     ----------
-    sim_results : :data:`~b_asic.simulation.ResultArrayMap`
+    arch : :class:`~b_asic.architecture.Architecture`, optional
+        Default architecture. May instead be supplied to :meth:`print`.
+    sim_results : :data:`~b_asic.simulation.ResultArrayMap`, optional
         Simulation results mapping graph IDs to their output values over iterations.
         Must be obtained by simulating ``schedule.sfg``, not the original SFG.
+        May instead be supplied to :meth:`print`.
     """
 
-    _sim_results: ResultArrayMap
-
-    def __init__(self, sim_results: ResultArrayMap):
-        self._sim_results = sim_results
-
-    def print(
+    def __init__(
         self,
-        arch: Architecture,
-        schedule: Schedule,
         *,
+        arch: Architecture | None = None,
+        sim_results: ResultArrayMap | None = None,
         path: str | Path = Path(),
         simulator: str = "ghdl",
         waves: bool = False,
@@ -45,18 +47,56 @@ class CocotbPrinter:
         output_register: bool = False,
         enable_pin: bool = True,
     ) -> None:
+        self._print_defaults = {
+            "arch": arch,
+            "sim_results": sim_results,
+            "path": path,
+            "simulator": simulator,
+            "waves": waves,
+            "gui": gui,
+            "csv": csv,
+            "asserts": asserts,
+            "io_registers": io_registers,
+            "input_register": input_register,
+            "output_register": output_register,
+            "enable_pin": enable_pin,
+        }
+
+    def print(
+        self,
+        *,
+        arch: Architecture | _Unset = _UNSET,
+        sim_results: ResultArrayMap | _Unset = _UNSET,
+        path: str | Path | _Unset = _UNSET,
+        simulator: str | _Unset = _UNSET,
+        waves: bool | _Unset = _UNSET,
+        gui: bool | _Unset = _UNSET,
+        csv: bool | _Unset = _UNSET,
+        asserts: bool | _Unset = _UNSET,
+        io_registers: bool | _Unset = _UNSET,
+        input_register: bool | _Unset = _UNSET,
+        output_register: bool | _Unset = _UNSET,
+        enable_pin: bool | _Unset = _UNSET,
+    ) -> None:
         """
         Generate the cocotb test bench files.
 
+        Omitted options retain their constructor settings. Explicit values,
+        including ``False``, override them for this call only. Overrides leave
+        constructor defaults unchanged, including when generation fails.
+
         Parameters
         ----------
-        arch : :class:`~b_asic.architecture.Architecture`
-            The architecture to generate the testbench for.
-        schedule : :class:`~b_asic.schedule.Schedule`
-            The schedule used to build the architecture.
-            Required to determine the timing of inputs and outputs for the testbench.
-        path : str or Path, default Path()
-            The output directory path, defaults to the current directory.
+        arch : :class:`~b_asic.architecture.Architecture`, optional
+            The architecture to generate the testbench for, including its
+            schedule period and the start times of its I/O processes.
+            Must be supplied to the constructor or this method.
+        sim_results : :data:`~b_asic.simulation.ResultArrayMap`, optional
+            Simulation results obtained from ``schedule.sfg``. Must be supplied
+            to the constructor or this method.
+        path : str or Path, optional
+            The output directory path. Defaults to the constructor setting,
+            or the current directory if neither call supplies it.
         simulator : str, default "ghdl"
             The simulator to use (e.g., "ghdl", "nvc", "yavs").
         waves : bool, default False
@@ -80,10 +120,53 @@ class CocotbPrinter:
             Whether the DUT has an ``en`` enable pin. When ``False``, no
             enable signal is driven in the testbench.
         """
+        overrides = {
+            "arch": arch,
+            "sim_results": sim_results,
+            "path": path,
+            "simulator": simulator,
+            "waves": waves,
+            "gui": gui,
+            "csv": csv,
+            "asserts": asserts,
+            "io_registers": io_registers,
+            "input_register": input_register,
+            "output_register": output_register,
+            "enable_pin": enable_pin,
+        }
+        options = self._print_defaults | {
+            key: value for key, value in overrides.items() if value is not _UNSET
+        }
+        if options["arch"] is None:
+            raise ValueError(
+                "An architecture must be supplied as arch to the constructor or print"
+            )
+        if options["sim_results"] is None:
+            raise ValueError(
+                "Simulation results must be supplied as sim_results to the constructor or print"
+            )
+        self._print(**options)
+
+    def _print(
+        self,
+        *,
+        arch: Architecture,
+        sim_results: ResultArrayMap,
+        path: str | Path,
+        simulator: str,
+        waves: bool,
+        gui: bool,
+        csv: bool,
+        asserts: bool,
+        io_registers: bool,
+        input_register: bool,
+        output_register: bool,
+        enable_pin: bool,
+    ) -> None:
+        """Generate files using the resolved options without changing defaults."""
         path = Path(path)
 
-        schedule_time = schedule.schedule_time
-        start_times = schedule.start_times
+        schedule_time = arch.schedule_time
 
         template_path = Path(__file__).parent / "template.py"
         with Path.open(template_path) as template_file:
@@ -91,17 +174,21 @@ class CocotbPrinter:
 
         is_complex = any(
             isinstance(v[0], (complex, APyCFixed, APyCFloat))
-            for v in self._sim_results.values()
+            for v in sim_results.values()
         )
 
-        # Map each I/O gid to (pe_name, is_input)
-        gid_info: dict[str, tuple[str, bool]] = {}
+        # Map each I/O gid to (pe_name, is_input, start_time)
+        gid_info: dict[str, tuple[str, bool, int]] = {}
         for pe in arch.processing_elements:
             if pe.operation_type not in (Input, Output):
                 continue
             for pe_process in pe.collection:
                 gid = pe_process.operation.graph_id
-                gid_info[gid] = (pe.entity_name, pe.operation_type is Input)
+                gid_info[gid] = (
+                    pe.entity_name,
+                    pe.operation_type is Input,
+                    pe_process.start_time,
+                )
 
         input_register = input_register or io_registers
         output_register = output_register or io_registers
@@ -109,9 +196,8 @@ class CocotbPrinter:
         seq_map = defaultdict(dict)
         output_offset = (1 if input_register else 0) + (1 if output_register else 0)
 
-        for gid, (pe_name, is_input) in gid_info.items():
-            values = self._sim_results[gid]
-            start_time = start_times[gid]
+        for gid, (pe_name, is_input, start_time) in gid_info.items():
+            values = sim_results[gid]
 
             for sample_idx, value in enumerate(values):
                 time = start_time + sample_idx * schedule_time

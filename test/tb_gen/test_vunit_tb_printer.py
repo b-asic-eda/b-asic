@@ -18,7 +18,7 @@ def test_vunit_testbench(
     dt = DataType(wl=(3, 7), quantization_mode=QuantizationMode.TRUNCATION)
     sim = Simulation(schedule_simple_loop.sfg, [lambda n: n / 16], dt)
     sim.run_for(5)
-    printer = VhdlTbPrinter(sim.results)
+    printer = VhdlTbPrinter(sim_results=sim.results)
     options = {
         "path": tmp_path,
         "asserts": asserts,
@@ -26,16 +26,16 @@ def test_vunit_testbench(
         "enable_pin": enable_pin,
     }
 
-    printer.print(arch_simple_loop, dt, **options)
+    printer.print(arch=arch_simple_loop, dt=dt, **options)
     standalone = (tmp_path / "tb.vhdl").read_text()
-    printer.print(arch_simple_loop, dt, vunit=False, **options)
+    printer.print(arch=arch_simple_loop, dt=dt, vunit=False, **options)
     assert (tmp_path / "tb.vhdl").read_text() == standalone
     assert "vunit" not in standalone
     assert "runner_cfg" not in standalone
     assert "use std.env.all;" in standalone
     assert "        stop(0);" in standalone
 
-    printer.print(arch_simple_loop, dt, vunit=True, **options)
+    printer.print(arch=arch_simple_loop, dt=dt, vunit=True, **options)
     content = (tmp_path / "tb.vhdl").read_text()
     assert "library vunit_lib;\ncontext vunit_lib.vunit_context;" in content
     assert "entity tb is\n    generic (\n        runner_cfg : string\n    );" in content
