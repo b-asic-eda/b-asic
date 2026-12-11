@@ -95,9 +95,9 @@ dt = DataType(
     num_repr=NumRepresentation.FLOATING_POINT,
 )
 
-printer = VhdlPrinter(dt)
+printer = VhdlPrinter(dt=dt)
 printer.print(
-    arch,
+    arch=arch,
     path="generated",
     pe_registers = { # only generate 2 pipeline stages, the rest are inside the used IP
         "addsub": (1, 1),

@@ -158,9 +158,9 @@ def test_multiport_roundtrip(
     tmp_path, centralized, registered, output_sync, write_ports, read_ports, storage
 ):
     arch = make_architecture(write_ports, read_ports, storage)
-    printer = VhdlPrinter(DataType(8))
+    printer = VhdlPrinter(dt=DataType(8))
     printer.print(
-        arch,
+        arch=arch,
         path=tmp_path,
         centralize_control=centralized,
         pipeline_mem_control=registered,
@@ -281,7 +281,7 @@ def test_register_memory_bypass_and_broadcast(tmp_path, registered, stored_delay
     )
     sources = control.register_output_sources(memory)
     assert sources == [{3: -1}, {stored_delay: -1 if stored_delay == 0 else 0}, {}]
-    code = VhdlPrinter(DataType(8)).print_Memory(
+    code = VhdlPrinter(dt=DataType(8)).print_Memory(
         memory, pipeline_output_mux=registered, pipeline_back_edge_mux=registered
     )
     (tmp_path / "storage.vhdl").write_text(code)

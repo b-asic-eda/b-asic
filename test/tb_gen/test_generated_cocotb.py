@@ -38,18 +38,17 @@ def test_cocotb_testbench_execution(
         wl=(3, 7),
         quantization_mode=QuantizationMode.TRUNCATION,
     )
-    vhdl_printer = VhdlPrinter(dt)
-    vhdl_printer.print(arch_simple_loop, path=tmp_path)
+    vhdl_printer = VhdlPrinter(dt=dt)
+    vhdl_printer.print(arch=arch_simple_loop, path=tmp_path)
 
     # Run simulation to get expected results
     sim = Simulation(schedule_simple_loop.sfg, [lambda n: n / 16], dt)
     sim.run_for(20)
 
     # Generate cocotb testbench
-    tb_printer = CocotbPrinter(sim.results)
+    tb_printer = CocotbPrinter(sim_results=sim.results)
     tb_printer.print(
-        arch_simple_loop,
-        schedule_simple_loop,
+        arch=arch_simple_loop,
         path=tmp_path,
         simulator=hdl_simulator,
         waves=False,
@@ -94,18 +93,17 @@ def test_cocotb_testbench_with_csv_output(
         wl=(3, 7),
         quantization_mode=QuantizationMode.TRUNCATION,
     )
-    vhdl_printer = VhdlPrinter(dt)
-    vhdl_printer.print(arch_simple_loop, path=tmp_path)
+    vhdl_printer = VhdlPrinter(dt=dt)
+    vhdl_printer.print(arch=arch_simple_loop, path=tmp_path)
 
     # Run simulation
     sim = Simulation(schedule_simple_loop.sfg, [lambda n: n / 16], dt)
     sim.run_for(10)
 
     # Generate cocotb testbench with CSV enabled
-    tb_printer = CocotbPrinter(sim.results)
+    tb_printer = CocotbPrinter(sim_results=sim.results)
     tb_printer.print(
-        arch_simple_loop,
-        schedule_simple_loop,
+        arch=arch_simple_loop,
         path=tmp_path,
         simulator=hdl_simulator,
         waves=False,

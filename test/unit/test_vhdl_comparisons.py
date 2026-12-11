@@ -42,7 +42,7 @@ PREDICATES = {
 def test_vhdl_2008_fixed_point_comparisons(tmp_path, signed, shared):
     """Convert package operands before comparison, including shared integer PEs."""
     printer = VhdlPrinter(
-        DataType((2, 3), is_signed=signed),
+        dt=DataType((2, 3), is_signed=signed),
         vhdl_2008=True,
         integer_bits=7,
         integer_signed=not signed,
@@ -211,7 +211,7 @@ def test_comparison_predicates(tmp_path, cls, predicates, kind, signed):
         ),
         entity_name="comparator",
     )
-    printer = VhdlPrinter(DataType((1, 8)), integer_bits=8, integer_signed=signed)
+    printer = VhdlPrinter(dt=DataType((1, 8)), integer_bits=8, integer_signed=signed)
     code = printer.print_ProcessingElement_boolean(pe)
     (tmp_path / "comparator.vhdl").write_text(code)
     assert "p_0_out : out std_logic" in code
@@ -285,7 +285,7 @@ def test_select_data_format(tmp_path, kind):
     pe = ProcessingElement(
         ProcessCollection([OperatorProcess(0, operation)], 2), entity_name="selector"
     )
-    printer = VhdlPrinter(DataType((1, 8)), integer_bits=10, integer_signed=False)
+    printer = VhdlPrinter(dt=DataType((1, 8)), integer_bits=10, integer_signed=False)
     suffix = "" if kind == SignalType.ALGORITHM else f"_{kind.value}"
     code = getattr(printer, f"print_ProcessingElement{suffix}")(pe)
     assert "p_0_in : in std_logic" in code

@@ -297,8 +297,8 @@ def test_sym2p(tmp_path, data_type, latency, coefficient, test_cases):
     )
 
     runner = get_runner()
-    printer = VhdlPrinter(data_type)
-    printer.print(arch, path=tmp_path)
+    printer = VhdlPrinter(dt=data_type)
+    printer.print(arch=arch, path=tmp_path)
 
     sources = [tmp_path / filename for filename in printer.get_compile_order(arch)]
 

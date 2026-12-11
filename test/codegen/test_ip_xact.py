@@ -10,8 +10,8 @@ from b_asic.data_type import DataType
 
 @pytest.mark.parametrize("edition", ["2009", "2014", "2022"])
 def test_ip_xact(tmp_path, arch_simple, edition):
-    printer = VhdlPrinter(DataType((2, 6), output_wl=(1, 4), is_complex=True))
-    printer.print(arch_simple, path=tmp_path, ip_xact=edition, enable_pin=False)
+    printer = VhdlPrinter(dt=DataType((2, 6), output_wl=(1, 4), is_complex=True))
+    printer.print(arch=arch_simple, path=tmp_path, ip_xact=edition, enable_pin=False)
     document = etree.parse(tmp_path / "simple.xml")
     schema = __VERSION_TABLE__[edition]
     etree.XMLSchema(etree.parse(schema.LocalPath)).assertValid(document)
@@ -55,12 +55,12 @@ def test_ip_xact(tmp_path, arch_simple, edition):
 
 @pytest.mark.parametrize("invalid", [True, False, "", "2023"])
 def test_invalid_ip_xact(tmp_path, arch_simple, invalid):
-    printer = VhdlPrinter(DataType(8))
+    printer = VhdlPrinter(dt=DataType(8))
     with pytest.raises(ValueError, match="ip_xact must be"):
-        printer.print(arch_simple, path=tmp_path, ip_xact=invalid)
+        printer.print(arch=arch_simple, path=tmp_path, ip_xact=invalid)
     assert not list(tmp_path.iterdir())
 
 
 def test_no_ip_xact_by_default(tmp_path, arch_simple):
-    VhdlPrinter(DataType(8)).print(arch_simple, path=tmp_path)
+    VhdlPrinter(dt=DataType(8)).print(arch=arch_simple, path=tmp_path)
     assert not (tmp_path / "simple.xml").exists()

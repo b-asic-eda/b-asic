@@ -44,7 +44,7 @@ def make_pe(cls):
 
 def make_printer(is_complex, vhdl_2008=False):
     return VhdlPrinter(
-        DataType(
+        dt=DataType(
             (8, 23), num_repr=NumRepresentation.FLOATING_POINT, is_complex=is_complex
         ),
         vhdl_2008=vhdl_2008,
@@ -212,7 +212,9 @@ def test_sign_bits_preserve_special_values(tmp_path, cls, wl):
     """Preserve zero, subnormal, infinity and NaN payload bits exactly."""
     is_complex = cls is not CopySign
     printer = VhdlPrinter(
-        DataType(wl, num_repr=NumRepresentation.FLOATING_POINT, is_complex=is_complex)
+        dt=DataType(
+            wl, num_repr=NumRepresentation.FLOATING_POINT, is_complex=is_complex
+        )
     )
     bits = printer.bits
     sign = 1 << (bits - 1)

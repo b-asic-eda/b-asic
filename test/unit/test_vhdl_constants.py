@@ -22,7 +22,7 @@ def test_omitted_and_empty_pe_controls():
     pe = ProcessingElement(
         ProcessCollection([OperatorProcess(0, op)], 4), entity_name="mult"
     )
-    dt = VhdlPrinter(DataType(8))._dt
+    dt = VhdlPrinter(dt=DataType(8))._dt
     args = (pe, dt, ("", ""), (0, 0))
     inferred = io.StringIO()
     processing_element.architecture(inferred, *args)
@@ -105,7 +105,7 @@ def check_constant_encodings(
     dt, cases = constant_cases(kind)
     if not shared:
         cases = cases[-1:]
-    printer = VhdlPrinter(dt, vhdl_2008=package)
+    printer = VhdlPrinter(dt=dt, vhdl_2008=package)
     operations = [Constant(value) for value, _ in cases]
     for i, op in enumerate(operations):
         op.graph_id = f"c{i}"
@@ -214,7 +214,7 @@ def test_registered_constant_controls(tmp_path, external, package):
 )
 def test_fixed_constant_quantization(signed, overflow, quantization):
     dt = VhdlPrinter(
-        DataType(
+        dt=DataType(
             (3, 3),
             is_signed=signed,
             is_complex=True,

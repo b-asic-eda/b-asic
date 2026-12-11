@@ -82,7 +82,7 @@ def test_fixed_point_io_values(
         overflow_mode=overflow,
         quantization_mode=QuantizationMode.UNBIASED_MAGNITUDE_TRUNCATION,
     )
-    printer = VhdlPrinter(dt, vhdl_2008=package)
+    printer = VhdlPrinter(dt=dt, vhdl_2008=package)
     source = Input()
     files = []
     if complex_data:
@@ -142,7 +142,7 @@ end;
 @pytest.mark.parametrize("operation", [Input, MemoryRead])
 @pytest.mark.parametrize("input_wl", [(3, 6), (1, 8), (3, 8)])
 def test_fixed_point_input_rejects_narrowing(operation, input_wl):
-    printer = VhdlPrinter(DataType((2, 7), input_wl=input_wl))
+    printer = VhdlPrinter(dt=DataType((2, 7), input_wl=input_wl))
     reader = operation()
     with pytest.raises(ValueError, match="Fixed-point input word length"):
         printer.print_ProcessingElement(make_pe([(0, reader)], "reader"))
@@ -150,7 +150,7 @@ def test_fixed_point_input_rejects_narrowing(operation, input_wl):
 
 @pytest.mark.parametrize("output_wl", [(2, 9), (4, 7), (1, 8)])
 def test_fixed_point_output_rejects_widening(output_wl):
-    printer = VhdlPrinter(DataType((2, 7), output_wl=output_wl))
+    printer = VhdlPrinter(dt=DataType((2, 7), output_wl=output_wl))
     with pytest.raises(ValueError, match="Fixed-point output word length"):
         printer.print_ProcessingElement(make_pe([(0, Output(Input()))], "writer"))
 
@@ -162,7 +162,7 @@ def test_fixed_point_output_rejects_widening(output_wl):
 @pytest.mark.parametrize("wl", [(4, 6), (8, 23)])
 def test_floating_point_io_roundtrip(tmp_path, memory, package, complex_data, wl):
     printer = VhdlPrinter(
-        DataType(
+        dt=DataType(
             wl, num_repr=NumRepresentation.FLOATING_POINT, is_complex=complex_data
         ),
         vhdl_2008=package,
@@ -303,7 +303,7 @@ def test_select_formats(tmp_path, fmt, package, condition_kind, latency):
     complex_data = fmt.endswith("complex")
     wl = (4, 6) if floating else (2, 3)
     printer = VhdlPrinter(
-        DataType(
+        dt=DataType(
             wl,
             num_repr=NumRepresentation.FLOATING_POINT
             if floating
@@ -403,7 +403,7 @@ end;
 @pytest.mark.parametrize("complex_data", [False, True])
 def test_floating_point_io_format_conversion(tmp_path, complex_data):
     printer = VhdlPrinter(
-        DataType(
+        dt=DataType(
             (4, 6),
             input_wl=(5, 10),
             output_wl=(8, 23),
@@ -481,7 +481,7 @@ def test_raw_floating_point_io_requires_matching_formats(output):
     operation = Output(source) if output else source
     pe = make_pe([(0, operation)], "io_pe")
     printer = VhdlPrinter(
-        DataType(
+        dt=DataType(
             (4, 6),
             input_wl=(5, 10),
             output_wl=(8, 23),

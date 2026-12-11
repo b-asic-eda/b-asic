@@ -106,11 +106,11 @@ dt = DataType(
     quantization_mode=QuantizationMode.MAGNITUDE_TRUNCATION,
     overflow_mode=OverflowMode.SATURATION,
 )
-printer = VhdlPrinter(dt)
+printer = VhdlPrinter(dt=dt)
 
 # %%
 # Generating the VHDL files describing the architecture is then as simple as
-printer.print(arch, path="generated")
+printer.print(arch=arch, path="generated")
 
 # %%
 # This writes one file per processing element, I/O unit, and memory, along with a
@@ -175,8 +175,8 @@ sim.run_for(10 * schedule.schedule_time)
 # If a VHDL testbench is preferred, :class:`~b_asic.tb_printer.VhdlTbPrinter` is also available.
 from b_asic.tb_printer import CocotbPrinter
 
-cocotb_printer = CocotbPrinter(sim.results)
-cocotb_printer.print(arch, schedule, path="generated", simulator = "ghdl", waves=True)
+cocotb_printer = CocotbPrinter(sim_results=sim.results)
+cocotb_printer.print(arch=arch, path="generated", simulator = "ghdl", waves=True)
 
 # %%
 # This writes a ``tb.py`` file containing the testbench.

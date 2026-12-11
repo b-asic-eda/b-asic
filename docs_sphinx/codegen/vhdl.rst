@@ -10,18 +10,68 @@
 -----------------------
 
 .. autoclass:: b_asic.code_printer.vhdl.vhdl_printer.VhdlPrinter
-   :members: print, get_compile_order, print_vhdl_ls_toml
+   :members: print, print_cocotb, print_vhdl_tb, get_compile_order, print_vhdl_ls_toml
    :undoc-members:
    :no-index:
+
+Reusing printer settings
+-----------------------
+
+Set shared generation options when constructing the printer, then override any
+of them for individual variants::
+
+    printer = VhdlPrinter(
+        arch=architecture, dt=data_type, path="hdl/default", vhdl_ls=True, ip_xact="2014",
+        centralize_control=True, reciprocal_method="auto",
+    )
+    printer.print()
+    printer.print(
+        path="hdl/distributed", centralize_control=False,
+        ip_xact=None,
+    )
+    printer.print()  # Uses the constructor defaults again.
+    printer.print(arch=other_architecture, dt=other_data_type, path="hdl/other")
+
+All generation keyword arguments can be supplied in the constructor. Explicit
+values passed to ``print`` take precedence, including ``False`` and ``None``
+where the option supports them. ``dt``, ``vhdl_2008``, ``integer_bits``, and
+``integer_signed`` can also be overridden for a single print call. Overrides
+leave the printer's defaults unchanged, including when generation fails.
+All arguments to the constructor and ``print`` are keyword-only. The architecture
+and data type must each be supplied in at least one of the two calls; a printer
+can also be constructed without either and configured entirely in ``print``.
+
+Generating testbenches
+---------------------
+
+Generate a matching testbench directly from the VHDL printer::
+
+    printer = VhdlPrinter(
+        arch=architecture, dt=data_type, path="hdl", io_registers=True,
+    )
+    printer.print()
+    printer.print_cocotb(sim_results=sim.results, waves=True)
+    printer.print_vhdl_tb(sim_results=sim.results, vunit=True)
+
+The helpers reuse the architecture, data type (for VHDL), output directory,
+I/O register settings, and enable-pin setting from the most recent successful
+``print`` call. Before the first print, they use constructor defaults. Failed
+prints leave the previous successful settings available to the helpers.
+
+Only simulation results and testbench-specific options can be passed to these
+methods; design settings such as ``arch``, ``dt``, ``path``, and ``io_registers``
+cannot be overridden there. The helpers support synchronous interfaces and
+write testbench files without running a simulator. Simulation results must
+come from ``schedule.sfg``.
 
 Replacing PE arithmetic
 -----------------------
 
-Choose the hardware implementation when generating VHDL, not when constructing
-the graph or printer. Each operation reads only the print keywords it knows::
+Choose the hardware implementation through printer defaults or print options.
+Each operation reads only the generation keywords it knows::
 
     printer.print(
-        architecture, path="hdl",
+        arch=architecture, path="hdl",
         reciprocal_method="auto",
         reciprocal_sqrt_method="digit_recurrence",
         reciprocal_lut_bits=6,
@@ -60,7 +110,7 @@ ports. For example::
     from b_asic.code_printer.vhdl.streaming import StreamInterface
 
     printer.print(
-        architecture,
+        arch=architecture,
         path="hdl",
         interface=StreamInterface(
             protocol="axi4_stream",       # or "avalon_st", "synchronous"

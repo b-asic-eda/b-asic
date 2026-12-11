@@ -66,7 +66,7 @@ def check_multiplication(
     tmp_path, signed, overflow, quantization, wl, latency=0, vhdl_2008=False
 ):
     printer = VhdlPrinter(
-        DataType(
+        dt=DataType(
             wl,
             is_signed=signed,
             overflow_mode=overflow,

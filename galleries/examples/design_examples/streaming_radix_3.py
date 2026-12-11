@@ -150,8 +150,8 @@ WL = 16
 dt = DataType(WL, is_complex=True)
 
 # Generate VHDL code for the architecture with registers on I/O ports
-printer = VhdlPrinter(dt)
-printer.print(arch, path="generated_separate", io_registers=True)
+printer = VhdlPrinter(dt=dt)
+printer.print(arch=arch, path="generated_separate", io_registers=True)
 
 # %%
 # Simulate and generate a testbench for the design.
@@ -178,10 +178,9 @@ sim = Simulation(schedule.sfg, data, dt)
 sim.run_for(N)
 
 # Generate the testbench for the simulation results
-tb_printer = CocotbPrinter(sim.results)
+tb_printer = CocotbPrinter(sim_results=sim.results)
 tb_printer.print(
-    arch,
-    schedule,
+    arch=arch,
     path="generated_separate",
     simulator="questa", # can be set to any simulator that Cocotb supports, e.g. "ghdl" or "nvc"
     waves=True, # enable waveform generation
@@ -227,15 +226,14 @@ arch
 # %%
 # Generate VHDL and a testbench for the new architecture.
 
-printer.print(arch, path="generated_addsub", io_registers=True)
+printer.print(arch=arch, path="generated_addsub", io_registers=True)
 
 sim = Simulation(schedule.sfg, data, dt)
 sim.run_for(N)
 
-tb_printer = CocotbPrinter(sim.results)
+tb_printer = CocotbPrinter(sim_results=sim.results)
 tb_printer.print(
-    arch,
-    schedule,
+    arch=arch,
     path="generated_addsub",
     simulator="questa",
     waves=True,
@@ -309,16 +307,15 @@ arch
 # %%
 # Generate VHDL and a testbench for the new architecture
 
-printer.print(arch, path="generated_shiftandadd", io_registers=True)
+printer.print(arch=arch, path="generated_shiftandadd", io_registers=True)
 
 data = [_rand_unit_disk(rng, N) for _ in range(3)]
 sim = Simulation(schedule.sfg, data, dt)
 sim.run_for(N)
 
-tb_printer = CocotbPrinter(sim.results)
+tb_printer = CocotbPrinter(sim_results=sim.results)
 tb_printer.print(
-    arch,
-    schedule,
+    arch=arch,
     path="generated_shiftandadd",
     simulator="questa",
     waves=True,
@@ -389,16 +386,15 @@ arch
 #
 # Finally, generate VHDL and a testbench for the optimized architecture.
 
-printer.print(arch, path="generated_optimized", io_registers=True)
+printer.print(arch=arch, path="generated_optimized", io_registers=True)
 
 data = [_rand_unit_disk(rng, N) for _ in range(6)]
 sim = Simulation(schedule.sfg, data, dt)
 sim.run_for(N)
 
-tb_printer = CocotbPrinter(sim.results)
+tb_printer = CocotbPrinter(sim_results=sim.results)
 tb_printer.print(
-    arch,
-    schedule,
+    arch=arch,
     path="generated_optimized",
     simulator="questa",
     waves=True,

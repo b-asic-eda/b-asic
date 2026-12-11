@@ -56,7 +56,7 @@ def make_arch(shared=False, storage=None):
 
 
 def run_vhdl(tmp_path, printer, arch, tb, **options):
-    printer.print(arch, path=tmp_path, **options)
+    printer.print(arch=arch, path=tmp_path, **options)
     (tmp_path / "tb.vhdl").write_text(tb)
     for command in vhdl_commands(
         [*printer.get_compile_order(arch), "tb.vhdl"], "tb", stop_time="30us"
@@ -125,7 +125,7 @@ def test_stream_roundtrip(tmp_path, protocol, dual, shared, storage):
     )
     run_vhdl(
         tmp_path,
-        VhdlPrinter(DataType(8)),
+        VhdlPrinter(dt=DataType(8)),
         arch,
         tb,
         interface=config,
@@ -135,7 +135,7 @@ def test_stream_roundtrip(tmp_path, protocol, dual, shared, storage):
 
 
 def test_fixed_interval_default():
-    printer, arch = VhdlPrinter(DataType(8)), make_arch()
+    printer, arch = VhdlPrinter(dt=DataType(8)), make_arch()
     code = printer.print_Architecture(arch)
     explicit = printer.print_Architecture(arch, interface=StreamInterface())
     # The generated banner contains a timestamp.
@@ -152,10 +152,10 @@ def test_fixed_interval_default():
 def test_stream_top_level_port_shapes(tmp_path, complex_data, vhdl_2008):
     arch = make_arch()
     printer = VhdlPrinter(
-        DataType((3, 4), is_complex=complex_data), vhdl_2008=vhdl_2008
+        dt=DataType((3, 4), is_complex=complex_data), vhdl_2008=vhdl_2008
     )
     printer.print(
-        arch,
+        arch=arch,
         path=tmp_path,
         interface=StreamInterface("axi4_stream", clock_mode="asynchronous"),
     )
@@ -181,7 +181,7 @@ def test_rigid_core_fault(tmp_path, overflow):
     tb = _FAULT_TB.replace("INPUT_VALID", "'1'" if overflow else "input_valid")
     run_vhdl(
         tmp_path,
-        VhdlPrinter(DataType(8)),
+        VhdlPrinter(dt=DataType(8)),
         arch,
         tb,
         interface=config,
@@ -202,7 +202,7 @@ def test_streaming_without_external_enable(tmp_path):
     )
     run_vhdl(
         tmp_path,
-        VhdlPrinter(DataType(8)),
+        VhdlPrinter(dt=DataType(8)),
         make_arch(),
         tb,
         interface=StreamInterface("axi4_stream", fifo_depth=3, frame_length=5),
@@ -232,7 +232,7 @@ def test_group_collision():
     # Put the two input samples at the same time: a serial stream cannot serve both.
     arch.processing_elements[2].collection.collection[0]._start_time = 0
     with pytest.raises(ValueError, match="same cycle"):
-        VhdlPrinter(DataType(8)).print_Architecture(
+        VhdlPrinter(dt=DataType(8)).print_Architecture(
             arch,
             interface=StreamInterface("axi4_stream"),
             stream_inputs={"rx": ["source0", "source1"]},

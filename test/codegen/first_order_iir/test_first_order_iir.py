@@ -9,8 +9,8 @@ from b_asic.data_type import DataType
 def test_first_order_iir_compile(tmp_path, arch_first_order_iir):
     runner = get_runner()
     dt = DataType(3)
-    printer = VhdlPrinter(dt)
-    printer.print(arch_first_order_iir, path=tmp_path)
+    printer = VhdlPrinter(dt=dt)
+    printer.print(arch=arch_first_order_iir, path=tmp_path)
 
     sources = [
         tmp_path / filename
@@ -28,8 +28,8 @@ def test_first_order_iir_compile(tmp_path, arch_first_order_iir):
 def test_first_order_iir_simulate(tmp_path, arch_first_order_iir):
     runner = get_runner()
     dt = DataType(17)
-    printer = VhdlPrinter(dt)
-    printer.print(arch_first_order_iir, path=tmp_path)
+    printer = VhdlPrinter(dt=dt)
+    printer.print(arch=arch_first_order_iir, path=tmp_path)
 
     sources = [
         tmp_path / filename

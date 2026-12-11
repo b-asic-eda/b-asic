@@ -66,8 +66,8 @@ def test_complete_example(
         entity_name=original.entity_name,
         direct_interconnects=original.direct_interconnects,
     )
-    printer = VhdlPrinter(FORMATS[format_name])
-    printer.print(arch, path=tmp_path, vhdl_ls=True, **options)
+    printer = VhdlPrinter(dt=FORMATS[format_name])
+    printer.print(arch=arch, path=tmp_path, vhdl_ls=True, **options)
     # Compile order is part of the output contract, including the complex types
     # package and all components. File-set comparison also detects added files.
     order = printer.get_compile_order(arch)

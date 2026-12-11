@@ -127,7 +127,7 @@ def test_memory_broadcast_uses_one_read_port():
     graph = architecture._digraph(wire_labels=True).source
     assert "mem_0" in graph
     assert "mem_1" not in graph
-    code = VhdlPrinter(DataType(8)).print_Architecture(architecture)
+    code = VhdlPrinter(dt=DataType(8)).print_Architecture(architecture)
     assert "dst0_0_in <= mem_0_out;" in code
     assert "dst1_0_in <= mem_0_out;" in code
 
@@ -183,7 +183,7 @@ def test_memory_relay_uses_nonzero_read_and_write_ports():
     }
     edges, _ = architecture._build_interconnect_edges()
     assert edges["a:out1"] == {("b:in1", "1")}
-    code = VhdlPrinter(DataType(8)).print_Architecture(architecture)
+    code = VhdlPrinter(dt=DataType(8)).print_Architecture(architecture)
     assert "b_1_in <= a_1_out;" in code
     assert "pe4_0_in <= b_1_out;" in code
 
@@ -330,19 +330,19 @@ def test_register_memory_default_and_allocated_cells():
     ]
     assert "(register, 2 cells)" in memory._digraph().source
     with pytest.raises(ValueError, match="Memory assignment must be performed"):
-        VhdlPrinter(DataType(8)).print_Memory(memory)
+        VhdlPrinter(dt=DataType(8)).print_Memory(memory)
 
     memory.assign()
     assert memory.is_assigned
     assert "(register, 1 cell)" in memory._digraph().source
-    assert VhdlPrinter(DataType(8)).print_Memory(memory) is not None
+    assert VhdlPrinter(dt=DataType(8)).print_Memory(memory) is not None
 
     memory.remove_process(variables.collection[0])
     assert not memory.is_assigned
     assert len(memory.assignment) == 1
     assert "(register, 1 cell)" in memory._digraph().source
     with pytest.raises(ValueError, match="Memory assignment must be performed"):
-        VhdlPrinter(DataType(8)).print_Memory(memory)
+        VhdlPrinter(dt=DataType(8)).print_Memory(memory)
 
 
 def test_unassigned_memory_vhdl(schedule_direct_form_iir_lp_filter: Schedule):
@@ -351,7 +351,7 @@ def test_unassigned_memory_vhdl(schedule_direct_form_iir_lp_filter: Schedule):
     )
     memory = Memory(variables, entity_name="memory")
 
-    vhdl = VhdlPrinter(DataType(8)).print_Memory(memory)
+    vhdl = VhdlPrinter(dt=DataType(8)).print_Memory(memory)
 
     assert vhdl is not None
     assert f"array(0 to {len(variables) - 1})" in vhdl
@@ -368,7 +368,7 @@ def test_memory_vhdl_cell_addresses(assign):
         schedule_time=6,
     )
     memory = Memory(variables, entity_name="memory", assign=assign)
-    vhdl = VhdlPrinter(DataType(8)).print_Memory(
+    vhdl = VhdlPrinter(dt=DataType(8)).print_Memory(
         memory, output_sync=False, compress_control_columns=False
     )
 
