@@ -1,8 +1,11 @@
 """Exercise native algorithms without Qt, including retained design state."""
 
+import gc
 import math
 import random
+import weakref
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from itertools import pairwise
 
 import pytest
@@ -37,6 +40,67 @@ def design():
         [(21, 11, 12, 0, 0.5), (22, 13, 14, 0, 0.5)],
     )
     return engine
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [("OPERATION", 0), ("INPUT", 1), ("OUTPUT", 2), ("LOCAL_SOURCE", 3), ("SINK", 4)],
+)
+def test_terminal_kind_records(name, value):
+    terminal = getattr(native.TerminalKind, name)
+    assert terminal.name == name
+    assert terminal.value == value
+    assert native.TerminalKind(value) is terminal
+    record = (*node(1)[:-1], terminal)
+    engine = native.PlaceRouteEngine(grid=8, spacing=24)
+
+    engine.update([record], [], [])
+
+    assert engine.statistics()["nodes"] == 1
+    assert [identity for identity, *_ in engine.layout()] == [1]
+
+
+def test_returned_routes_are_independent_snapshots():
+    engine = design()
+    reference = weakref.ref(engine)
+    updates, _ = engine.route()
+    expected = engine.wire_path(21)
+    exported = engine.wire_path(21)
+    statistics = engine.statistics()
+    exported[0][0] += 1000
+    update_path = next(path for identity, path, _ in updates if identity == 21)
+    update_path[0][0] -= 1000
+    assert engine.wire_path(21) == expected
+
+    snapshot = deepcopy(updates)
+    engine.reset()
+    del engine
+    gc.collect()
+
+    assert reference() is None
+    assert updates == snapshot
+    assert statistics["nodes"] == 4
+    assert statistics["wires"] == 2
+
+
+def test_shared_engine_access_across_threads():
+    engine = design()
+    engine.route()
+    engine.route(force=True)
+    expected_path = engine.wire_path(21)
+    expected_statistics = engine.statistics()
+
+    def query(index):
+        if index % 3 == 0:
+            assert engine.route(force=True) == ([], None)
+        elif index % 3 == 1:
+            assert engine.wire_path(21) == expected_path
+        else:
+            assert engine.statistics() == expected_statistics
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(query, range(48)))
+    assert engine.wire_path(21) == expected_path
 
 
 def test_retained_routes_only_return_changed_paths():

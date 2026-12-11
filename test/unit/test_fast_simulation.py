@@ -1,3 +1,6 @@
+import gc
+import weakref
+
 import numpy as np
 import pytest
 
@@ -16,6 +19,110 @@ from b_asic import (
     Subtraction,
 )
 from b_asic.simulation import Simulation
+
+
+@pytest.mark.parametrize("multirate", [False, True])
+def test_result_arrays_own_their_data(multirate):
+    source = Input()
+    value = ba.Expansion(2, source, phase=1) if multirate else source
+    ba.Probe(value, name="observed")
+    graph = SFG([source], [Output(value)])
+    simulation = FastSimulation(graph, [[1 + 2j, 3 - 4j, -5 + 6j]])
+    reference = weakref.ref(simulation)
+    simulation.run_for(2)
+    snapshot = simulation.results
+    output = snapshot["out0"]
+    expected = [0, 1 + 2j, 0, 3 - 4j] if multirate else [1 + 2j, 3 - 4j]
+    assert output.dtype == np.dtype("complex128")
+    assert output.shape == (len(expected),)
+    assert output.flags.writeable
+
+    simulation.clear_results()
+    simulation.run()
+    np.testing.assert_array_equal(output, expected)
+    # Modifying an exported array must not change the stored simulation trace.
+    simulation.results["out0"][:] = 99
+    expected_latest = [0, -5 + 6j] if multirate else [-5 + 6j]
+    np.testing.assert_array_equal(simulation.results["out0"], expected_latest)
+    del simulation
+    gc.collect()
+
+    assert reference() is None
+    np.testing.assert_array_equal(output, expected)
+    np.testing.assert_array_equal(snapshot["probe0"], expected)
+
+
+@pytest.mark.parametrize(
+    ("providers", "expected", "after_update"),
+    [(None, 0, 4), ([None, None], 0, 4), ([2, None], 2, 6), ([None, 3], 3, 4)],
+)
+def test_optional_input_providers(providers, expected, after_update):
+    in0, in1 = Input(), Input()
+    graph = SFG([in0, in1], [Output(Addition(in0, in1))])
+    simulation = FastSimulation(graph, providers)
+
+    assert simulation.step() == [expected]
+    simulation.set_inputs([None, 4])
+    assert simulation.step() == [after_update]
+
+
+def test_input_callback_lifetime():
+    class Provider:
+        def __call__(self, index):
+            return index + 1j
+
+    source = Input()
+    provider = Provider()
+    reference = weakref.ref(provider)
+    simulation = FastSimulation(SFG([source], [Output(source)]), [provider])
+    del provider
+    gc.collect()
+
+    assert reference() is not None
+    assert simulation.run_for(3) == [2 + 1j]
+
+    del simulation
+    gc.collect()
+    assert reference() is None
+
+
+def test_callback_exceptions_propagate():
+    def failing_provider(index):
+        raise ValueError("input callback failed")
+
+    source = Input()
+    simulation = FastSimulation(SFG([source], [Output(source)]), [failing_provider])
+    with pytest.raises(ValueError, match="input callback failed"):
+        simulation.step()
+    assert simulation.iteration == 0
+    assert not simulation.results
+    simulation.set_input(0, 3)
+    assert simulation.step() == [3]
+
+
+def test_custom_operation_survives_graph_deletion():
+    class CustomNegation(Negation):
+        @classmethod
+        def type_name(cls):
+            return "custom_negation"
+
+    source = Input()
+    graph = SFG([source], [Output(CustomNegation(source))])
+    simulation = FastSimulation(graph, [[1, -3, 2 + 4j]])
+    del graph
+    gc.collect()
+
+    assert simulation.run() == [-2 - 4j]
+    np.testing.assert_array_equal(simulation.results["out0"], [-1, 3, -2 - 4j])
+
+
+def test_strided_numpy_input():
+    source = Input()
+    values = np.array([1 + 2j, 100, -3 + 4j, 100, 5 - 6j])[::2]
+    simulation = FastSimulation(SFG([source], [Output(source)]), [values])
+    simulation.run()
+
+    np.testing.assert_array_equal(simulation.results["out0"], values)
 
 
 def _unexpected_python_evaluation(*args, **kwargs):
@@ -281,21 +388,45 @@ def test_delays_discovered_while_compiling_delay_inputs():
     np.testing.assert_array_equal(fast.results["out0"], [4, 3, 2, 1, 10, 20])
 
 
-@pytest.mark.parametrize(("quantize", "expected"), [(True, 2), (False, 18)])
-def test_global_quantization_override(quantize, expected):
+@pytest.mark.parametrize("value", [9.25, -3.5, 2 + 3j])
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [("step", ()), ("run", ()), ("run_for", (2,)), ("run_until", (2,))],
+)
+def test_full_precision_execution(value, method, args):
     source = Input()
     graph = SFG([source], [Output(Addition(source, source))])
-    simulation = FastSimulation(graph, [[9]])
+    simulation = FastSimulation(graph, [[value, value]])
 
-    assert simulation.run(bits_override=3, quantize=quantize) == [expected]
+    assert getattr(simulation, method)(*args) == [2 * value]
+    np.testing.assert_array_equal(
+        simulation.results["out0"], [2 * value] * simulation.iteration
+    )
 
 
-def test_native_compound_operation_quantizes_only_final_result():
+@pytest.mark.parametrize("keyword", ["bits_override", "quantize"])
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [("step", ()), ("run", ()), ("run_for", (1,)), ("run_until", (1,))],
+)
+def test_removed_quantization_arguments(keyword, method, args):
+    source = Input()
+    simulation = FastSimulation(SFG([source], [Output(source)]), [[1]])
+
+    with pytest.raises(TypeError):
+        getattr(simulation, method)(
+            *args, **{keyword: 3 if keyword == "bits_override" else False}
+        )
+    assert simulation.iteration == 0
+    assert not simulation.results
+
+
+def test_native_compound_operation_preserves_fractional_result():
     in0, in1 = Input(), Input()
     operation = AddSub(in0=in0, in1=in1, in0_scale=1, in1_scale=1, out0_scale=1)
-    simulation = FastSimulation(SFG([in0, in1], [Output(operation)]), [7, 5])
+    simulation = FastSimulation(SFG([in0, in1], [Output(operation)]), [6, 3])
 
-    assert simulation.step(bits_override=3) == [3]
+    assert simulation.step() == [2.25]
 
 
 def test_dontcare_preserves_python_random_generator():

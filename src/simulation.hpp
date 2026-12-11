@@ -2,11 +2,11 @@
 #define ASIC_SIMULATION_HPP
 
 #define NOMINMAX
-#include <pybind11/pybind11.h>
+#include <nanobind/nanobind.h>
 
 namespace asic {
 
-void define_simulation_class(pybind11::module& module);
+void define_simulation_class(nanobind::module_& module);
 
 } // namespace asic
 

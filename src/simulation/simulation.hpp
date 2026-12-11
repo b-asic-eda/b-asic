@@ -8,10 +8,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <nanobind/nanobind.h>
 #include <optional>
-#include <pybind11/functional.h>
-#include <pybind11/pybind11.h>
-#include <pybind11/stl.h>
 #include <variant>
 #include <vector>
 
@@ -23,22 +21,20 @@ using input_provider_type = std::variant<number, std::vector<number>, input_func
 
 class simulation final {
 public:
-	simulation(pybind11::handle sfg, std::optional<std::vector<std::optional<input_provider_type>>> input_providers = std::nullopt);
+	simulation(nanobind::handle sfg, std::optional<std::vector<std::optional<input_provider_type>>> input_providers = std::nullopt);
 
 	void set_input(std::size_t index, input_provider_type input_provider);
 	void set_inputs(std::vector<std::optional<input_provider_type>> input_providers);
 
-	[[nodiscard]] std::vector<number> step(bool save_results, std::optional<std::uint8_t> bits_override, bool quantize);
-	[[nodiscard]] std::vector<number> run_until(iteration_type iteration, bool save_results, std::optional<std::uint8_t> bits_override,
-												bool quantize);
-	[[nodiscard]] std::vector<number> run_for(iteration_type iterations, bool save_results, std::optional<std::uint8_t> bits_override,
-											  bool quantize);
-	[[nodiscard]] std::vector<number> run(bool save_results, std::optional<std::uint8_t> bits_override, bool quantize);
+	[[nodiscard]] std::vector<number> step(bool save_results);
+	[[nodiscard]] std::vector<number> run_until(iteration_type iteration, bool save_results);
+	[[nodiscard]] std::vector<number> run_for(iteration_type iterations, bool save_results);
+	[[nodiscard]] std::vector<number> run(bool save_results);
 
 	[[nodiscard]] iteration_type iteration() const noexcept;
-	[[nodiscard]] pybind11::tuple input_samples_per_iteration() const;
-	[[nodiscard]] pybind11::tuple output_samples_per_iteration() const;
-	[[nodiscard]] pybind11::dict results() const noexcept;
+	[[nodiscard]] nanobind::tuple input_samples_per_iteration() const;
+	[[nodiscard]] nanobind::tuple output_samples_per_iteration() const;
+	[[nodiscard]] nanobind::dict results() const;
 
 	void clear_results() noexcept;
 	void clear_state() noexcept;

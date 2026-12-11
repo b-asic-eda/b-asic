@@ -19,7 +19,6 @@ describe the period. Finite input arrays must contain whole periods of matching
 duration. Run methods return the last sample of each output in the last period.
 
 Use Simulation with a ``data_type`` for arbitrary-precision finite arithmetic.
-FastSimulation retains its ``bits_override`` and ``quantize`` controls.
 
 .. automodule:: b_asic.simulation
    :members:
