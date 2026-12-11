@@ -86,11 +86,28 @@ def test_expansion(factor, phase):
 
 
 @pytest.mark.parametrize(("factor", "phase"), [(1, 0), (2, 0), (2, 1), (3, 2)])
-def test_compression(factor, phase):
+def test_native_expansion(factor, phase):
+    source = Input()
+    graph = SFG(source, Output(Expansion(factor, source, phase=phase)))
+    samples = [1, -2, 3, 4j]
+    reference = Simulation(graph, [samples])
+    simulation = FastSimulation(graph, [samples])
+
+    assert simulation.run() == reference.run()
+    assert simulation.input_samples_per_iteration == (1,)
+    assert simulation.output_samples_per_iteration == (factor,)
+    assert simulation.iteration == len(samples)
+    for key in reference.results:
+        np.testing.assert_array_equal(simulation.results[key], reference.results[key])
+
+
+@pytest.mark.parametrize(("factor", "phase"), [(1, 0), (2, 0), (2, 1), (3, 2)])
+@pytest.mark.parametrize("simulator", [Simulation, FastSimulation])
+def test_compression(simulator, factor, phase):
     source = Input()
     graph = SFG(source, Output(Compression(factor, source, phase=phase)))
     samples = np.arange(6 * factor)
-    simulation = Simulation(graph, [samples])
+    simulation = simulator(graph, [samples])
     assert simulation.run() == [samples[phase::factor][-1]]
     np.testing.assert_array_equal(simulation.results["out0"], samples[phase::factor])
     np.testing.assert_array_equal(
@@ -102,11 +119,12 @@ def test_compression(factor, phase):
     assert simulation.iteration == 6
 
 
-def test_rational_conversion():
+@pytest.mark.parametrize("simulator", [Simulation, FastSimulation])
+def test_rational_conversion(simulator):
     source = Input()
     graph = SFG(source, Output(Compression(3, Expansion(2, source))))
     samples = np.arange(1, 13)
-    simulation = Simulation(graph, [samples])
+    simulation = simulator(graph, [samples])
     simulation.run()
     expanded = np.zeros(2 * len(samples))
     expanded[::2] = samples
@@ -117,7 +135,8 @@ def test_rational_conversion():
 
 @pytest.mark.parametrize("position", ["before", "after"])
 @pytest.mark.parametrize("operation_type", [Expansion, Compression])
-def test_filter_across_rate_change(position, operation_type):
+@pytest.mark.parametrize("simulator", [Simulation, FastSimulation])
+def test_filter_across_rate_change(simulator, position, operation_type):
     source = Input()
     coefficients = np.array([1.0, -2.0, 0.5, 3.0])
     filter_graph = fir(coefficients)
@@ -140,47 +159,51 @@ def test_filter_across_rate_change(position, operation_type):
     else:
         converted = convert(samples)
         expected = np.convolve(converted, coefficients)[: len(converted)]
-    simulation = Simulation(graph, [samples])
+    simulation = simulator(graph, [samples])
     simulation.run()
     np.testing.assert_allclose(simulation.results["out0"], expected)
 
 
-def test_constants_in_multiple_rate_domains():
+@pytest.mark.parametrize("simulator", [Simulation, FastSimulation])
+def test_constants_in_multiple_rate_domains(simulator):
     source = Input()
     constant = Constant(1)
     low = Addition(source, constant)
     high = Addition(Expansion(2, source), constant)
     graph = SFG(source, [Output(low), Output(high)])
-    simulation = Simulation(graph, [[2, 3, 4]])
+    simulation = simulator(graph, [[2, 3, 4]])
     simulation.run()
     np.testing.assert_array_equal(simulation.results["out0"], [3, 4, 5])
     np.testing.assert_array_equal(simulation.results["out1"], [3, 1, 4, 1, 5, 1])
 
 
-def test_expanded_constant_is_not_folded_to_constant():
+@pytest.mark.parametrize("simulator", [Simulation, FastSimulation])
+def test_expanded_constant_is_not_folded_to_constant(simulator):
     graph = SFG([], Output(Expansion(3, Constant(5))))
-    simulation = Simulation(graph.constant_propagation())
+    simulation = simulator(graph.constant_propagation())
     simulation.run_for(2)
     np.testing.assert_array_equal(simulation.results["out0"], [5, 0, 0, 5, 0, 0])
 
 
-def test_two_inputs_with_different_rates():
+@pytest.mark.parametrize("simulator", [Simulation, FastSimulation])
+def test_two_inputs_with_different_rates(simulator):
     high, low = Input(), Input()
     graph = SFG([high, low], Output(Addition(Compression(3, high), low)))
-    simulation = Simulation(graph, [np.arange(9), [10, 20, 30]])
+    simulation = simulator(graph, [np.arange(9), [10, 20, 30]])
     simulation.run()
     np.testing.assert_array_equal(simulation.results["out0"], [10, 23, 36])
     assert simulation.input_samples_per_iteration == (3, 1)
 
 
-def test_disconnected_components_share_a_common_period():
+@pytest.mark.parametrize("simulator", [Simulation, FastSimulation])
+def test_disconnected_components_share_a_common_period(simulator):
     first, second = Input(), Input()
     graph = SFG(
         [first, second],
         [Output(Compression(2, first)), Output(Compression(3, second))],
     )
     samples = np.arange(12)
-    simulation = Simulation(graph, [samples, samples])
+    simulation = simulator(graph, [samples, samples])
     simulation.run()
     assert simulation.input_samples_per_iteration == (6, 6)
     assert simulation.output_samples_per_iteration == (3, 2)
@@ -188,7 +211,8 @@ def test_disconnected_components_share_a_common_period():
     np.testing.assert_array_equal(simulation.results["out1"], samples[::3])
 
 
-def test_callables_use_local_sample_index_and_can_be_replaced():
+@pytest.mark.parametrize("simulator", [Simulation, FastSimulation])
+def test_callables_use_local_sample_index_and_can_be_replaced(simulator):
     source = Input()
     graph = SFG(source, Output(Compression(3, source)))
     indices = []
@@ -197,7 +221,7 @@ def test_callables_use_local_sample_index_and_can_be_replaced():
         indices.append(index)
         return index
 
-    simulation = Simulation(graph, [provider])
+    simulation = simulator(graph, [provider])
     assert simulation.step() == [0]
     assert simulation.run_for(2) == [6]
     assert indices == list(range(9))
@@ -205,44 +229,48 @@ def test_callables_use_local_sample_index_and_can_be_replaced():
     assert simulation.step() == [19]
 
 
-def test_nested_graph_and_hierarchical_trace_keys():
+@pytest.mark.parametrize("simulator", [Simulation, FastSimulation])
+def test_nested_graph_and_hierarchical_trace_keys(simulator):
     inner_input = Input()
     inner = SFG(inner_input, Output(Expansion(2, inner_input)))
     outer_input = Input()
     graph = SFG(outer_input, Output(inner(outer_input)))
-    simulation = Simulation(graph, [[1, 2, 3]])
+    simulation = simulator(graph, [[1, 2, 3]])
     simulation.run()
     expected = [1, 0, 2, 0, 3, 0]
     for key in ("out0", "sfg0", "sfg0.expand0", "sfg0.out0"):
         np.testing.assert_array_equal(simulation.results[key], expected)
 
 
-def test_multiple_output_operation():
+@pytest.mark.parametrize("simulator", [Simulation, FastSimulation])
+def test_multiple_output_operation(simulator):
     first, second = Input(), Input()
     butterfly = R2Butterfly(Expansion(2, first), Expansion(2, second))
     graph = SFG([first, second], [Output(butterfly.output(i)) for i in range(2)])
-    simulation = Simulation(graph, [[1, 2], [3, 4]])
+    simulation = simulator(graph, [[1, 2], [3, 4]])
     simulation.run()
     np.testing.assert_array_equal(simulation.results["out0"], [4, 0, 6, 0])
     np.testing.assert_array_equal(simulation.results["out1"], [-2, 0, -2, 0])
 
 
-def test_feedback_through_rate_changes():
+@pytest.mark.parametrize("simulator", [Simulation, FastSimulation])
+def test_feedback_through_rate_changes(simulator):
     source = Input()
     delay = Delay()
     total = Addition(source, Compression(2, Expansion(2, delay)))
     delay <<= total
     graph = SFG(source, Output(total))
-    simulation = Simulation(graph, [[1, 2, 3, 4]])
+    simulation = simulator(graph, [[1, 2, 3, 4]])
     simulation.run()
     np.testing.assert_array_equal(simulation.results["out0"], [1, 3, 6, 10])
 
 
-def test_rate_mismatch_and_unbalanced_feedback_are_rejected():
+@pytest.mark.parametrize("simulator", [Simulation, FastSimulation])
+def test_rate_mismatch_and_unbalanced_feedback_are_rejected(simulator):
     source = Input()
     graph = SFG(source, Output(Addition(source, Expansion(2, source))))
     with pytest.raises(ValueError, match="Inconsistent sample rates"):
-        Simulation(graph)
+        simulator(graph)
     assert graph.is_multirate
     delay = Delay()
     expanded = Expansion(2, delay)
@@ -288,19 +316,21 @@ def test_single_rate_analysis_requires_normalization():
         graph.to_ss()
 
 
-def test_complete_periods_and_matching_input_durations_required():
+@pytest.mark.parametrize("simulator", [Simulation, FastSimulation])
+def test_complete_periods_and_matching_input_durations_required(simulator):
     first, second = Input(), Input()
     graph = SFG([first, second], Output(Addition(Compression(3, first), second)))
     with pytest.raises(ValueError, match="whole simulation periods"):
-        Simulation(graph, [[1, 2, 3, 4], [1]])
+        simulator(graph, [[1, 2, 3, 4], [1]])
     with pytest.raises(ValueError, match="Inconsistent input length"):
-        Simulation(graph, [[1, 2, 3, 4, 5, 6], [1]])
+        simulator(graph, [[1, 2, 3, 4, 5, 6], [1]])
 
 
-def test_incremental_execution_clear_results_and_clear_state():
+@pytest.mark.parametrize("simulator", [Simulation, FastSimulation])
+def test_incremental_execution_clear_results_and_clear_state(simulator):
     source = Input()
     graph = SFG(source, Output(Compression(2, Delay(source))))
-    simulation = Simulation(graph, [lambda index: index + 1])
+    simulation = simulator(graph, [lambda index: index + 1])
     assert simulation.step(save_results=False) == [0]
     assert not simulation.results
     assert simulation.step() == [2]
