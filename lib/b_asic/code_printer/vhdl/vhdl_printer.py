@@ -222,8 +222,9 @@ class VhdlPrinter(Printer):
                 Generate a shared schedule-indexed control ROM in the top-level
                 architecture instead of distributed control generation. Pass a list
                 of PE or memory objects or their entity names to centralize only
-                those units (including their input multiplexers). An empty list
-                selects none. Time-invariant controls stay inside their unit.
+                those units. An empty list selects none. Time-invariant controls
+                stay inside their unit. Top-level interconnect muxes always share
+                a ROM, even when all unit control is distributed.
                 When memory storage is unfolded, use separate PE and memory
                 control ROMs indexed by their respective schedule counters.
             compress_control_columns : bool, default ``True``
@@ -233,8 +234,8 @@ class VhdlPrinter(Printer):
                 share columns within each PE
                 or memory, with aliases into a single decoded word. Disabling
                 compression keeps the merged layout without sharing bits.
-                Top-level input muxes share by destination unit;
-                centralized tables share by schedule counter. Unconstrained ROM
+                Top-level muxes and centralized unit controls share columns
+                when indexed by the same schedule counter. Unconstrained ROM
                 bits remain don't-cares; fully unused rows use the VHDL default.
             pipeline_control : :class:`bool`, default ``False``
                 Register all outputs of the centralized control ROM. Component

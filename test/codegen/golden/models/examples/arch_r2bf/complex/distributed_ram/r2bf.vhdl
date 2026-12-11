@@ -101,17 +101,16 @@ architecture rtl of r2bf is
 
     signal schedule_cnt : unsigned(0 downto 0) := (others => '0');
 
+    signal addsub0_1_sel : std_logic_vector(0 downto 0);
     -- Control signals
-    type addsub0_mux_control_rom_type is array (0 to 1) of std_logic_vector(0 downto 0);
-    constant addsub0_mux_control_rom : addsub0_mux_control_rom_type := (
+    type control_rom_type is array (0 to 1) of std_logic_vector(0 downto 0);
+    constant control_rom : control_rom_type := (
         0 => "0",
         1 => "1",
         others => (others => '-')
     );
-    signal addsub0_mux_control_word : std_logic_vector(0 downto 0);
+    signal control_word : std_logic_vector(0 downto 0);
 
-    signal addsub0_mux_decoded_word : std_logic_vector(0 downto 0);
-    alias addsub0_1_sel : std_logic_vector(0 downto 0) is addsub0_mux_decoded_word(0 downto 0);
 begin
 
     -- Component instantiation
@@ -179,8 +178,10 @@ begin
         end if;
     end process schedule_cnt_proc;
 
-    addsub0_mux_decoded_word <= (0 => addsub0_mux_control_word(0));
-    addsub0_mux_control_word <= addsub0_mux_control_rom(to_integer(schedule_cnt));
+    -- Interconnect mux control
+    addsub0_1_sel <= (0 => control_word(0));
+    control_word <= control_rom(to_integer(schedule_cnt));
+
     -- Interconnect
     addsub0_0_in <= mem0_0_out;
 
