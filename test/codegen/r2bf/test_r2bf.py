@@ -24,8 +24,8 @@ def test_registered_sum_scale_timing(
     }
     if override:
         options["control_cycle"] = {pe.entity_name: {"out0_scale": 0}}
-    printer = VhdlPrinter(DataType(16))
-    printer.print(arch_r2bf, path=tmp_path, **options)
+    printer = VhdlPrinter(dt=DataType(16))
+    printer.print(arch=arch_r2bf, path=tmp_path, **options)
     if centralized:
         code = printer.print_Architecture(arch_r2bf, **options)
         field = "addsub0_out0_scale"
@@ -53,8 +53,8 @@ def test_registered_sum_scale_timing(
 def test_r2bf_compile(tmp_path, arch_r2bf):
     runner = get_runner()
     dt = DataType(16)
-    printer = VhdlPrinter(dt)
-    printer.print(arch_r2bf, path=tmp_path)
+    printer = VhdlPrinter(dt=dt)
+    printer.print(arch=arch_r2bf, path=tmp_path)
 
     sources = [tmp_path / filename for filename in printer.get_compile_order(arch_r2bf)]
 
@@ -69,8 +69,8 @@ def test_r2bf_compile(tmp_path, arch_r2bf):
 def test_r2bf_simulate(tmp_path, arch_r2bf):
     runner = get_runner()
     dt = DataType(16)
-    printer = VhdlPrinter(dt)
-    printer.print(arch_r2bf, path=tmp_path)
+    printer = VhdlPrinter(dt=dt)
+    printer.print(arch=arch_r2bf, path=tmp_path)
 
     sources = [tmp_path / filename for filename in printer.get_compile_order(arch_r2bf)]
 

@@ -106,11 +106,11 @@ dt = DataType(
     quantization_mode=QuantizationMode.MAGNITUDE_TRUNCATION,
     overflow_mode=OverflowMode.SATURATION,
 )
-printer = VhdlPrinter(dt)
+printer = VhdlPrinter(dt=dt)
 
 # %%
 # Generating the VHDL files describing the architecture is then as simple as
-printer.print(arch, path="generated")
+printer.print(arch=arch, path="generated")
 
 # %%
 # This writes one file per processing element, I/O unit, and memory, along with a

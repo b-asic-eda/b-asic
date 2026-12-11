@@ -83,7 +83,7 @@ def integer_architecture(cls, latency=0, storage="RAM", **scales):
 @pytest.mark.parametrize("bits", [0, -1, True, 2.5, None])
 def test_invalid_integer_width(bits):
     with pytest.raises(ValueError, match="integer_bits"):
-        VhdlPrinter(DataType(12), integer_bits=bits)
+        VhdlPrinter(dt=DataType(12), integer_bits=bits)
 
 
 @pytest.mark.vhdl
@@ -118,12 +118,12 @@ def _integer_roundtrip(
 ):
     arch = integer_architecture(cls, latency, storage, **scales)
     printer = VhdlPrinter(
-        DataType((2, 10), overflow_mode=overflow),
+        dt=DataType((2, 10), overflow_mode=overflow),
         integer_bits=7,
         integer_signed=integer_signed,
     )
     printer.print(
-        arch,
+        arch=arch,
         path=tmp_path,
         centralize_control=centralized,
         pipeline_control=registered,
@@ -262,11 +262,11 @@ def test_integer_constants_wrap(tmp_path, integer_signed, value):
     )
     arch = Architecture(pes, [], "constant_design", direct_interconnects=direct)
     printer = VhdlPrinter(
-        DataType((2, 10), overflow_mode=OverflowMode.SATURATION),
+        dt=DataType((2, 10), overflow_mode=OverflowMode.SATURATION),
         integer_bits=7,
         integer_signed=integer_signed,
     )
-    printer.print(arch, path=tmp_path)
+    printer.print(arch=arch, path=tmp_path)
     expected = int(value) % 128
     if integer_signed and expected >= 64:
         expected -= 128
@@ -312,7 +312,7 @@ def test_integer_scaling(tmp_path, cls, scale):
 def test_integer_format_independent_of_algorithm(dt):
     arch = integer_architecture(Addition)
     code = VhdlPrinter(
-        dt, vhdl_2008=True, integer_bits=11
+        dt=dt, vhdl_2008=True, integer_bits=11
     ).print_ProcessingElement_integer(
         next(pe for pe in arch.processing_elements if pe.entity_name == "arithmetic")
     )

@@ -37,8 +37,8 @@ def test_ram_address_width(depth, bits):
 )
 def test_vector_storage_and_generated_bench(tmp_path, storage, dt, vhdl_2008):
     arch = make_architecture(1, 2, storage)
-    printer = VhdlPrinter(dt, vhdl_2008=vhdl_2008)
-    printer.print(arch, path=tmp_path, std_logic_vector=True, enable_pin=False)
+    printer = VhdlPrinter(dt=dt, vhdl_2008=vhdl_2008)
+    printer.print(arch=arch, path=tmp_path, std_logic_vector=True, enable_pin=False)
     bench = io.StringIO()
     common.ieee_header(bench)
     test_bench.entity(bench, arch)
@@ -80,9 +80,9 @@ def test_mid_schedule_control_reset(tmp_path, central):
         2,
     )
     arch = Architecture(pes, [], "alternating", direct_interconnects=direct)
-    printer = VhdlPrinter(DataType((8, 0)))
+    printer = VhdlPrinter(dt=DataType((8, 0)))
     printer.print(
-        arch, path=tmp_path, centralize_control=central, pipeline_pe_control=True
+        arch=arch, path=tmp_path, centralize_control=central, pipeline_pe_control=True
     )
     simulate(
         tmp_path,
@@ -116,7 +116,7 @@ end;
 
 
 def test_design_name_collisions(tmp_path, arch_simple):
-    printer = VhdlPrinter(DataType(8, is_complex=True))
+    printer = VhdlPrinter(dt=DataType(8, is_complex=True))
     for name in (
         arch_simple.entity_name.upper(),
         arch_simple.memories[0].entity_name,
@@ -124,13 +124,13 @@ def test_design_name_collisions(tmp_path, arch_simple):
     ):
         arch_simple.processing_elements[0].set_entity_name(name)
         with pytest.raises(ValueError, match="Duplicate VHDL design unit"):
-            printer.print(arch_simple, path=tmp_path)
+            printer.print(arch=arch_simple, path=tmp_path)
         assert not list(tmp_path.iterdir())
 
 
 def test_render_failure_preserves_existing_design(tmp_path, arch_simple, monkeypatch):
-    printer = VhdlPrinter(DataType(8))
-    printer.print(arch_simple, path=tmp_path, ip_xact="2014")
+    printer = VhdlPrinter(dt=DataType(8))
+    printer.print(arch=arch_simple, path=tmp_path, ip_xact="2014")
     saved = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
 
     def fail(*args, **kwargs):
@@ -138,5 +138,5 @@ def test_render_failure_preserves_existing_design(tmp_path, arch_simple, monkeyp
 
     monkeypatch.setattr(printer, "print_ip_xact", fail)
     with pytest.raises(ValueError, match="metadata rendering failed"):
-        printer.print(arch_simple, path=tmp_path, ip_xact="2014", vhdl_ls=True)
+        printer.print(arch=arch_simple, path=tmp_path, ip_xact="2014", vhdl_ls=True)
     assert saved == {path.name: path.read_bytes() for path in tmp_path.iterdir()}

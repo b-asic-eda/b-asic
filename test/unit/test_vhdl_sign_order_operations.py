@@ -178,7 +178,7 @@ def test_wide_fixed_saturation(tmp_path, package):
 
 def check_operation(tmp_path, cls, dt, package, cases, latency=0, integer=None):
     printer = VhdlPrinter(
-        dt,
+        dt=dt,
         vhdl_2008=package,
         integer_bits=integer[0] if integer else 32,
         integer_signed=integer[1] if integer else True,

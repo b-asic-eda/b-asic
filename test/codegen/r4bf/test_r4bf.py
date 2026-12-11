@@ -11,8 +11,8 @@ from b_asic.data_type import DataType
 def test_r4bf_compile(tmp_path, arch_r4bf):
     runner = get_runner()
     dt = DataType(32, is_complex=True)
-    printer = VhdlPrinter(dt)
-    printer.print(arch_r4bf, path=tmp_path)
+    printer = VhdlPrinter(dt=dt)
+    printer.print(arch=arch_r4bf, path=tmp_path)
 
     sources = [tmp_path / filename for filename in printer.get_compile_order(arch_r4bf)]
 
@@ -28,8 +28,8 @@ def test_r4bf_simulate(tmp_path, arch_r4bf):
     runner = get_runner()
 
     dt = DataType(32, is_complex=True)
-    printer = VhdlPrinter(dt)
-    printer.print(arch_r4bf, path=tmp_path)
+    printer = VhdlPrinter(dt=dt)
+    printer.print(arch=arch_r4bf, path=tmp_path)
 
     sources = [tmp_path / filename for filename in printer.get_compile_order(arch_r4bf)]
 
@@ -58,9 +58,12 @@ def test_r4bf_register_memory_simulate(tmp_path, arch_r4bf, pipeline_control):
     arch = Architecture(
         arch_r4bf.processing_elements, memories, "r4bf", arch_r4bf.direct_interconnects
     )
-    printer = VhdlPrinter(DataType(32, is_complex=True))
+    printer = VhdlPrinter(dt=DataType(32, is_complex=True))
     printer.print(
-        arch, path=tmp_path, centralize_control=True, pipeline_control=pipeline_control
+        arch=arch,
+        path=tmp_path,
+        centralize_control=True,
+        pipeline_control=pipeline_control,
     )
     for memory in memories:
         code = (tmp_path / f"{memory.entity_name}.vhdl").read_text()

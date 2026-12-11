@@ -11,7 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Literal
 
-from b_asic.code_printer.printer import CODE, WLS, Printer
+from b_asic.code_printer.printer import _UNSET, CODE, WLS, Printer, _Unset
 from b_asic.code_printer.util import bin_str
 from b_asic.code_printer.vhdl import (
     common,
@@ -52,11 +52,14 @@ class VhdlPrinter(Printer):
 
     Parameters
     ----------
-    dt : :class:`~b_asic.data_type.DataType`
+    arch : :class:`~b_asic.architecture.Architecture`, optional
+        Default architecture. May instead be supplied to :meth:`print`.
+    dt : :class:`~b_asic.data_type.DataType`, optional
         Data type configuration used for generated VHDL. Fixed-point inputs
         are extended exactly: neither integer nor fractional width may be
         reduced on Input or MemoryRead. A fixed-point output may not have more total bits
-        or more fractional bits than the computation format.
+        or more fractional bits than the computation format. May instead be
+        supplied to :meth:`print`.
     vhdl_2008 : bool, default: False
         Enable VHDL-2008 specific output where applicable.
     integer_bits : int, default: 32
@@ -66,6 +69,15 @@ class VhdlPrinter(Printer):
     integer_signed : bool, default: True
         Use signed integers throughout the design; False selects unsigned integers.
         Independent of the algorithm data format's signedness and overflow policy.
+    path : str | Path, optional
+        Default output directory. Defaults to the current directory.
+    vhdl_ls : bool, default: False
+        Write a VHDL Language Server configuration by default.
+    ip_xact : {"2009", "2014", "2022"}, optional
+        Write IP-XACT metadata using this edition by default.
+    **kwargs
+        Default code-generation settings; see :meth:`print`. Explicit print
+        options override constructor settings for that call only.
     """
 
     _dt: _VhdlDataType
@@ -74,17 +86,25 @@ class VhdlPrinter(Printer):
 
     def __init__(
         self,
-        dt: DataType,
+        *,
+        arch: "Architecture | None" = None,
+        dt: DataType | None = None,
         vhdl_2008: bool = False,
         integer_bits: int = 32,
         integer_signed: bool = True,
+        path: str | Path = Path(),
+        vhdl_ls: bool = False,
+        ip_xact: IPXactVariant | None = None,
+        **kwargs,
     ) -> None:
         self._vhdl_2008 = vhdl_2008
         self._integer_bits = integer_bits
         self._integer_signed = integer_signed
         self._fp_backend = ""
         self._register_split: tuple[int, int] | None = None
-        super().__init__(dt=dt)
+        super().__init__(
+            arch=arch, dt=dt, path=path, vhdl_ls=vhdl_ls, ip_xact=ip_xact, **kwargs
+        )
 
     def set_data_type(self, dt: DataType) -> None:
         base = {
@@ -169,11 +189,15 @@ class VhdlPrinter(Printer):
 
     def print(
         self,
-        arch: "Architecture",
         *,
-        path: str | Path = Path(),
-        vhdl_ls: bool = False,
-        ip_xact: IPXactVariant | None = None,
+        arch: "Architecture | _Unset" = _UNSET,
+        path: str | Path | _Unset = _UNSET,
+        vhdl_ls: bool | _Unset = _UNSET,
+        ip_xact: IPXactVariant | _Unset | None = _UNSET,
+        dt: DataType | None = None,
+        vhdl_2008: bool | None = None,
+        integer_bits: int | None = None,
+        integer_signed: bool | None = None,
         **kwargs,
     ) -> None:
         r"""
@@ -182,43 +206,57 @@ class VhdlPrinter(Printer):
         Parameters
         ----------
         arch : :class:`~b_asic.architecture.Architecture`
-            Architecture instance to generate code for.
+            Architecture instance to generate code for. Defaults to the
+            constructor setting. Must be supplied in one of the two calls.
         path : str | Path, optional
-            Output directory. Defaults to the current directory.
-        vhdl_ls : bool, default ``False``
+            Output directory. Defaults to the constructor setting.
+        vhdl_ls : bool, optional
             Also write a ``vhdl_ls.toml`` configuration file for the VHDL
             Language Server alongside the generated VHDL files.
         ip_xact : {"2009", "2014", "2022"}, optional
             Also write ``<entity_name>.xml`` using the selected IEEE 1685 edition.
-            By default, no IP-XACT file is written.
+            Pass ``None`` to disable the constructor's IP-XACT setting.
+        dt : :class:`~b_asic.data_type.DataType`, optional
+            Data type override for this call only.
+        vhdl_2008 : bool, optional
+            Override the constructor's VHDL-2008 setting for this call only.
+        integer_bits : int, optional
+            Override the design-wide integer width for this call only.
+        integer_signed : bool, optional
+            Override the integer signedness for this call only.
         **kwargs
-            Optional VHDL code-generation settings. For info, see Notes.
+            Optional VHDL code-generation settings. Explicit values override
+            constructor defaults for this call only. For info, see Notes.
 
         Notes
         -----
+        Omitted options retain their constructor settings. Explicit ``False``
+        and ``None`` values override those settings where supported. Overrides
+        do not change the defaults used by subsequent calls, even if printing fails.
+
         Recognised keyword arguments, grouped by the component they affect:
 
         **Top-level / architecture**
 
-            io_registers : :class:`bool`, default ``False``
+            **io_registers** : :class:`bool`, default ``False``
                 Insert registers on all top-level I/O ports. Equivalent to
                 setting both ``input_register`` and ``output_register``.
-            input_register : :class:`bool`, default ``False``
+            **input_register** : :class:`bool`, default ``False``
                 Insert registers on the top-level input ports only.
-            output_register : :class:`bool`, default ``False``
+            **output_register** : :class:`bool`, default ``False``
                 Insert registers on the top-level output ports only.
-            multiplexer_control_registered : :class:`bool`, default ``False``
+            **multiplexer_control_registered** : :class:`bool`, default ``False``
                 Register multiplexer control signals in generated top-level.
-            enable_pin : :class:`bool`, default ``True``
+            **enable_pin** : :class:`bool`, default ``True``
                 Whether to include an enable pin on the top-level entity.
-            interface : :class:`~b_asic.code_printer.vhdl.streaming.StreamInterface`, optional
+            **interface** : :class:`~b_asic.code_printer.vhdl.streaming.StreamInterface`, optional
                 Select synchronous I/O (default), AXI4-Stream, or Avalon-ST,
                 FIFO sizing, clock mode, and whether the core may stall.
-            stream_inputs, stream_outputs : :class:`dict`, optional
+            **stream_inputs**, **stream_outputs** : :class:`dict`, optional
                 Map physical stream names to lists of input/output PE entity
                 names. Scheduled transfers from grouped resources share one
                 FIFO in schedule order. Unlisted resources get their own stream.
-            centralize_control : bool or list, default ``False``
+            **centralize_control** : bool or list, default ``False``
                 Generate a shared schedule-indexed control ROM in the top-level
                 architecture instead of distributed control generation. Pass a list
                 of PE or memory objects or their entity names to centralize only
@@ -227,7 +265,7 @@ class VhdlPrinter(Printer):
                 a ROM, even when all unit control is distributed.
                 When memory storage is unfolded, use separate PE and memory
                 control ROMs indexed by their respective schedule counters.
-            compress_control_columns : bool, default ``True``
+            **compress_control_columns** : bool, default ``True``
                 Omit constant bits and share ROM columns whose scheduled bits
                 agree, directly or after inversion, wherever both are specified.
                 Reconstruct each control at its original width. Local tables
@@ -237,7 +275,7 @@ class VhdlPrinter(Printer):
                 Top-level muxes and centralized unit controls share columns
                 when indexed by the same schedule counter. Unconstrained ROM
                 bits remain don't-cares; fully unused rows use the VHDL default.
-            pipeline_control : :class:`bool`, default ``False``
+            **pipeline_control** : :class:`bool`, default ``False``
                 Register all outputs of the centralized control ROM. Component
                 control pipeline options must agree with this setting when supplied.
                 This option requires centralized control.
@@ -311,6 +349,55 @@ class VhdlPrinter(Printer):
             **pipeline_back_edge_mux** : :class:`bool`, default ``False``
                 Register the back-edge multiplexer select signal.
         """
+        options = self._resolve_print_options(
+            arch=arch, path=path, vhdl_ls=vhdl_ls, ip_xact=ip_xact, **kwargs
+        )
+        arch = options.pop("arch")
+        if arch is None:
+            raise ValueError(
+                "An architecture must be supplied as arch to the constructor or print"
+            )
+        if dt is None and self._dt is None:
+            raise ValueError(
+                "A data type must be supplied as dt to the constructor or print"
+            )
+        previous = (
+            self._dt,
+            self._vhdl_2008,
+            self._integer_bits,
+            self._integer_signed,
+        )
+        try:
+            if vhdl_2008 is not None:
+                self._vhdl_2008 = vhdl_2008
+            if integer_bits is not None:
+                self._integer_bits = integer_bits
+            if integer_signed is not None:
+                self._integer_signed = integer_signed
+            if any(
+                value is not None
+                for value in (dt, vhdl_2008, integer_bits, integer_signed)
+            ):
+                self.set_data_type(dt if dt is not None else self._dt)
+            self._print(arch, **options)
+        finally:
+            (
+                self._dt,
+                self._vhdl_2008,
+                self._integer_bits,
+                self._integer_signed,
+            ) = previous
+
+    def _print(
+        self,
+        arch: "Architecture",
+        *,
+        path: str | Path,
+        vhdl_ls: bool,
+        ip_xact: IPXactVariant | None,
+        **kwargs,
+    ) -> None:
+        """Write files using the resolved options and current data format."""
         kwargs = self._control_options(kwargs)
         selected = self._centralized_units(
             arch, kwargs.get("centralize_control", False)

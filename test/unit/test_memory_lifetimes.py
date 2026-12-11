@@ -77,7 +77,7 @@ def test_long_lifetimes_work_with_both_storage_types(storage):
         long_schedule(), strategy="left_edge", memory_type=storage
     )
     arch = Architecture(pes, memories, direct_interconnects=direct)
-    printer = VhdlPrinter(DataType(8))
+    printer = VhdlPrinter(dt=DataType(8))
     assert "memory_schedule_cnt" in printer.print_Architecture(arch)
     assert all(printer.print_Memory(memory) for memory in memories)
 
@@ -310,7 +310,7 @@ def unfolded_architecture():
 @pytest.mark.parametrize("registered", [False, True])
 def test_unfolded_control_periods(centralized, registered):
     arch = unfolded_architecture()
-    code = VhdlPrinter(DataType(8)).print_Architecture(
+    code = VhdlPrinter(dt=DataType(8)).print_Architecture(
         arch,
         centralize_control=centralized,
         pipeline_pe_control=registered,
@@ -397,9 +397,9 @@ def test_unfolded_vhdl_roundtrip(tmp_path, centralized, registered):
     from test.unit.test_multiport_codegen import simulate
 
     arch = unfolded_architecture()
-    printer = VhdlPrinter(DataType(8))
+    printer = VhdlPrinter(dt=DataType(8))
     printer.print(
-        arch,
+        arch=arch,
         path=tmp_path,
         centralize_control=centralized,
         pipeline_pe_control=registered,

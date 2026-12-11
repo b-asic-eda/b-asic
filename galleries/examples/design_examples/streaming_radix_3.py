@@ -150,8 +150,8 @@ WL = 16
 dt = DataType(WL, is_complex=True)
 
 # Generate VHDL code for the architecture with registers on I/O ports
-printer = VhdlPrinter(dt)
-printer.print(arch, path="generated_separate", io_registers=True)
+printer = VhdlPrinter(dt=dt)
+printer.print(arch=arch, path="generated_separate", io_registers=True)
 
 # %%
 # Simulate and generate a testbench for the design.
@@ -227,7 +227,7 @@ arch
 # %%
 # Generate VHDL and a testbench for the new architecture.
 
-printer.print(arch, path="generated_addsub", io_registers=True)
+printer.print(arch=arch, path="generated_addsub", io_registers=True)
 
 sim = Simulation(schedule.sfg, data, dt)
 sim.run_for(N)
@@ -309,7 +309,7 @@ arch
 # %%
 # Generate VHDL and a testbench for the new architecture
 
-printer.print(arch, path="generated_shiftandadd", io_registers=True)
+printer.print(arch=arch, path="generated_shiftandadd", io_registers=True)
 
 data = [_rand_unit_disk(rng, N) for _ in range(3)]
 sim = Simulation(schedule.sfg, data, dt)
@@ -389,7 +389,7 @@ arch
 #
 # Finally, generate VHDL and a testbench for the optimized architecture.
 
-printer.print(arch, path="generated_optimized", io_registers=True)
+printer.print(arch=arch, path="generated_optimized", io_registers=True)
 
 data = [_rand_unit_disk(rng, N) for _ in range(6)]
 sim = Simulation(schedule.sfg, data, dt)

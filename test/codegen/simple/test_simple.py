@@ -14,8 +14,10 @@ from b_asic.data_type import DataType
 def test_generated_vhdl_ends_with_one_newline(
     tmp_path, arch_simple, is_complex, centralize_control
 ):
-    printer = VhdlPrinter(DataType(7, is_complex=is_complex))
-    printer.print(arch_simple, path=tmp_path, centralize_control=centralize_control)
+    printer = VhdlPrinter(dt=DataType(7, is_complex=is_complex))
+    printer.print(
+        arch=arch_simple, path=tmp_path, centralize_control=centralize_control
+    )
     for filename in printer.get_compile_order(arch_simple):
         code = (tmp_path / filename).read_text()
         assert code.endswith(";\n")
@@ -37,9 +39,9 @@ def test_generated_vhdl_ends_with_one_newline(
 
 
 def test_simple_centralized_control(tmp_path, arch_simple):
-    printer = VhdlPrinter(DataType(7))
+    printer = VhdlPrinter(dt=DataType(7))
     printer.print(
-        arch_simple,
+        arch=arch_simple,
         path=tmp_path,
         io_registers=True,
         centralize_control=True,
@@ -83,9 +85,9 @@ def test_simple_centralized_control(tmp_path, arch_simple):
 
 @pytest.mark.parametrize("registered", [False, True])
 def test_selective_control(tmp_path, arch_simple, registered):
-    printer = VhdlPrinter(DataType(7))
+    printer = VhdlPrinter(dt=DataType(7))
     printer.print(
-        arch_simple,
+        arch=arch_simple,
         path=tmp_path,
         centralize_control=[*arch_simple.memories, "mult"],
         pipeline_control=registered,
@@ -114,9 +116,9 @@ def test_selective_control(tmp_path, arch_simple, registered):
 
 
 def test_selective_control_local_ram_counter(tmp_path, arch_simple):
-    printer = VhdlPrinter(DataType(7))
+    printer = VhdlPrinter(dt=DataType(7))
     printer.print(
-        arch_simple,
+        arch=arch_simple,
         path=tmp_path,
         centralize_control=["adder"],
         compress_control_columns=False,
@@ -199,7 +201,7 @@ def test_control_rom_omits_only_unconstrained_rows(compress):
 
 
 def test_central_and_distributed_mux_compression(arch_simple):
-    printer = VhdlPrinter(DataType(7))
+    printer = VhdlPrinter(dt=DataType(7))
     code = printer.print_Architecture(arch_simple, centralize_control=True)
     assert (
         "type control_rom_type is array (0 to 7) of std_logic_vector(2 downto 0);"
@@ -219,8 +221,8 @@ def test_central_and_distributed_mux_compression(arch_simple):
 
 
 def test_simple_distributed_control(tmp_path, arch_simple):
-    printer = VhdlPrinter(DataType(7))
-    printer.print(arch_simple, path=tmp_path)
+    printer = VhdlPrinter(dt=DataType(7))
+    printer.print(arch=arch_simple, path=tmp_path)
 
     assert "constant control_rom " in (tmp_path / "simple.vhdl").read_text().lower()
     for memory in arch_simple.memories:
@@ -230,7 +232,7 @@ def test_simple_distributed_control(tmp_path, arch_simple):
 
 
 def test_standalone_components_keep_local_control(arch_simple):
-    printer = VhdlPrinter(DataType(7))
+    printer = VhdlPrinter(dt=DataType(7))
     for component in arch_simple.processing_elements:
         code = printer.print_ProcessingElement(component, centralize_control=True)
         assert "control_rom" not in code.lower()
@@ -247,8 +249,10 @@ def test_standalone_components_keep_local_control(arch_simple):
 def test_simple_compile(tmp_path, arch_simple, centralize_control):
     runner = get_runner()
     dt = DataType(7)
-    printer = VhdlPrinter(dt)
-    printer.print(arch_simple, path=tmp_path, centralize_control=centralize_control)
+    printer = VhdlPrinter(dt=dt)
+    printer.print(
+        arch=arch_simple, path=tmp_path, centralize_control=centralize_control
+    )
 
     sources = [
         tmp_path / filename for filename in printer.get_compile_order(arch_simple)
@@ -263,9 +267,9 @@ def test_simple_compile(tmp_path, arch_simple, centralize_control):
 
 @pytest.mark.vhdl
 def test_centralized_internal_memory_counter_option(tmp_path, arch_simple):
-    printer = VhdlPrinter(DataType(7))
+    printer = VhdlPrinter(dt=DataType(7))
     printer.print(
-        arch_simple,
+        arch=arch_simple,
         path=tmp_path,
         centralize_control=True,
         external_schedule_counter=False,
@@ -289,8 +293,10 @@ def test_centralized_internal_memory_counter_option(tmp_path, arch_simple):
 def test_simple_simulate(tmp_path, arch_simple, centralize_control):
     runner = get_runner()
     dt = DataType(8, 4, 7)
-    printer = VhdlPrinter(dt)
-    printer.print(arch_simple, path=tmp_path, centralize_control=centralize_control)
+    printer = VhdlPrinter(dt=dt)
+    printer.print(
+        arch=arch_simple, path=tmp_path, centralize_control=centralize_control
+    )
 
     sources = [
         tmp_path / filename for filename in printer.get_compile_order(arch_simple)
@@ -311,9 +317,9 @@ def test_simple_simulate(tmp_path, arch_simple, centralize_control):
 
 @pytest.mark.vhdl
 def test_simple_pipelined_control_simulate(tmp_path, arch_simple):
-    printer = VhdlPrinter(DataType(8, 4, 7))
+    printer = VhdlPrinter(dt=DataType(8, 4, 7))
     printer.print(
-        arch_simple,
+        arch=arch_simple,
         path=tmp_path,
         pipeline_control=True,
         centralize_control=True,
@@ -333,9 +339,9 @@ def test_simple_pipelined_control_simulate(tmp_path, arch_simple):
 
 
 def test_legacy_pipeline_options(tmp_path, arch_simple):
-    printer = VhdlPrinter(DataType(7))
+    printer = VhdlPrinter(dt=DataType(7))
     printer.print(
-        arch_simple,
+        arch=arch_simple,
         path=tmp_path,
         centralize_control=True,
         pipeline_pe_control=True,
@@ -361,24 +367,24 @@ def test_legacy_pipeline_options(tmp_path, arch_simple):
 def test_central_control_rejects_conflicting_pipeline_options(
     tmp_path, arch_simple, option, registered
 ):
-    printer = VhdlPrinter(DataType(7))
+    printer = VhdlPrinter(dt=DataType(7))
     options = {
         "centralize_control": True,
         "pipeline_control": registered,
         option: not registered,
     }
     with pytest.raises(ValueError, match=option):
-        printer.print(arch_simple, path=tmp_path, **options)
+        printer.print(arch=arch_simple, path=tmp_path, **options)
     assert not list(tmp_path.iterdir())
     with pytest.raises(ValueError, match=option):
         printer.print_Architecture(arch_simple, **options)
 
 
 def test_registered_rom_requires_central_control(tmp_path, arch_simple):
-    printer = VhdlPrinter(DataType(7))
+    printer = VhdlPrinter(dt=DataType(7))
     with pytest.raises(ValueError, match="requires centralize_control"):
         printer.print(
-            arch_simple,
+            arch=arch_simple,
             path=tmp_path,
             centralize_control=False,
             pipeline_control=True,
@@ -417,9 +423,9 @@ def test_control_modes_match(
     traces = []
     for centralized in (False, True):
         directory = tmp_path / str(centralized)
-        printer = VhdlPrinter(DataType(8, 4, 7))
+        printer = VhdlPrinter(dt=DataType(8, 4, 7))
         printer.print(
-            arch,
+            arch=arch,
             path=directory,
             centralize_control=centralized,
             pipeline_pe_control=pe_pipeline,
@@ -535,8 +541,8 @@ async def _generate_clk(dut):
 def test_simple_io_registers_compile(tmp_path, arch_simple):
     runner = get_runner()
     dt = DataType(7)
-    printer = VhdlPrinter(dt)
-    printer.print(arch_simple, path=tmp_path, io_registers=True)
+    printer = VhdlPrinter(dt=dt)
+    printer.print(arch=arch_simple, path=tmp_path, io_registers=True)
 
     sources = [
         tmp_path / filename for filename in printer.get_compile_order(arch_simple)
@@ -553,8 +559,8 @@ def test_simple_io_registers_compile(tmp_path, arch_simple):
 def test_simple_io_registers_simulate(tmp_path, arch_simple):
     runner = get_runner()
     dt = DataType(8, 4, 7)
-    printer = VhdlPrinter(dt)
-    printer.print(arch_simple, path=tmp_path, io_registers=True)
+    printer = VhdlPrinter(dt=dt)
+    printer.print(arch=arch_simple, path=tmp_path, io_registers=True)
 
     sources = [
         tmp_path / filename for filename in printer.get_compile_order(arch_simple)

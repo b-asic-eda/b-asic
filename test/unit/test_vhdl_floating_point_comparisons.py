@@ -70,7 +70,7 @@ def test_shared_floating_point_equality(tmp_path):
 
 def check_predicates(tmp_path, wl, cls, predicates, package):
     printer = VhdlPrinter(
-        DataType(wl, num_repr=NumRepresentation.FLOATING_POINT), vhdl_2008=package
+        dt=DataType(wl, num_repr=NumRepresentation.FLOATING_POINT), vhdl_2008=package
     )
     a, b = Input(), Input()
     operations = [
@@ -188,6 +188,8 @@ def test_floating_integer_comparator_sharing_rejected():
             [OperatorProcess(0, floating), OperatorProcess(1, integer)], 2
         )
     )
-    printer = VhdlPrinter(DataType((8, 23), num_repr=NumRepresentation.FLOATING_POINT))
+    printer = VhdlPrinter(
+        dt=DataType((8, 23), num_repr=NumRepresentation.FLOATING_POINT)
+    )
     with pytest.raises(NotImplementedError, match="cannot share a PE"):
         printer.print_ProcessingElement_boolean(pe)

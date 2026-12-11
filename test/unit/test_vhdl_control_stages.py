@@ -51,7 +51,7 @@ def test_adaptor_coefficient_stage(inputs, stage, registered):
     pe = shared_pe(
         [SymmetricTwoportAdaptor(value, latency=inputs + 1) for value in (0.25, 0.5)]
     )
-    printer = VhdlPrinter(DataType(8))
+    printer = VhdlPrinter(dt=DataType(8))
     code = generate_control(pe, printer, pipeline_pe_control=registered)
     rows = scheduled_rows(code)
     start = stage - int(registered)
@@ -74,7 +74,9 @@ def test_amd_mads_control_stage(a_offset, stage, override):
     if override:
         options["control_cycle"] = {"shared_pe": {"is_add": 0, "do_addsub": 0}}
         stage = 0
-    printer = VhdlPrinter(DataType((8, 23), num_repr=NumRepresentation.FLOATING_POINT))
+    printer = VhdlPrinter(
+        dt=DataType((8, 23), num_repr=NumRepresentation.FLOATING_POINT)
+    )
     rows = scheduled_rows(
         generate_control(pe, printer, pipeline_pe_control=True, **options)
     )
@@ -85,7 +87,9 @@ def test_amd_mads_control_stage(a_offset, stage, override):
 def test_shared_complex_multiplier_coefficient_stage(split, stage):
     pe = shared_pe([ConstantMultiplication(v, latency=4) for v in (1, 1j)])
     code = generate_control(
-        pe, VhdlPrinter(DataType(8, is_complex=True)), pe_registers={"shared_pe": split}
+        pe,
+        VhdlPrinter(dt=DataType(8, is_complex=True)),
+        pe_registers={"shared_pe": split},
     )
     rows = scheduled_rows(code)
     assert rows.keys() == {stage, stage + 1}
@@ -127,7 +131,7 @@ def test_register_storage_selector_stages(back_registered, output_registered):
     # back to register 0. Check the encoding against the actual datapath.
     assert reference[0].values == ["10", "01", "00", "00", "00", "00", "01", "00"]
     assert reference[1].values == ["0", "0", "0", "0", "1", "0", "0", "0"]
-    printer = VhdlPrinter(DataType(8))
+    printer = VhdlPrinter(dt=DataType(8))
     for external in (False, True):
         code = printer.print_Memory(
             memory,
@@ -161,7 +165,7 @@ def test_register_storage_without_selectors(delay, external):
         assign=True,
     )
     assert control.memory_controls(memory, {}) == []
-    code = VhdlPrinter(DataType(8)).print_Memory(
+    code = VhdlPrinter(dt=DataType(8)).print_Memory(
         memory,
         _external_control=external,
         pipeline_back_edge_mux=True,

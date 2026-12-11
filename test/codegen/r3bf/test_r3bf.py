@@ -10,8 +10,8 @@ from b_asic.data_type import DataType
 def test_r3bf_compile(tmp_path, arch_r3bf, centralize_control):
     runner = get_runner()
     dt = DataType(16, is_complex=True)
-    printer = VhdlPrinter(dt)
-    printer.print(arch_r3bf, path=tmp_path, centralize_control=centralize_control)
+    printer = VhdlPrinter(dt=dt)
+    printer.print(arch=arch_r3bf, path=tmp_path, centralize_control=centralize_control)
 
     sources = [tmp_path / filename for filename in printer.get_compile_order(arch_r3bf)]
 
@@ -27,8 +27,8 @@ def test_r3bf_compile(tmp_path, arch_r3bf, centralize_control):
 def test_r3bf_simulate(tmp_path, arch_r3bf, centralize_control):
     runner = get_runner()
     dt = DataType(16, is_complex=True)
-    printer = VhdlPrinter(dt)
-    printer.print(arch_r3bf, path=tmp_path, centralize_control=centralize_control)
+    printer = VhdlPrinter(dt=dt)
+    printer.print(arch=arch_r3bf, path=tmp_path, centralize_control=centralize_control)
 
     sources = [tmp_path / filename for filename in printer.get_compile_order(arch_r3bf)]
 
@@ -130,8 +130,8 @@ async def _generate_clk(dut):
 def test_r3bf_io_registers_compile(tmp_path, arch_r3bf):
     runner = get_runner()
     dt = DataType(16, is_complex=True)
-    printer = VhdlPrinter(dt)
-    printer.print(arch_r3bf, path=tmp_path, io_registers=True)
+    printer = VhdlPrinter(dt=dt)
+    printer.print(arch=arch_r3bf, path=tmp_path, io_registers=True)
 
     sources = [tmp_path / filename for filename in printer.get_compile_order(arch_r3bf)]
 
@@ -146,8 +146,8 @@ def test_r3bf_io_registers_compile(tmp_path, arch_r3bf):
 def test_r3bf_io_registers_simulate(tmp_path, arch_r3bf):
     runner = get_runner()
     dt = DataType(16, is_complex=True)
-    printer = VhdlPrinter(dt)
-    printer.print(arch_r3bf, path=tmp_path, io_registers=True)
+    printer = VhdlPrinter(dt=dt)
+    printer.print(arch=arch_r3bf, path=tmp_path, io_registers=True)
 
     sources = [tmp_path / filename for filename in printer.get_compile_order(arch_r3bf)]
 
