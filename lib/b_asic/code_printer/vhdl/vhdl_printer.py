@@ -41,6 +41,7 @@ from b_asic.wdf_operations import SymmetricTwoportAdaptor
 
 if TYPE_CHECKING:
     from b_asic.architecture import Architecture, Memory, ProcessingElement
+    from b_asic.simulation import ResultArrayMap
 
 
 type IPXactVariant = Literal["2009", "2014", "2022"]
@@ -102,6 +103,7 @@ class VhdlPrinter(Printer):
         self._integer_signed = integer_signed
         self._fp_backend = ""
         self._register_split: tuple[int, int] | None = None
+        self._last_print_options: dict | None = None
         super().__init__(
             arch=arch, dt=dt, path=path, vhdl_ls=vhdl_ls, ip_xact=ip_xact, **kwargs
         )
@@ -380,6 +382,7 @@ class VhdlPrinter(Printer):
             ):
                 self.set_data_type(dt if dt is not None else self._dt)
             self._print(arch, **options)
+            self._last_print_options = {"arch": arch, "dt": self._dt, **options}
         finally:
             (
                 self._dt,
@@ -440,6 +443,134 @@ class VhdlPrinter(Printer):
                 self.print_ip_xact(arch, path=staged, ip_xact=ip_xact, **kwargs)
             for source in staged.iterdir():
                 source.replace(dir_path / source.name)
+
+    def _testbench_options(self) -> dict:
+        """Select the design settings shared with the testbench printers."""
+        options = self._last_print_options
+        if options is None:
+            options = {**self._print_defaults, "dt": self._dt}
+        arch = options["arch"]
+        if arch is None:
+            raise ValueError(
+                "An architecture must be supplied as arch to the constructor or print"
+            )
+        if streaming.endpoints(
+            arch,
+            options.get("interface"),
+            options.get("stream_inputs"),
+            options.get("stream_outputs"),
+        ):
+            raise NotImplementedError(
+                "Testbench generation requires a synchronous interface"
+            )
+        return {
+            "arch": arch,
+            "dt": options["dt"],
+            "path": options["path"],
+            "io_registers": options.get("io_registers", False),
+            "input_register": options.get("input_register", False),
+            "output_register": options.get("output_register", False),
+            "enable_pin": options.get("enable_pin", True),
+        }
+
+    def print_cocotb(
+        self,
+        *,
+        sim_results: "ResultArrayMap",
+        simulator: str = "ghdl",
+        waves: bool = False,
+        gui: bool = False,
+        csv: bool = False,
+        asserts: bool = True,
+    ) -> None:
+        """
+        Write a cocotb testbench using this printer's design settings.
+
+        The architecture, output directory, I/O registers, and enable pin come
+        from the most recent successful :meth:`print`, or the constructor if
+        no design has been printed. Only synchronous interfaces are supported.
+
+        Parameters
+        ----------
+        sim_results : :data:`~b_asic.simulation.ResultArrayMap`
+            Simulation results obtained by simulating ``schedule.sfg``.
+        simulator : str, default "ghdl"
+            Simulator used to run the generated testbench.
+        waves : bool, default False
+            Dump waveforms when running the testbench.
+        gui : bool, default False
+            Launch the simulator GUI or a waveform viewer.
+        csv : bool, default False
+            Dump input and output values to CSV during simulation.
+        asserts : bool, default True
+            Include assertions comparing outputs with the simulation results.
+        """
+        # Architecture imports this module during initialization.
+        from b_asic.tb_printer import CocotbPrinter  # noqa: PLC0415
+
+        options = self._testbench_options()
+        options.pop("dt")
+        Path(options["path"]).mkdir(parents=True, exist_ok=True)
+        CocotbPrinter(**options).print(
+            sim_results=sim_results,
+            simulator=simulator,
+            waves=waves,
+            gui=gui,
+            csv=csv,
+            asserts=asserts,
+        )
+
+    def print_vhdl_tb(
+        self,
+        *,
+        sim_results: "ResultArrayMap",
+        asserts: bool = True,
+        warmup_laps: int = 0,
+        abs_tol: float | None = None,
+        rel_tol: float | None = None,
+        vunit: bool = False,
+    ) -> None:
+        """
+        Write a VHDL testbench using this printer's design settings.
+
+        The architecture, data type, output directory, I/O registers, and enable
+        pin come from the most recent successful :meth:`print`, or the
+        constructor if no design has been printed. Only synchronous interfaces
+        are supported.
+
+        Parameters
+        ----------
+        sim_results : :data:`~b_asic.simulation.ResultArrayMap`
+            Simulation results obtained by simulating ``schedule.sfg``.
+        asserts : bool, default True
+            Include assertions comparing outputs with the simulation results.
+        warmup_laps : int, default 0
+            Number of schedule periods to wait before applying test stimuli.
+        abs_tol : float or None, default None
+            Absolute tolerance for output assertions. ``None`` uses exact bits
+            unless a relative tolerance is supplied.
+        rel_tol : float or None, default None
+            Relative tolerance for output assertions.
+        vunit : bool, default False
+            Generate a VUnit testbench instead of a standalone testbench.
+        """
+        # Architecture imports this module during initialization.
+        from b_asic.tb_printer import VhdlTbPrinter  # noqa: PLC0415
+
+        options = self._testbench_options()
+        if options["dt"] is None:
+            raise ValueError(
+                "A data type must be supplied as dt to the constructor or print"
+            )
+        Path(options["path"]).mkdir(parents=True, exist_ok=True)
+        VhdlTbPrinter(**options).print(
+            sim_results=sim_results,
+            asserts=asserts,
+            warmup_laps=warmup_laps,
+            abs_tol=abs_tol,
+            rel_tol=rel_tol,
+            vunit=vunit,
+        )
 
     def print_ip_xact(
         self,

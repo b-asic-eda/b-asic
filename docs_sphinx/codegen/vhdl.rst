@@ -10,7 +10,7 @@
 -----------------------
 
 .. autoclass:: b_asic.code_printer.vhdl.vhdl_printer.VhdlPrinter
-   :members: print, get_compile_order, print_vhdl_ls_toml
+   :members: print, print_cocotb, print_vhdl_tb, get_compile_order, print_vhdl_ls_toml
    :undoc-members:
    :no-index:
 
@@ -40,6 +40,29 @@ leave the printer's defaults unchanged, including when generation fails.
 All arguments to the constructor and ``print`` are keyword-only. The architecture
 and data type must each be supplied in at least one of the two calls; a printer
 can also be constructed without either and configured entirely in ``print``.
+
+Generating testbenches
+---------------------
+
+Generate a matching testbench directly from the VHDL printer::
+
+    printer = VhdlPrinter(
+        arch=architecture, dt=data_type, path="hdl", io_registers=True,
+    )
+    printer.print()
+    printer.print_cocotb(sim_results=sim.results, waves=True)
+    printer.print_vhdl_tb(sim_results=sim.results, vunit=True)
+
+The helpers reuse the architecture, data type (for VHDL), output directory,
+I/O register settings, and enable-pin setting from the most recent successful
+``print`` call. Before the first print, they use constructor defaults. Failed
+prints leave the previous successful settings available to the helpers.
+
+Only simulation results and testbench-specific options can be passed to these
+methods; design settings such as ``arch``, ``dt``, ``path``, and ``io_registers``
+cannot be overridden there. The helpers support synchronous interfaces and
+write testbench files without running a simulator. Simulation results must
+come from ``schedule.sfg``.
 
 Replacing PE arithmetic
 -----------------------
