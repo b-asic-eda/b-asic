@@ -66,7 +66,9 @@ class DragButton(QPushButton):
         Additional arguments are passed to QPushButton.
     """
 
+    #: Connection request carrying the selected push button.
     connectionRequested = Signal(QPushButton)
+    #: Notification that the button moved.
     moved = Signal()
 
     def __init__(

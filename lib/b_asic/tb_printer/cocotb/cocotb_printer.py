@@ -1,5 +1,6 @@
 """Module for generating cocotb test benches."""
 
+import shutil
 from collections import defaultdict
 from pathlib import Path
 from pprint import pformat
@@ -57,7 +58,7 @@ class CocotbPrinter:
         path : str or Path, default Path()
             The output directory path, defaults to the current directory.
         simulator : str, default "ghdl"
-            The simulator to use (e.g., "ghdl", "nvc").
+            The simulator to use (e.g., "ghdl", "nvc", "yavs").
         waves : bool, default False
             Whether to dump waveforms when running the testbench.
         gui : bool, default False
@@ -161,6 +162,11 @@ class CocotbPrinter:
         tb_content = tb_content.replace(
             "ENABLE_PIN = True", f"ENABLE_PIN = {enable_pin!s}"
         )
+
+        if simulator == "yavs":
+            shutil.copyfile(
+                template_path.with_name("yavs_runner.py"), path / "yavs_runner.py"
+            )
 
         with Path.open(path / "tb.py", "w") as output_file:
             output_file.write(tb_content)

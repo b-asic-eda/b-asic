@@ -1,8 +1,8 @@
 # ruff: noqa: D400, D415
 """
-=====================================================
+======================================================
 Threshold gating with comparisons and shared selectors
-=====================================================
+======================================================
 
 Process two samples per iteration. For each sample, compare it with a threshold
 and select either the sample or zero. A third output counts how many of the two

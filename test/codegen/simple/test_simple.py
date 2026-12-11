@@ -501,12 +501,14 @@ async def simple_test(dut):
 
     await Timer(8, "ns")
     dut.input_0_in.value = LogicArray.from_signed(6, 4)
-    assert dut.output_0_out.value == LogicArray.from_signed(16, 7)
+    # 4 * (3 + 5) / 8 wraps to 0 in the signed (1, 6) output.
+    assert dut.output_0_out.value == LogicArray.from_signed(0, 7)
     await Timer(2, "ns")
     dut.input_0_in.value = LogicArray.from_signed(4, 4)
 
     await Timer(8, "ns")
-    assert dut.output_0_out.value == LogicArray.from_signed(20, 7)
+    # 4 * (6 + 4) / 8 wraps to -1, encoded as -64.
+    assert dut.output_0_out.value == LogicArray.from_signed(-64, 7)
 
 
 async def _generate_clk(dut):
@@ -582,9 +584,11 @@ async def simple_io_registers_test(dut):
     # Wait for computation + I/O registers (8 + 4 = 12 ns)
     await Timer(12, "ns")
     dut.input_0_in.value = LogicArray.from_signed(6, 4)
-    assert dut.output_0_out.value == LogicArray.from_signed(16, 7)
+    # 4 * (3 + 5) / 8 wraps to 0 in the signed (1, 6) output.
+    assert dut.output_0_out.value == LogicArray.from_signed(0, 7)
     await Timer(2, "ns")
     dut.input_0_in.value = LogicArray.from_signed(4, 4)
 
     await Timer(8, "ns")
-    assert dut.output_0_out.value == LogicArray.from_signed(20, 7)
+    # 4 * (6 + 4) / 8 wraps to -1, encoded as -64.
+    assert dut.output_0_out.value == LogicArray.from_signed(-64, 7)

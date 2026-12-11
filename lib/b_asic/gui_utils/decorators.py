@@ -3,6 +3,7 @@ B-ASIC GUI Decorators Module.
 """
 
 from functools import wraps
+from inspect import isfunction
 from traceback import format_exc
 
 from qtpy.QtWidgets import QErrorMessage
@@ -23,9 +24,9 @@ def handle_error(fn):
 
 def decorate_class(decorator):
     def decorate(cls):
-        for attr in cls.__dict__:
-            if callable(getattr(cls, attr)):
-                setattr(cls, attr, decorator(getattr(cls, attr)))
+        for attr, value in vars(cls).items():
+            if isfunction(value):
+                setattr(cls, attr, decorator(value))
         return cls
 
     return decorate

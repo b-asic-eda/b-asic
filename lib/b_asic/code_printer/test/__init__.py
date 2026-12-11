@@ -27,9 +27,11 @@ def get_runner():
         from cocotb_tools.runner import get_runner  # noqa: PLC0415
 
         sim = os.getenv("SIM", "ghdl")
-        runner = get_runner(sim)
+        if sim == "yavs":
+            from b_asic.tb_printer.cocotb.yavs_runner import YavsRunner  # noqa: PLC0415
 
-        # Return the real decorator if available
+            return YavsRunner()
+        runner = get_runner(sim)
     except ImportError:
         pytest.skip("cocotb is not available")
     except ValueError as e:

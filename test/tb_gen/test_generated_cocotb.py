@@ -18,13 +18,13 @@ from b_asic.tb_printer import CocotbPrinter
 @pytest.fixture(scope="module")
 def hdl_simulator():
     requested = os.environ.get("SIM") or None
-    supported = ("ghdl", "nvc")
+    supported = ("ghdl", "nvc", "yavs")
     if requested is not None and requested not in supported:
         pytest.skip(f"Generated cocotb testbenches do not support SIM={requested}")
     candidates = (requested, *supported) if requested else supported
     simulator = next((name for name in candidates if shutil.which(name)), None)
     if simulator is None:
-        pytest.skip("GHDL or NVC simulator not available")
+        pytest.skip("GHDL, NVC, or YAVS simulator not available")
     pytest.importorskip("cocotb_tools.runner")
     return simulator
 

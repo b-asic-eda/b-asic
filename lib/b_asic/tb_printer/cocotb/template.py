@@ -13,7 +13,12 @@ from cocotb_tools.runner import get_runner
 
 
 def test_start():
-    runner = get_runner(SIMULATOR)
+    if SIMULATOR == "yavs":
+        from yavs_runner import YavsRunner  # noqa: PLC0415
+
+        runner = YavsRunner()
+    else:
+        runner = get_runner(SIMULATOR)
     runner.build(sources=SOURCES, hdl_toplevel=ENTITY_NAME)
     runner.test(hdl_toplevel=ENTITY_NAME, test_module="tb", waves=WAVES, gui=GUI)
 

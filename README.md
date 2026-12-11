@@ -11,7 +11,7 @@ It provides a path from algorithm to RTL code while giving the designer full con
 
 ## Installation
 
-B-ASIC requires Python 3.12 or newer. Install the current source version with:
+B-ASIC requires Python 3.12 or newer. Python 3.15 is not yet supported as all dependencies are not supported. Install the current source version with:
 
 ```bash
 python -m pip install git+https://github.com/b-asic-eda/b-asic.git

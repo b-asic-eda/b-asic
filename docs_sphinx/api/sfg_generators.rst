@@ -285,7 +285,7 @@ matching ``numpy.correlate(..., mode="full")``.
 All three generators accept ``mem=True`` to use memory read/write ports.
 
 Kalman filters and smoothers
-===========================
+============================
 
 The Kalman generators produce real-valued arithmetic graphs for one time step.
 The caller supplies the previous state and covariance and carries the returned

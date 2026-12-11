@@ -1,7 +1,7 @@
 """
-=============================
+==============================
 Simulating a multi-rate filter
-=============================
+==============================
 
 Build a rational sample-rate converter using Expansion and Compression around
 an FIR filter. Simulation handles the rate changes without modifying this SFG.

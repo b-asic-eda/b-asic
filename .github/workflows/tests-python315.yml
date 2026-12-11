@@ -1,0 +1,53 @@
+name: Python 3.15 compatibility
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Python 3.15 with OR-Tools 9.15 from source
+    runs-on: ubuntu-latest
+    env:
+      QT_API: pyqt6
+      PYTEST_QT_API: pyqt6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+          allow-prereleases: true
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build swig clang graphviz xvfb xdg-utils libxcb-cursor-dev libegl1
+          python -m pip install --upgrade pip setuptools wheel
+      - name: Build and install OR-Tools 9.15 for Python 3.15
+        working-directory: ${{ runner.temp }}
+        run: |
+          git clone --branch v9.15 --single-branch https://github.com/google/or-tools.git
+          # Skip the unused SCIP backend: its bundled tinycthread conflicts with the runner's pthread headers.
+          cmake -S or-tools -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_PYTHON=ON \
+            -DUSE_SCIP=OFF \
+            -DPython3_EXECUTABLE="$(command -v python)" \
+            -DBUILD_TESTING=OFF -DBUILD_VENV=OFF
+          cmake --build build --target python_package --parallel 2
+          python -m pip install build/python/dist/ortools-*.whl
+      - name: Install B-ASIC
+        run: python -m pip install '.[test,llvm,symbolic,pyqt6]'
+      - name: Test with pytest
+        run: python -m pytest --color=yes --durations=10 test

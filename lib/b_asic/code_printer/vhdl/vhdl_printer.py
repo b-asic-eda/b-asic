@@ -54,8 +54,8 @@ class VhdlPrinter(Printer):
     ----------
     dt : :class:`~b_asic.data_type.DataType`
         Data type configuration used for generated VHDL. Fixed-point inputs
-        are aligned to the computation's binary point before quantization and
-        overflow handling. A fixed-point output may not have more total bits
+        are extended exactly: neither integer nor fractional width may be
+        reduced on Input or MemoryRead. A fixed-point output may not have more total bits
         or more fractional bits than the computation format.
     vhdl_2008 : bool, default: False
         Enable VHDL-2008 specific output where applicable.
@@ -1579,6 +1579,11 @@ class VhdlPrinter(Printer):
         """Align packed I/O words before quantizing or discarding guard bits."""
         dt = self._dt
         source_wl, target_wl = (dt.wl, dt.output_wl) if output else (dt.input_wl, dt.wl)
+        if not output and (source_wl[0] > target_wl[0] or source_wl[1] > target_wl[1]):
+            raise ValueError(
+                f"Fixed-point input word length {source_wl} cannot exceed the integer "
+                f"or fractional width of the computation format {target_wl}"
+            )
         if output and (sum(target_wl) > sum(source_wl) or target_wl[1] > source_wl[1]):
             raise ValueError(
                 f"Fixed-point output word length {target_wl} cannot exceed the total "
@@ -1612,12 +1617,15 @@ class VhdlPrinter(Printer):
                 if aligned_wl[0] > source_wl[0]:
                     value = f"resize({value}, {sum(aligned_wl)})"
                 common.write(code, 1, f"{name} <= {value};")
-            decl, body = self._print_word_cast(
-                aligned_wl, target_wl, "io", raw_type, **kwargs
-            )
-            declarations.write(decl)
-            code.write(body)
-            words = [f"std_logic_vector(res_overflow_io{part})" for part in parts]
+            if output:
+                decl, body = self._print_word_cast(
+                    aligned_wl, target_wl, "io", raw_type, **kwargs
+                )
+                declarations.write(decl)
+                code.write(body)
+                words = [f"std_logic_vector(res_overflow_io{part})" for part in parts]
+            else:
+                words = [f"std_logic_vector(res_arith_io{part})" for part in parts]
         if output:
             for part, word in zip(parts, words, strict=True):
                 common.write(code, 1, f"p_0_out{part} <= {word};")

@@ -27,7 +27,7 @@ Pass strategy-specific options through ``strat_params``. For example,
 configures ``greedy_graph_color``. The supplied dictionary is not modified.
 
 Long-lived memory variables
---------------------------
+---------------------------
 
 Variables with lifetimes longer than the schedule period are preserved by
 default. The assigner repeats their memory accesses over the smallest integer

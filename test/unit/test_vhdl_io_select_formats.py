@@ -50,11 +50,11 @@ def write_pe(tmp_path, printer, pe):
             [(192, 192), (255, 255)],
         ),
         # Drop two fractional bits towards zero, then wrap to four signed bits.
-        ((4, 4), (2, 2), (2, 2), True, OverflowMode.WRAPPING, [(-7, -1), (36, -7)]),
+        ((4, 4), (4, 4), (2, 2), True, OverflowMode.WRAPPING, [(-7, -1), (36, -7)]),
         # Exercise both saturation rails beyond the VHDL integer range.
         (
             (42, 0),
-            (40, 0),
+            (42, 0),
             (36, 0),
             True,
             OverflowMode.SATURATION,
@@ -62,7 +62,7 @@ def write_pe(tmp_path, printer, pe):
         ),
         (
             (34, 0),
-            (32, 0),
+            (34, 0),
             (32, 0),
             False,
             OverflowMode.SATURATION,
@@ -137,6 +137,15 @@ begin
 end;
 """,
     )
+
+
+@pytest.mark.parametrize("operation", [Input, MemoryRead])
+@pytest.mark.parametrize("input_wl", [(3, 6), (1, 8), (3, 8)])
+def test_fixed_point_input_rejects_narrowing(operation, input_wl):
+    printer = VhdlPrinter(DataType((2, 7), input_wl=input_wl))
+    reader = operation()
+    with pytest.raises(ValueError, match="Fixed-point input word length"):
+        printer.print_ProcessingElement(make_pe([(0, reader)], "reader"))
 
 
 @pytest.mark.parametrize("output_wl", [(2, 9), (4, 7), (1, 8)])
