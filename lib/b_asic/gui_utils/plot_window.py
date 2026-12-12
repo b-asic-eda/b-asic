@@ -22,6 +22,7 @@ from qtpy.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -75,19 +76,24 @@ def _signal_names(name):
     return {name, *(name + suffix for suffix in ("_re", "_im", "_mag", "_ang"))}
 
 
-def _operation_labels(sfg: SFG | None) -> dict[str, str]:
-    """Map named operations' result keys to labels that include their IDs."""
+def _operation_metadata(sfg: SFG | None) -> tuple[dict[str, str], dict[str, str]]:
+    """Map result keys to display labels and filter categories."""
     if sfg is None:
-        return {}
+        return {}, {}
 
     from b_asic.sfg import SFG  # noqa: PLC0415
+    from b_asic.special_operations import Input, Output  # noqa: PLC0415
+    from b_asic.utility_operations import Probe  # noqa: PLC0415
 
     labels = {}
+    categories = {}
     pending = [(sfg, "")]
     while pending:
         graph, prefix = pending.pop()
         for operation in graph.operations:
             graph_id = prefix + operation.graph_id
+            if isinstance(operation, (Input, Output, Probe)):
+                categories[graph_id] = operation.type_name()
             if operation.name:
                 if operation.output_count > 1:
                     for port in operation.outputs:
@@ -98,9 +104,10 @@ def _operation_labels(sfg: SFG | None) -> dict[str, str]:
             if isinstance(operation, SFG):
                 pending.append((operation, graph_id + "."))
     for index, output in enumerate(sfg.output_operations):
+        categories[str(index)] = "out"
         if output.graph_id in labels:
             labels[str(index)] = labels[output.graph_id]
-    return labels
+    return labels, categories
 
 
 def _trace_color(color_index: int) -> str:
@@ -331,7 +338,8 @@ class PlotWindow(QWidget):
         self._frequency_results = {}
         self._lines = {}
 
-        node_labels = _operation_labels(sfg)
+        node_labels, categories = _operation_metadata(sfg)
+        self._source_categories = {}
         display_names = {
             key: node_labels.get(
                 key, f"out{key}" if re.fullmatch(r"[0-9]+", key) else key
@@ -351,6 +359,15 @@ class PlotWindow(QWidget):
         initially_checked = []
         trace_order = []
         for key, result in sim_result.items():
+            category = categories.get(key, "internal")
+            if sfg is None:
+                # Without a graph, use the standard simulator result keys.
+                match = re.fullmatch(r"(in|out|probe)[0-9]+", key.rsplit(".", 1)[-1])
+                if match:
+                    category = match[1]
+                elif re.fullmatch(r"[0-9]+", key):
+                    category = "out"
+            self._source_categories[display_names[key]] = category
             if re.fullmatch("in[0-9]+", key):
                 priority = 0
             elif re.fullmatch("(?:out)?[0-9]+", key):
@@ -389,12 +406,46 @@ class PlotWindow(QWidget):
         plotlayout.addWidget(self._toolbar)
         plotlayout.addWidget(self._plot_canvas)
 
+        self._name_filter = QLineEdit()
+        self._name_filter.setPlaceholderText("Filter values by name")
+        self._name_filter.setAccessibleName("Filter values by name")
+        self._name_filter.textChanged.connect(self._filter_values)
+        listlayout.addWidget(self._name_filter)
+
+        filter_layout = QGridLayout()
+        self._category_filters = {}
+        filter_types = (
+            ("probe", "Probes"),
+            ("in", "Inputs"),
+            ("out", "Outputs"),
+            ("internal", "Internal nodes"),
+        )
+        for index, (category, label) in enumerate(filter_types):
+            checkbox = QCheckBox(label)
+            checkbox.setChecked(True)
+            checkbox.toggled.connect(self._filter_values)
+            self._category_filters[category] = checkbox
+            filter_layout.addWidget(checkbox, index // 2, index % 2)
+        listlayout.addLayout(filter_layout)
+        self._show_all_button = QPushButton("Show all")
+        self._show_all_button.setToolTip(
+            "Show all values without changing trace selection."
+        )
+        self._show_all_button.clicked.connect(self._show_all_values)
+        listlayout.addWidget(self._show_all_button)
+
         hlayout = QHBoxLayout()
         self._button_all = QPushButton(get_icon("all"), "&All")
-        self._button_all.clicked.connect(self._button_all_click)
+        self._button_all.setToolTip("Select all listed values")
+        self._button_all.clicked.connect(
+            lambda: self._set_listed_check_state(Qt.CheckState.Checked)
+        )
         hlayout.addWidget(self._button_all)
         self._button_none = QPushButton(get_icon("none"), "&None")
-        self._button_none.clicked.connect(self._button_none_click)
+        self._button_none.setToolTip("Deselect all listed values")
+        self._button_none.clicked.connect(
+            lambda: self._set_listed_check_state(Qt.CheckState.Unchecked)
+        )
         hlayout.addWidget(self._button_none)
         listlayout.addLayout(hlayout)
 
@@ -488,6 +539,31 @@ class PlotWindow(QWidget):
                 self._checklist.addItem(item)
         finally:
             self._checklist.blockSignals(blocked)
+        self._filter_values()
+
+    def _filter_values(self) -> None:
+        query = self._name_filter.text().strip().casefold()
+        categories = {
+            key
+            for key, checkbox in self._category_filters.items()
+            if checkbox.isChecked()
+        }
+        for row in range(self._checklist.count()):
+            item = self._checklist.item(row)
+            name = item.text()
+            category = self._source_categories.get(
+                self._trace_sources[name], "internal"
+            )
+            item.setHidden(category not in categories or query not in name.casefold())
+        self._show_all_button.setEnabled(
+            bool(self._name_filter.text())
+            or len(categories) != len(self._category_filters)
+        )
+
+    def _show_all_values(self) -> None:
+        self._name_filter.clear()
+        for checkbox in self._category_filters.values():
+            checkbox.setChecked(True)
 
     def _reserved_names(self, exclude=None) -> set[str]:
         names = set(self._raw_results) | set(self._results)
@@ -685,10 +761,12 @@ class PlotWindow(QWidget):
         axes.set_ylim(ylim, auto=None)
         self._update_legend()
 
-    def _button_all_click(self, event) -> None:
+    def _set_listed_check_state(self, state: Qt.CheckState) -> None:
         self._auto_redraw = False
-        for x in range(self._checklist.count()):
-            self._checklist.item(x).setCheckState(Qt.CheckState.Checked)
+        for row in range(self._checklist.count()):
+            item = self._checklist.item(row)
+            if not item.isHidden():
+                item.setCheckState(state)
         self._auto_redraw = True
         self._update_legend()
 
@@ -715,13 +793,6 @@ class PlotWindow(QWidget):
             self._legends.append(legend)
         self._legend = self._legends[0] if self._legends else None
         self._plot_canvas.draw()
-
-    def _button_none_click(self, event) -> None:
-        self._auto_redraw = False
-        for x in range(self._checklist.count()):
-            self._checklist.item(x).setCheckState(Qt.CheckState.Unchecked)
-        self._auto_redraw = True
-        self._update_legend()
 
     def _item_change(self, listitem) -> None:
         key = listitem.text()
