@@ -41,7 +41,7 @@ public:
 	void clear_state();
 
 private:
-	void set_double_input(std::size_t index, input_provider_type input_provider);
+	void replace_inputs(input_replacements const& replacements);
 	std::unique_ptr<finite_backend> m_finite{};
 	simulation_code m_code;
 	std::vector<input_function_type> m_input_functions;
@@ -49,7 +49,7 @@ private:
 	std::vector<std::size_t> m_output_samples;
 	trace_plan m_traces{};
 	std::vector<number> m_delays{};
-	std::optional<iteration_type> m_input_length{};
+	std::vector<std::optional<iteration_type>> m_input_lengths;
 	iteration_type m_iteration = 0;
 	std::size_t m_saved_periods = 0;
 	std::vector<std::vector<number>> m_results{};

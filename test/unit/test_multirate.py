@@ -328,6 +328,44 @@ def test_complete_periods_and_matching_input_durations_required(simulator):
 
 
 @pytest.mark.parametrize("simulator", [Simulation, FastSimulation])
+@pytest.mark.parametrize("data_type", [None, DataType(wl=(8, 0))])
+def test_replacing_only_finite_input_changes_run_limit(simulator, data_type):
+    source = Input()
+    sim = simulator(SFG(source, Output(source)), [[1, 2]], data_type=data_type)
+    assert sim.step() == [1]
+    sim.set_input(0, [10, 20, 30])
+    assert sim.run() == [30]
+    np.testing.assert_array_equal(sim.results["out0"], [1, 20, 30])
+
+    sim.set_input(0, lambda n: n)
+    with pytest.raises(IndexError, match="unlimited"):
+        sim.run()
+    assert sim.step() == [3]
+    sim.set_input(0, [])
+    assert sim.run() == []
+    assert sim.iteration == 4
+
+
+@pytest.mark.parametrize("simulator", [Simulation, FastSimulation])
+@pytest.mark.parametrize("data_type", [None, DataType(wl=(8, 0))])
+def test_replacing_multirate_inputs_is_atomic(simulator, data_type):
+    first, second = Input(), Input()
+    graph = SFG([first, second], Output(Compression(2, first) + second))
+    sim = simulator(graph, [[1, 2, 3, 4], [10, 20]], data_type=data_type)
+    with pytest.raises(ValueError, match="Inconsistent input length"):
+        sim.set_inputs([[9, 9, 9, 9], [10]])
+    assert sim.step() == [11]
+
+    sim.set_inputs([[1, 2, 3, 4, 5, 6], [10, 20, 30]])
+    sim.set_inputs([None, 1])
+    assert sim.run() == [6]
+    assert sim.iteration == 3
+    sim.set_input(0, 0)
+    with pytest.raises(IndexError, match="unlimited"):
+        sim.run()
+
+
+@pytest.mark.parametrize("simulator", [Simulation, FastSimulation])
 def test_incremental_execution_clear_results_and_clear_state(simulator):
     source = Input()
     graph = SFG(source, Output(Compression(2, Delay(source))))

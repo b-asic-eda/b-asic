@@ -644,6 +644,8 @@ struct finite_backend::implementation final {
 	implementation(nb::object type, std::size_t count)
 		: math(std::move(type))
 		, inputs(count, [this](auto) { return math.zero(); }) {}
+
+	std::function<value(std::uint32_t)> prepare_input(nb::handle provider);
 };
 
 finite_backend::finite_backend(nb::object type, std::size_t count)
@@ -683,26 +685,32 @@ std::optional<std::size_t> finite_backend::input_length(nb::handle provider) con
 	return nb::len(provider);
 }
 
-void finite_backend::set_input(std::size_t index, nb::handle provider) {
-	auto* const state = m_impl.get();
-	auto const context = floating_context(state->math.apy, state->math.fixed);
+std::function<value(std::uint32_t)> finite_backend::implementation::prepare_input(nb::handle provider) {
 	if (PyCallable_Check(provider.ptr())) {
-		state->inputs[index] = [state, function = nb::borrow<nb::object>(provider)](auto n) {
-			return state->math.from_python(function(n));
+		return [this, function = nb::borrow<nb::object>(provider)](auto n) {
+			return math.from_python(function(n));
 		};
-	} else if (state->math.scalar(provider)) {
-		auto const v = state->math.from_python(provider);
-		state->inputs[index] = [v](auto) {
+	} else if (math.scalar(provider)) {
+		return [v = math.from_python(provider)](auto) {
 			return v;
 		};
 	} else {
 		auto values = std::vector<value>{};
 		for (auto const v : provider)
-			values.push_back(state->math.from_python(v));
-		state->inputs[index] = [values = std::move(values)](auto n) {
+			values.push_back(math.from_python(v));
+		return [values = std::move(values)](auto n) {
 			return values.at(n);
 		};
 	}
+}
+
+void finite_backend::set_inputs(input_replacements const& replacements) {
+	auto const context = floating_context(m_impl->math.apy, m_impl->math.fixed);
+	decltype(m_impl->inputs) prepared;
+	for (auto const& replacement : replacements)
+		prepared.push_back(m_impl->prepare_input(replacement.second));
+	for (std::size_t i = 0; i < replacements.size(); ++i)
+		m_impl->inputs[replacements[i].first] = std::move(prepared[i]);
 }
 
 void finite_backend::step(simulation_code const& code, std::uint32_t iteration, std::vector<std::size_t> const& samples, bool save_results,
