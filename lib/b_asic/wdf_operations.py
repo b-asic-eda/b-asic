@@ -154,11 +154,7 @@ class SymmetricTwoportAdaptor(_Adaptor):
 
     def evaluate(self, a, b, data_type=None) -> Num:
         tmp = self.value * (b - a)
-        res = b + tmp, a + tmp
-        return (
-            self._cast_to_data_type(res[0], data_type),
-            self._cast_to_data_type(res[1], data_type),
-        )
+        return b + tmp, a + tmp
 
     @property
     def value(self) -> Num:
@@ -262,10 +258,7 @@ class SeriesTwoportAdaptor(_Adaptor):
         t = val * s
         y0 = a - t
         y1 = -(s + y0)
-        return (
-            self._cast_to_data_type(y0, data_type),
-            self._cast_to_data_type(y1, data_type),
-        )
+        return y0, y1
 
     def _arithmetic_outputs(self, inputs, zeros, unused):
         a, b = inputs
@@ -367,10 +360,7 @@ class ParallelTwoportAdaptor(_Adaptor):
         t = val * s
         y1 = b - t
         y0 = y1 + s
-        return (
-            self._cast_to_data_type(y0, data_type),
-            self._cast_to_data_type(y1, data_type),
-        )
+        return y0, y1
 
     def _arithmetic_outputs(self, inputs, zeros, unused):
         a, b = inputs
@@ -469,11 +459,7 @@ class SeriesThreeportAdaptor(_Adaptor):
         y0 = a - val0 * s
         y1 = b - val1 * s
         y2 = -(y0 + y1 + s)
-        return (
-            self._cast_to_data_type(y0, data_type),
-            self._cast_to_data_type(y1, data_type),
-            self._cast_to_data_type(y2, data_type),
-        )
+        return y0, y1, y2
 
     def _arithmetic_outputs(self, inputs, zeros, unused):
         a, b, c = inputs
@@ -563,11 +549,7 @@ class ReflectionFreeSeriesThreeportAdaptor(_Adaptor):
         y1 = -s
         y0 = a - self.value * (b + s)
         y2 = -(y0 + b)
-        return (
-            self._cast_to_data_type(y0, data_type),
-            self._cast_to_data_type(y1, data_type),
-            self._cast_to_data_type(y2, data_type),
-        )
+        return y0, y1, y2
 
     def _arithmetic_outputs(self, inputs, zeros, unused):
         a, b, c = inputs
@@ -669,11 +651,7 @@ class ParallelThreePortAdaptor(_Adaptor):
         difference0 = c - a
         difference1 = c - b
         y2 = c - val0 * difference0 - val1 * difference1
-        return (
-            self._cast_to_data_type(y2 + difference0, data_type),
-            self._cast_to_data_type(y2 + difference1, data_type),
-            self._cast_to_data_type(y2, data_type),
-        )
+        return y2 + difference0, y2 + difference1, y2
 
     def _arithmetic_outputs(self, inputs, zeros, unused):
         a, b, c = inputs
@@ -757,11 +735,7 @@ class ReflectionFreeParallelThreePortAdaptor(_Adaptor):
     def evaluate(self, a, b, c, data_type=None):
         product = self.value * (a - c)
         y1 = c + product
-        return (
-            self._cast_to_data_type(y1 + b - a, data_type),
-            self._cast_to_data_type(y1, data_type),
-            self._cast_to_data_type(b + product, data_type),
-        )
+        return y1 + b - a, y1, b + product
 
     def _arithmetic_outputs(self, inputs, zeros, unused):
         a, b, c = inputs

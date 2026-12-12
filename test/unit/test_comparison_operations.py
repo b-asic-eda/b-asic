@@ -51,8 +51,8 @@ def test_real_valued_and_parameter():
 
 @pytest.mark.parametrize("value", [0, 1.5, -2.5])
 def test_fixed_point(value):
-    result = ReplaceZero(3.25).evaluate(
-        apy.fx(value, 4, 4), data_type=DataType(wl=(4, 4))
+    result = ReplaceZero(3.25).evaluate_output(
+        0, [apy.fx(value, 4, 4)], data_type=DataType(wl=(4, 4))
     )
     assert isinstance(result, apy.APyFixed)
     assert float(result) == (3.25 if value == 0 else value)

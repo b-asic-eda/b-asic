@@ -67,7 +67,7 @@ class Input(_RealValuedOperation):
         return TypeName("in")
 
     def evaluate(self, data_type=None) -> Num:
-        return self._cast_to_data_type(self._value, data_type)
+        return self._value
 
     @property
     def latency(self) -> int:
@@ -375,13 +375,9 @@ class Delay(AbstractOperation):
         return inputs[0]
 
     def evaluate(self, a, data_type, delays=None) -> Num:
-        if data_type and data_type.is_complex:
-            self.initial_value = complex(self.initial_value)
         if delays is not None:
-            res = delays.get(self.graph_id, self.param("initial_value"))
-        else:
-            res = self.param("initial_value")
-        return self._cast_to_data_type(res, data_type)
+            return delays.get(self.graph_id, self.initial_value)
+        return self.initial_value
 
     def current_output(
         self, index: int, delays: DelayMap | None = None, prefix: str = ""

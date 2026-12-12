@@ -1,5 +1,6 @@
 """Rate-changing graphs, phase normalization, and native-rate simulation traces."""
 
+import apytypes as apy
 import numpy as np
 import pytest
 
@@ -16,7 +17,7 @@ from b_asic import (
     Schedule,
     Sink,
 )
-from b_asic.data_type import DataType
+from b_asic.data_type import DataType, NumRepresentation
 from b_asic.save_load_structure import sfg_to_python
 from b_asic.sfg_generators import fir
 from b_asic.simulation import Simulation
@@ -356,6 +357,41 @@ def test_finite_word_length_expansion():
         0.5,
         0,
     ]
+
+
+@pytest.mark.parametrize("phase", [0, 1])
+@pytest.mark.parametrize(
+    ("literal", "data_type", "convert"),
+    [
+        (apy.fx(0.375, 4, 17), DataType(wl=(2, 4)), apy.fx),
+        (apy.fp(0.375, 8, 23), DataType(wl=(2, 4)), apy.fx),
+        (
+            apy.fp(0.375, 8, 23),
+            DataType(wl=(5, 10), num_repr=NumRepresentation.FLOATING_POINT),
+            apy.fp,
+        ),
+    ],
+)
+def test_constant_formats_and_aliased_phase_storage(phase, literal, data_type, convert):
+    coefficient = Constant(literal)
+    expanded = Expansion(2, coefficient, phase=phase)
+    graph = SFG([], [Output(expanded)])
+    sim = Simulation(graph, data_type=data_type)
+    sim.step()
+    sim.run_for(4, save_results=False)
+    sim.run_for(3)
+
+    snapshot = sim.results
+    expected = [0, 0]
+    expected[phase] = 0.375
+    assert snapshot["c0"].is_identical(apy.full((4,), literal))
+    assert snapshot["out0"].is_identical(convert(expected * 4, *data_type.wl))
+    assert sim._traces["out0"] is sim._traces["expand0"]
+    snapshot["expand0"][phase] = convert(0, *data_type.wl)
+    assert snapshot["out0"].is_identical(sim.results["expand0"])
+    sim.clear_results()
+    sim.step()
+    assert sim.results["out0"].is_identical(convert(expected, *data_type.wl))
 
 
 def test_primitive_wrapping_and_single_rate_normalization():

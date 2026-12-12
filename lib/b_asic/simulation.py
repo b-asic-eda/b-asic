@@ -4,27 +4,87 @@ B-ASIC Simulation Module.
 Contains a class for simulating the result of an SFG given a set of input values.
 """
 
-from collections import defaultdict
-from collections.abc import Callable, Mapping, MutableMapping, MutableSequence, Sequence
+from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from graphlib import CycleError, TopologicalSorter
 from numbers import Number
 from typing import NamedTuple
 
 import apytypes as apy
 import numpy as np
+from apytypes.typing import APyArray, APyScalar
 
-from b_asic.data_type import DataType, NumRepresentation
-from b_asic.operation import MutableDelayMap, Operation, ResultKey
+from b_asic.core_operations import Constant
+from b_asic.data_type import DataType
+from b_asic.operation import AbstractOperation, MutableDelayMap, Operation, ResultKey
 from b_asic.port import InputPort
 from b_asic.sfg import SFG
 from b_asic.special_operations import Delay
 from b_asic.types import Num
 from b_asic.utility_operations import Probe
 
-ResultArrayMap = Mapping[ResultKey, Sequence[Num]]
-MutableResultArrayMap = MutableMapping[ResultKey, MutableSequence[Num]]
+ResultArray = np.ndarray | APyArray
+ResultArrayMap = Mapping[ResultKey, ResultArray]
+MutableResultArrayMap = MutableMapping[ResultKey, ResultArray]
 InputFunction = Callable[[int], Num]
 InputProvider = Num | Sequence[Num] | InputFunction
+_ScalarEvaluation = Callable[[dict[ResultKey, Num]], Num]
+_BUILTIN_OPERATION_MODULES = frozenset(
+    {
+        "b_asic.comparison_operations",
+        "b_asic.core_operations",
+        "b_asic.fft_operations",
+        "b_asic.special_operations",
+        "b_asic.utility_operations",
+        "b_asic.wdf_operations",
+    }
+)
+_SCALARS = (
+    int,
+    float,
+    complex,
+    apy.APyFixed,
+    apy.APyCFixed,
+    apy.APyFloat,
+    apy.APyCFloat,
+    Number,
+)
+
+
+def _match_trace_format(trace: APyArray, value: Num) -> tuple[ResultArray, Num]:
+    """Widen a trace when phases or samples have different numeric formats."""
+    if isinstance(trace, (apy.APyFixedArray, apy.APyCFixedArray)) and isinstance(
+        value, (apy.APyFixed, apy.APyCFixed)
+    ):
+        widths = (
+            max(trace.int_bits, value.int_bits),
+            max(trace.frac_bits, value.frac_bits),
+        )
+        if (trace.int_bits, trace.frac_bits) != widths:
+            trace = trace.cast(int_bits=widths[0], frac_bits=widths[1])
+        if (value.int_bits, value.frac_bits) != widths:
+            value = value.cast(int_bits=widths[0], frac_bits=widths[1])
+        if isinstance(trace, apy.APyFixedArray) and isinstance(value, apy.APyCFixed):
+            trace = apy.fx(trace, *widths, force_complex=True)
+        elif isinstance(trace, apy.APyCFixedArray) and isinstance(value, apy.APyFixed):
+            value = apy.fx(value, *widths, force_complex=True)
+    elif (
+        isinstance(trace, (apy.APyFloatArray, apy.APyCFloatArray))
+        and isinstance(value, (apy.APyFloat, apy.APyCFloat))
+        and (trace.exp_bits, trace.man_bits, trace.bias)
+        == (value.exp_bits, value.man_bits, value.bias)
+    ):
+        if isinstance(trace, apy.APyFloatArray) and isinstance(value, apy.APyCFloat):
+            trace = apy.fp(
+                trace, trace.exp_bits, trace.man_bits, trace.bias, force_complex=True
+            )
+        elif isinstance(trace, apy.APyCFloatArray) and isinstance(value, apy.APyFloat):
+            value = apy.fp(
+                value, value.exp_bits, value.man_bits, value.bias, force_complex=True
+            )
+    else:
+        # Incompatible formats cannot share an APy array without changing values.
+        trace = np.fromiter(trace, dtype=object, count=len(trace))
+    return trace, value
 
 
 class _EvaluationStep(NamedTuple):
@@ -33,6 +93,121 @@ class _EvaluationStep(NamedTuple):
     index: int
     input_keys: tuple[ResultKey, ...]
     prefix: str
+    evaluate_scalar: _ScalarEvaluation | None
+
+
+def _bind_inputs(
+    evaluate: Callable[..., Num],
+    keys: tuple[ResultKey, ...],
+    data_type: DataType | None,
+) -> _ScalarEvaluation:
+    """Bind the argument positions once; avoid building an input list per sample."""
+    match keys:
+        case ():
+            return lambda _: evaluate(data_type=data_type)
+        case (a,):
+            return lambda results: evaluate(results[a], data_type=data_type)
+        case (a, b):
+            return lambda results: evaluate(results[a], results[b], data_type=data_type)
+        case (a, b, c):
+            return lambda results: evaluate(
+                results[a], results[b], results[c], data_type=data_type
+            )
+        case _:
+            return lambda results: evaluate(
+                *(results[key] for key in keys), data_type=data_type
+            )
+
+
+def _bind_scalar_evaluation(
+    op: Operation, keys: tuple[ResultKey, ...], data_type: DataType | None
+) -> _ScalarEvaluation | None:
+    # Custom classes (including subclasses of built-ins) retain their evaluator.
+    if (
+        type(op).__module__ not in _BUILTIN_OPERATION_MODULES
+        or not isinstance(op, AbstractOperation)
+        or isinstance(op, Delay)
+        or op.output_count != 1
+        or getattr(op.evaluate_output, "__func__", None)
+        is not AbstractOperation.evaluate_output
+    ):
+        return None
+
+    evaluate = _bind_inputs(op.evaluate, keys, data_type)
+    cast_output = (
+        op._cast_to_data_type
+        if data_type is not None and op._quantize_outputs
+        else None
+    )
+
+    def evaluate_scalar(results: dict[ResultKey, Num]) -> Num:
+        value = evaluate(results)
+        if not isinstance(value, _SCALARS):
+            # Retain singleton-sequence handling and diagnostics, including for
+            # values supplied to an Input by a user callable.
+            value = op._normalize_evaluated_outputs(value)[0]
+        return cast_output(value, data_type) if cast_output is not None else value
+
+    return evaluate_scalar
+
+
+class _Trace:
+    """One buffer shared by result keys with the same ordered phase sources."""
+
+    def __init__(
+        self, phases: tuple[ResultKey, ...], constants: Mapping[ResultKey, Constant]
+    ):
+        self.rate = len(phases)
+        self.constant_phases = [
+            (i, constants[key], key) for i, key in enumerate(phases) if key in constants
+        ]
+        self.dynamic_phases = [
+            (i, key) for i, key in enumerate(phases) if key not in constants
+        ]
+        self.first_source = (
+            self.dynamic_phases[0][1] if self.dynamic_phases else phases[0]
+        )
+        self.buffer: ResultArray | None = None
+        self.direct_type: type | None = None
+
+    def reserve(self, sample: Num, start: int, stop: int) -> None:
+        """Allocate for the whole run, with amortized growth for repeated steps."""
+        old = self.buffer
+        if old is not None and len(old) >= stop:
+            return
+        size = stop if old is None else max(stop, 2 * len(old))
+        if old is not None:
+            sample = old[0]
+        if isinstance(old, np.ndarray):
+            self.buffer = np.empty(size, dtype=old.dtype)
+        elif isinstance(sample, APyScalar):
+            self.buffer = apy.full((size,), sample)
+        else:
+            self.buffer = np.empty(size, dtype=np.asarray(sample).dtype)
+        if old is not None and start:
+            self.buffer[:start] = old[:start]
+
+    def write_checked(self, index: int | slice, value: Num, finite: bool) -> None:
+        """Handle a new scalar type without attempting a mismatched assignment."""
+        buf = self.buffer
+        assert buf is not None
+        self.direct_type = None
+        if isinstance(buf, APyArray):
+            original = value
+            buf, value = _match_trace_format(buf, value)
+            if finite and value is original and isinstance(buf, APyArray):
+                # Operation outputs already have the simulation word length.
+                self.direct_type = type(value)
+        else:
+            dtype = np.asarray(value).dtype
+            if buf.dtype != dtype:
+                common = np.promote_types(buf.dtype, dtype)
+                if common != buf.dtype:
+                    buf = buf.astype(common)
+            if dtype == buf.dtype and (type(value) is not int or dtype == np.int64):
+                self.direct_type = type(value)
+        buf[index] = value
+        self.buffer = buf
 
 
 class Simulation:
@@ -66,7 +241,6 @@ class Simulation:
     """
 
     _sfg: SFG
-    _results: MutableResultArrayMap
     _delays: MutableDelayMap
     _iteration: int
     _input_functions: list[InputFunction]
@@ -85,7 +259,7 @@ class Simulation:
 
         # Copy the SFG to make sure it's not modified from the outside.
         self._sfg = sfg()
-        self._results = defaultdict(list)
+        self._saved_periods = 0
         self._delays = {}
         self._iteration = 0
         self._input_functions = [lambda _: 0 for _ in range(self._sfg.input_count)]
@@ -121,10 +295,50 @@ class Simulation:
                         self._input_functions[original](n * count + phase)
                     ),
                 )
-            return
-        self._evaluation_order, self._delay_updates, self._result_aliases = (
-            self._build_evaluation_order()
-        )
+            evaluator = self._rate_simulation
+            result_phases = self._rate_normalization.result_phases
+            constant_keys = self._rate_normalization.constant_keys
+        else:
+            self._evaluation_order, self._delay_updates, self._result_aliases = (
+                self._build_evaluation_order()
+            )
+            evaluator = self
+            result_phases = {step.key: (step.key,) for step in self._evaluation_order}
+            result_phases.update(
+                {key: (source,) for key, source in self._result_aliases.items()}
+            )
+            constant_keys = {
+                step.key
+                for step in self._evaluation_order
+                if isinstance(step.operation, Constant)
+            }
+
+        constants = {
+            step.key: step.operation
+            for step in evaluator._evaluation_order
+            if isinstance(step.operation, Constant)
+        }
+        canonical = {
+            key: tuple(evaluator._result_aliases.get(phase, phase) for phase in phases)
+            for key, phases in result_phases.items()
+        }
+        literal_phases = {canonical[key] for key in constant_keys}
+        traces = {
+            phases: _Trace(phases, constants)
+            for phases in dict.fromkeys(canonical.values())
+        }
+        self._traces = {key: traces[phases] for key, phases in canonical.items()}
+        self._trace_plan = [
+            (trace, phases in literal_phases) for phases, trace in traces.items()
+        ]
+        self._writes = [
+            (trace, key, trace.rate, offset)
+            for trace in traces.values()
+            for offset, key in trace.dynamic_phases
+        ]
+        self._output_keys = [
+            canonical[op.graph_id][-1] for op in self._sfg.output_operations
+        ]
 
     def _build_evaluation_order(
         self,
@@ -183,9 +397,6 @@ class Simulation:
             )
             for port in op.outputs:
                 key = op.key(port.index, op.graph_id)
-                steps_by_key[key] = _EvaluationStep(
-                    key, op, port.index, input_keys, op.graph_id
-                )
                 dependencies = (
                     ()
                     if isinstance(op, Delay)
@@ -193,6 +404,14 @@ class Simulation:
                         input_keys[index]
                         for index in op.inputs_required_for_output(port.index)
                     )
+                )
+                evaluate_scalar = (
+                    _bind_scalar_evaluation(op, input_keys, self._data_type)
+                    if dependencies == input_keys
+                    else None
+                )
+                steps_by_key[key] = _EvaluationStep(
+                    key, op, port.index, input_keys, op.graph_id, evaluate_scalar
                 )
                 sorter.add(key, *dependencies)
         try:
@@ -307,85 +526,98 @@ class Simulation:
         list[:data:`~b_asic.types.Num`]
             Output values of the last iteration, in SFG output order.
         """
-        if self._rate_simulation is not None:
-            return self._run_multirate_until(iteration, save_results)
-        results: dict[ResultKey, Num] = {}
+        evaluator = self._rate_simulation or self
+        start = self._iteration
+        stop = self._saved_periods + iteration - start
+        results = {}
         while self._iteration < iteration:
-            results = {}
-            # Fetch the input values for this iteration
-            input_values = [
-                self._input_functions[i](self._iteration)
-                for i in range(self._sfg.input_count)
-            ]
-
-            # Set the input operation outputs to the fetched input values
-            for i, input_op in enumerate(self._sfg.input_operations):
-                input_op.value = input_values[i]
-                self._evaluation_sfg.input_operations[i].value = input_values[i]
-
-            for step in self._evaluation_order:
-                # Evaluating one output normally also populates the other outputs.
-                if step.key in results:
-                    continue
-                op = step.operation
-                if isinstance(op, Delay):
-                    results[step.key] = op.evaluate(
-                        None,
-                        self._data_type,
-                        self._delays,
-                    )
-                else:
-                    # Only required inputs are guaranteed to be ready. A zero
-                    # placeholder cannot affect this output, but other outputs
-                    # from the same evaluation must not be cached yet.
-                    inputs_ready = all(key in results for key in step.input_keys)
-                    input_vals = [results.get(key, 0) for key in step.input_keys]
-                    results[step.key] = op.evaluate_output(
-                        step.index,
-                        input_vals,
-                        results if inputs_ready else None,
-                        self._delays,
-                        step.prefix,
-                        data_type=self._data_type,
-                    )
-
-            # All delay inputs read this iteration's values before state advances.
-            self._delays.update(
-                {key: results[source] for key, source in self._delay_updates.items()}
-            )
-            results.update(
-                {key: results[source] for key, source in self._result_aliases.items()}
-            )
-
+            results = evaluator._evaluate_iteration(self._iteration)
             if save_results:
-                for key, value in results.items():
-                    self._results[key].append(value)
+                period = self._saved_periods
+                if self._iteration == start:
+                    self._reserve_traces(results, period, stop)
+                for trace, source, rate, offset in self._writes:
+                    value = results[source]
+                    index = period * rate + offset
+                    # A Python int can outgrow int64 without changing its type.
+                    if type(value) is trace.direct_type and (
+                        trace.direct_type is not int or value.bit_length() < 64
+                    ):
+                        trace.buffer[index] = value
+                    else:
+                        trace.write_checked(index, value, self._data_type is not None)
+                self._saved_periods += 1
             self._iteration += 1
+        return [results[key] for key in self._output_keys] if results else []
 
-        return [results[op.graph_id] for op in self._sfg.output_operations]
+    def _reserve_traces(
+        self, results: Mapping[ResultKey, Num], start: int, stop: int
+    ) -> None:
+        """Reserve each distinct history once and fill its constant phase slices."""
+        for trace, literal in self._trace_plan:
+            trace.direct_type = None
+            sample = results[trace.first_source]
+            if self._data_type is not None and not literal and not trace.dynamic_phases:
+                # A rate change can interleave only constants, e.g. expanding a literal.
+                _, op, _ = trace.constant_phases[0]
+                sample = op._cast_to_data_type(sample, self._data_type)
+            trace.reserve(sample, start * trace.rate, stop * trace.rate)
+            for offset, op, source in trace.constant_phases:
+                value = results[source]
+                if not literal and self._data_type is not None:
+                    if isinstance(sample, bool) and value == 0:
+                        value = False
+                    else:
+                        value = op._cast_to_data_type(value, self._data_type)
+                section = slice(
+                    start * trace.rate + offset, stop * trace.rate, trace.rate
+                )
+                trace.write_checked(section, value, self._data_type is not None)
 
-    def _run_multirate_until(self, iteration: int, save_results: bool) -> Sequence[Num]:
-        """Pack phase inputs and reconstruct native-rate traces for each period."""
-        simulation = self._rate_simulation
-        normalization = self._rate_normalization
-        assert simulation is not None
-        assert normalization is not None
-        outputs = []
-        while self._iteration < iteration:
-            values = simulation.step(save_results)
-            if save_results:
-                for key, phases in normalization.result_phases.items():
-                    self._results[key].extend(
-                        simulation._results[phase][0] for phase in phases
-                    )
-                simulation.clear_results()
-            offset = 0
-            outputs = []
-            for count in self._output_samples:
-                outputs.append(values[offset + count - 1])
-                offset += count
-            self._iteration += 1
-        return outputs
+    def _evaluate_iteration(self, iteration: int) -> dict[ResultKey, Num]:
+        """Evaluate a single-rate graph and advance its delay state."""
+        results = {}
+        # Fetch the input values for this iteration
+        input_values = [
+            self._input_functions[i](iteration) for i in range(self._sfg.input_count)
+        ]
+
+        # Set the input operation outputs to the fetched input values
+        for i, input_op in enumerate(self._sfg.input_operations):
+            input_op.value = input_values[i]
+            self._evaluation_sfg.input_operations[i].value = input_values[i]
+
+        for step in self._evaluation_order:
+            if step.evaluate_scalar is not None:
+                results[step.key] = step.evaluate_scalar(results)
+                continue
+            # Evaluating one output normally also populates the other outputs.
+            if step.key in results:
+                continue
+            op = step.operation
+            if isinstance(op, Delay):
+                value = op.current_output(step.index, self._delays, step.prefix)
+                results[step.key] = op._cast_to_data_type(value, self._data_type)
+            else:
+                # Only required inputs are guaranteed to be ready. A zero
+                # placeholder cannot affect this output, but other outputs
+                # from the same evaluation must not be cached yet.
+                inputs_ready = all(key in results for key in step.input_keys)
+                input_vals = [results.get(key, 0) for key in step.input_keys]
+                results[step.key] = op.evaluate_output(
+                    step.index,
+                    input_vals,
+                    results if inputs_ready else None,
+                    self._delays,
+                    step.prefix,
+                    data_type=self._data_type,
+                )
+
+        # All delay inputs read this iteration's values before state advances.
+        self._delays.update(
+            {key: results[source] for key, source in self._delay_updates.items()}
+        )
+        return results
 
     def run_for(self, iterations: int, save_results: bool = True) -> Sequence[Num]:
         """
@@ -445,57 +677,31 @@ class Simulation:
     @property
     def results(self) -> ResultArrayMap:
         """
-        A mapping from result keys to numpy arrays containing all results.
+        Return a snapshot of the saved traces, indexed by operation result key.
 
-        This includes intermediate values, calculated for each iteration up until now
-        that was run with *save_results* enabled.
-        The mapping is indexed using the ``key()`` method of Operation with the
-        appropriate output index.
-
-        Example result after 3 iterations::
-            {"c1": [3, 6, 7], "c2": [4, 5, 5], "bfly1.0": [7, 0, 0], "bfly1.1":\
- [-1, 0, 2], "out0": [7, -2, -1]}
+        Each array contains consecutive saved samples at that signal's own rate.
+        Finite arithmetic uses the configured word length, except that a
+        Constant and aliases of its trace retain the literal's format.
+        Ordinary numeric and boolean traces are NumPy arrays. Aliases share
+        internal storage but have independent arrays in this snapshot.
         """
-        if self._data_type:
-            if self._data_type.num_repr == NumRepresentation.FIXED_POINT:
-                # Complex observations may coexist with a converted real graph.
-                # Choose each trace's array type from its stored scalar values.
-                return {
-                    key: (
-                        apy.APyCFixedArray
-                        if isinstance(value[0], apy.APyCFixed)
-                        else apy.APyFixedArray
-                    )(
-                        [v.to_bits() for v in value],
-                        int_bits=self._data_type.int_bits,
-                        frac_bits=self._data_type.frac_bits,
-                    )
-                    for key, value in self._results.items()
-                }
-            if self._data_type.num_repr == NumRepresentation.FLOATING_POINT:
-                return {
-                    key: (
-                        apy.APyCFloatArray(
-                            [(value.real.sign, value.imag.sign) for value in values],
-                            [(value.real.exp, value.imag.exp) for value in values],
-                            [(value.real.man, value.imag.man) for value in values],
-                            exp_bits=self._data_type.exp_bits,
-                            man_bits=self._data_type.man_bits,
-                        )
-                        if isinstance(values[0], apy.APyCFloat)
-                        else apy.APyFloatArray.from_bits(
-                            [v.to_bits() for v in values],
-                            exp_bits=self._data_type.exp_bits,
-                            man_bits=self._data_type.man_bits,
-                        )
-                    )
-                    for key, values in self._results.items()
-                }
-        return {key: np.array(value) for key, value in self._results.items()}
+        snapshot = {}
+        for key, trace in self._traces.items():
+            if trace.buffer is not None and self._saved_periods:
+                size = self._saved_periods * trace.rate
+                # NumPy slices are views; APyTypes slices are independent.
+                values = trace.buffer[:size]
+                snapshot[key] = (
+                    values.copy() if isinstance(values, np.ndarray) else values
+                )
+        return snapshot
 
     def clear_results(self) -> None:
         """Clear all results that were saved until now."""
-        self._results.clear()
+        for trace, _ in self._trace_plan:
+            trace.buffer = None
+            trace.direct_type = None
+        self._saved_periods = 0
 
     def clear_state(self) -> None:
         """
