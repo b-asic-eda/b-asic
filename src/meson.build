@@ -5,11 +5,12 @@ py3.extension_module(
         'main.cpp',
 	    'simulation.cpp',
         'simulation/compile.cpp',
+        'simulation/finite.cpp',
         'simulation/native_operation.cpp',
         'simulation/run.cpp',
         'simulation/simulation.cpp',
     ]),
-    dependencies : [py3_dep, nanobind_dep, fmt_dep],
+    dependencies : [py3_dep, nanobind_dep, fmt_dep, apytypes_core_dep],
     subdir: 'b_asic',
     install: true,
 )

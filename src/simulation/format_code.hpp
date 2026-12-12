@@ -65,6 +65,7 @@ namespace asic {
 		case instruction_type::constant_multiplication: return fmt::format("constant_multiplication {}", format_number(instruction.value));
 		case instruction_type::update_delay:            return fmt::format("update_delay delays[{}]", instruction.index);
 		case instruction_type::native:                  return fmt::format("native native_operations[{}]", instruction.index);
+		case instruction_type::finite:                  return fmt::format("finite finite_operations[{}]", instruction.index);
 		case instruction_type::custom:                  return fmt::format("custom custom_sources[{}]", instruction.index);
 		case instruction_type::forward_value:           return "forward_value";
 	}

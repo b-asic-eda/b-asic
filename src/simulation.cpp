@@ -13,15 +13,12 @@ namespace nb = nanobind;
 namespace asic {
 
 void define_simulation_class(nanobind::module_& module) {
+	module.attr("apytypes_cpp_version") = apytypes_cpp_version;
 	// clang-format off
 	nb::class_<simulation>(module, "FastSimulation", nb::is_weak_referenceable())
-		.def(nb::init<nb::handle>(),
-			nb::arg("sfg"),
-			"SFG Constructor.")
-
-		.def(nb::init<nb::handle, std::optional<std::vector<std::optional<input_provider_type>>>>(),
-			nb::arg("sfg"), nb::arg("input_providers").none(),
-			"SFG Constructor.")
+		.def(nb::init<nb::handle, nb::object, nb::object>(),
+			nb::arg("sfg"), nb::arg("input_providers").none() = nb::none(), nb::arg("data_type").none() = nb::none(),
+			"Construct a simulator; data_type selects APyTypes arithmetic, otherwise use complex double precision.")
 
 		.def("set_input", &simulation::set_input,
 			nb::arg("index"), nb::arg("input_provider"),
@@ -58,7 +55,7 @@ void define_simulation_class(nanobind::module_& module) {
 			"Get the number of samples produced per original output in one period.")
 
 		.def_prop_ro("results", &simulation::results,
-			"Get a mapping from result keys to numpy arrays containing all results, including intermediate values,\n"
+			"Get a mapping from result keys to NumPy or APyTypes arrays containing all results, including intermediate values,\n"
 			"calculated for each iteration up until now that was run with save_results enabled.\n"
 			"The mapping is indexed using the key() method of Operation with the appropriate output index.\n"
 			"Example result after 3 iterations: {\"c1\": [3, 6, 7], \"c2\": [4, 5, 5], \"bfly1.0\": [7, 0, 0], \"bfly1.1\": [-1, 0, 2], \"0\": [7, -2, -1]}")

@@ -26,6 +26,7 @@ enum class instruction_type : std::uint8_t {
 	constant_multiplication, // push(pop() * value)
 	update_delay,            // delays[index] = pop()
 	native,                  // Native evaluator. Uses native_operations[index].
+	finite,                  // APyTypes evaluator. Uses finite_operations[index].
 	custom,                  // Custom operation. Uses custom_source[index].
 	forward_value            // Forward the current value on the stack (push(pop()), i.e. do nothing).
 };

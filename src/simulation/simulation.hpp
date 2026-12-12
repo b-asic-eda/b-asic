@@ -3,6 +3,7 @@
 
 #include "../number.hpp"
 #include "compile.hpp"
+#include "finite.hpp"
 
 #define NOMINMAX
 #include <cstddef>
@@ -21,15 +22,15 @@ using input_provider_type = std::variant<number, std::vector<number>, input_func
 
 class simulation final {
 public:
-	simulation(nanobind::handle sfg, std::optional<std::vector<std::optional<input_provider_type>>> input_providers = std::nullopt);
+	simulation(nanobind::handle sfg, nanobind::object input_providers, nanobind::object data_type);
 
-	void set_input(std::size_t index, input_provider_type input_provider);
-	void set_inputs(std::vector<std::optional<input_provider_type>> input_providers);
+	void set_input(std::size_t index, nanobind::handle input_provider);
+	void set_inputs(nanobind::handle input_providers);
 
-	[[nodiscard]] std::vector<number> step(bool save_results);
-	[[nodiscard]] std::vector<number> run_until(iteration_type iteration, bool save_results);
-	[[nodiscard]] std::vector<number> run_for(iteration_type iterations, bool save_results);
-	[[nodiscard]] std::vector<number> run(bool save_results);
+	[[nodiscard]] nanobind::list step(bool save_results);
+	[[nodiscard]] nanobind::list run_until(iteration_type iteration, bool save_results);
+	[[nodiscard]] nanobind::list run_for(iteration_type iterations, bool save_results);
+	[[nodiscard]] nanobind::list run(bool save_results);
 
 	[[nodiscard]] iteration_type iteration() const noexcept;
 	[[nodiscard]] nanobind::tuple input_samples_per_iteration() const;
@@ -37,9 +38,11 @@ public:
 	[[nodiscard]] nanobind::dict results() const;
 
 	void clear_results() noexcept;
-	void clear_state() noexcept;
+	void clear_state();
 
 private:
+	void set_double_input(std::size_t index, input_provider_type input_provider);
+	std::unique_ptr<finite_backend> m_finite{};
 	simulation_code m_code;
 	std::vector<input_function_type> m_input_functions;
 	std::vector<std::size_t> m_input_samples;
