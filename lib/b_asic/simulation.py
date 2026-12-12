@@ -4,6 +4,7 @@ B-ASIC Simulation Module.
 Contains a class for simulating the result of an SFG given a set of input values.
 """
 
+import operator
 from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequence
 from graphlib import CycleError, TopologicalSorter
 from numbers import Number
@@ -13,14 +14,22 @@ import apytypes as apy
 import numpy as np
 from apytypes.typing import APyArray, APyScalar
 
-from b_asic.core_operations import Constant
+from b_asic.core_operations import (
+    Addition,
+    AddSub,
+    Constant,
+    ConstantMultiplication,
+    Negation,
+    Subtraction,
+)
 from b_asic.data_type import DataType
 from b_asic.operation import AbstractOperation, MutableDelayMap, Operation, ResultKey
 from b_asic.port import InputPort
 from b_asic.sfg import SFG
-from b_asic.special_operations import Delay
+from b_asic.signal_type import SignalType
+from b_asic.special_operations import Delay, Output
 from b_asic.types import Num
-from b_asic.utility_operations import Probe
+from b_asic.utility_operations import DontCare, Probe
 
 ResultArray = np.ndarray | APyArray
 ResultArrayMap = Mapping[ResultKey, ResultArray]
@@ -99,6 +108,51 @@ class _EvaluationStep(NamedTuple):
     input_keys: tuple[ResultKey, ...]
     prefix: str
     evaluate_scalar: _ScalarEvaluation | None
+    integer: bool
+    cache_outputs: bool
+
+
+def _integer_value(value: Num) -> int:
+    """Convert an exactly integral sample, without going through a double."""
+    if type(value) is int:
+        return value
+    if isinstance(value, (complex, np.complexfloating, apy.APyCFixed, apy.APyCFloat)):
+        if value.imag != 0:
+            raise ValueError("Integer signals require real integral values")
+        value = value.real
+    if isinstance(value, (apy.APyFixed, apy.APyFloat)):
+        numerator, denominator = value.as_integer_ratio()
+        if denominator == 1:
+            return numerator
+    else:
+        integer = int(value)
+        if value == integer:
+            return integer
+    raise ValueError("Integer signals require real integral values")
+
+
+def _integer_kernel(op: Operation) -> Callable[..., int] | None:
+    """Bind the integer semantics of built-ins whose numeric evaluation differs."""
+    if type(op) in (Addition, Subtraction, AddSub):
+        if op.mul_j:
+            raise ValueError("Integer arithmetic does not support mul_j")
+        add = isinstance(op, Addition) or (isinstance(op, AddSub) and op.is_add)
+        combine = operator.add if add else operator.sub
+        left, right, out = op.in0_scale, op.in1_scale, op.out0_scale
+        if not (left or right or out):
+            return combine
+        return lambda a, b: combine(a >> left, b >> right) >> out
+    if type(op) is ConstantMultiplication:
+        coefficient = _integer_value(op.value)
+        return lambda a: a * coefficient
+    if type(op) is Negation:
+        return operator.neg
+    if type(op) is DontCare:
+        return lambda: 0
+    if type(op) is Constant:
+        literal = _integer_value(op.value)
+        return lambda: literal
+    return None
 
 
 def _bind_inputs(
@@ -125,7 +179,10 @@ def _bind_inputs(
 
 
 def _bind_scalar_evaluation(
-    op: Operation, keys: tuple[ResultKey, ...], data_type: DataType | None
+    op: Operation,
+    keys: tuple[ResultKey, ...],
+    data_type: DataType | None,
+    integer: bool,
 ) -> _ScalarEvaluation | None:
     # Custom classes (including subclasses of built-ins) retain their evaluator.
     if (
@@ -138,7 +195,15 @@ def _bind_scalar_evaluation(
     ):
         return None
 
-    evaluate = _bind_inputs(op.evaluate, keys, data_type)
+    if integer:
+        kernel = _integer_kernel(op)
+        if kernel is not None:
+            return lambda results: kernel(
+                *(_integer_value(results[key]) for key in keys)
+            )
+        evaluate = _bind_inputs(op.evaluate, keys, None)
+    else:
+        evaluate = _bind_inputs(op.evaluate, keys, data_type)
     cast_output = (
         op._cast_to_data_type
         if data_type is not None and op._quantize_outputs
@@ -151,6 +216,8 @@ def _bind_scalar_evaluation(
             # Retain singleton-sequence handling and diagnostics, including for
             # values supplied to an Input by a user callable.
             value = op._normalize_evaluated_outputs(value)[0]
+        if integer:
+            return _integer_value(value)
         return cast_output(value, data_type) if cast_output is not None else value
 
     return evaluate_scalar
@@ -207,6 +274,8 @@ class _Trace:
             dtype = np.asarray(value).dtype
             if buf.dtype != dtype:
                 common = np.promote_types(buf.dtype, dtype)
+                if buf.dtype.kind in "iu" and dtype.kind in "iu" and common.kind == "f":
+                    common = np.dtype(object)
                 if common != buf.dtype:
                     buf = buf.astype(common)
             if dtype == buf.dtype and (type(value) is not int or dtype == np.int64):
@@ -242,7 +311,8 @@ class Simulation:
         a callable taking a time index and returning the value, or a
         number (constant input). If a value is not provided for an input, it will be 0.
     data_type : :class:`~b_asic.data_type.DataType`, optional
-        If provided, this finite arithmetic data type will be used for all operations.
+        Finite arithmetic format for algorithm signals. Logical integer signals
+        remain exact integers.
     """
 
     _sfg: SFG
@@ -305,6 +375,7 @@ class Simulation:
             )
             evaluator = self
             result_phases = {step.key: (step.key,) for step in self._evaluation_order}
+            result_phases.update({key: (key,) for key in self._integer_aliases})
             result_phases.update(
                 {key: (source,) for key, source in self._result_aliases.items()}
             )
@@ -319,6 +390,9 @@ class Simulation:
             for step in evaluator._evaluation_order
             if isinstance(step.operation, Constant)
         }
+        self._integer_keys = {
+            step.key for step in evaluator._evaluation_order if step.integer
+        } | evaluator._integer_aliases.keys()
         canonical = {
             key: tuple(evaluator._result_aliases.get(phase, phase) for phase in phases)
             for key, phases in result_phases.items()
@@ -348,6 +422,17 @@ class Simulation:
     ]:
         """Order individual outputs by their required inputs on the flattened SFG."""
         graph = self._sfg()
+        resolved = graph.validate_signal_types()
+        self._boolean_inputs = (
+            [
+                i
+                for i, op in enumerate(graph.input_operations)
+                if resolved[op.output(0)] is SignalType.BOOLEAN
+            ]
+            if SignalType.INTEGER in resolved.values()
+            else []
+        )
+        integer_keys = set()
         aliases: dict[ResultKey, ResultKey] = {}
         graphs = [(graph, "")]
         operations = []
@@ -365,6 +450,14 @@ class Simulation:
             for op in current_graph.operations:
                 key_base = prefix + op.graph_id
                 operations.append((op, key_base))
+                for port in op.outputs:
+                    if resolved[port] is SignalType.INTEGER:
+                        integer_keys.add(op.key(port.index, key_base))
+                if (
+                    isinstance(op, (Output, Probe))
+                    and resolved[op.input(0)] is SignalType.INTEGER
+                ):
+                    integer_keys.add(key_base)
                 if isinstance(op, Probe):
                     aliases[op.key(0, key_base)] = source_key(op.input(0), prefix)
                 if isinstance(op, SFG):
@@ -391,6 +484,9 @@ class Simulation:
         steps_by_key = {}
         sorter = TopologicalSorter()
         for op in self._evaluation_sfg.operations:
+            cache_outputs = not any(
+                op.key(port.index, op.graph_id) in integer_keys for port in op.outputs
+            )
             input_keys = (
                 ()
                 if isinstance(op, Delay)
@@ -406,13 +502,21 @@ class Simulation:
                         for index in op.inputs_required_for_output(port.index)
                     )
                 )
+                integer = key in integer_keys
                 evaluate_scalar = (
-                    _bind_scalar_evaluation(op, input_keys, self._data_type)
+                    _bind_scalar_evaluation(op, input_keys, self._data_type, integer)
                     if dependencies == input_keys
                     else None
                 )
                 steps_by_key[key] = _EvaluationStep(
-                    key, op, port.index, input_keys, op.graph_id, evaluate_scalar
+                    key,
+                    op,
+                    port.index,
+                    input_keys,
+                    op.graph_id,
+                    evaluate_scalar,
+                    integer,
+                    cache_outputs,
                 )
                 sorter.add(key, *dependencies)
         try:
@@ -429,6 +533,11 @@ class Simulation:
             while source in aliases:
                 source = aliases[source]
             aliases[key] = source
+        # A boolean can feed an integer interface without widening its other fanout.
+        self._integer_aliases = {}
+        for key in integer_keys.intersection(aliases):
+            if aliases[key] not in integer_keys:
+                self._integer_aliases[key] = aliases.pop(key)
         return steps, delay_updates, aliases
 
     def set_input(self, index: int, input_provider: InputProvider) -> None:
@@ -571,14 +680,19 @@ class Simulation:
         for trace, literal in self._trace_plan:
             trace.direct_type = None
             sample = results[trace.first_source]
-            if self._data_type is not None and not literal and not trace.dynamic_phases:
+            cast_constants = (
+                self._data_type is not None
+                and not literal
+                and trace.first_source not in self._integer_keys
+            )
+            if cast_constants and not trace.dynamic_phases:
                 # A rate change can interleave only constants, e.g. expanding a literal.
                 _, op, _ = trace.constant_phases[0]
                 sample = op._cast_to_data_type(sample, self._data_type)
             trace.reserve(sample, start * trace.rate, stop * trace.rate)
             for offset, op, source in trace.constant_phases:
                 value = results[source]
-                if not literal and self._data_type is not None:
+                if cast_constants:
                     if isinstance(sample, bool) and value == 0:
                         value = False
                     else:
@@ -593,6 +707,8 @@ class Simulation:
         results = {}
         # Fetch the input values for this iteration
         input_values = [binding.sample(iteration) for binding in self._inputs]
+        for i in self._boolean_inputs:
+            input_values[i] = bool(input_values[i])
 
         # Set the input operation outputs to the fetched input values
         for i, input_op in enumerate(self._sfg.input_operations):
@@ -609,7 +725,11 @@ class Simulation:
             op = step.operation
             if isinstance(op, Delay):
                 value = op.current_output(step.index, self._delays, step.prefix)
-                results[step.key] = op._cast_to_data_type(value, self._data_type)
+                results[step.key] = (
+                    _integer_value(value)
+                    if step.integer
+                    else op._cast_to_data_type(value, self._data_type)
+                )
             else:
                 # Only required inputs are guaranteed to be ready. A zero
                 # placeholder cannot affect this output, but other outputs
@@ -619,15 +739,24 @@ class Simulation:
                 results[step.key] = op.evaluate_output(
                     step.index,
                     input_vals,
-                    results if inputs_ready else None,
+                    results if inputs_ready and step.cache_outputs else None,
                     self._delays,
                     step.prefix,
-                    data_type=self._data_type,
+                    data_type=None if step.integer else self._data_type,
                 )
+                if step.integer:
+                    results[step.key] = _integer_value(results[step.key])
 
+        for key, source in self._integer_aliases.items():
+            results[key] = _integer_value(results[source])
         # All delay inputs read this iteration's values before state advances.
         self._delays.update(
-            {key: results[source] for key, source in self._delay_updates.items()}
+            {
+                key: _integer_value(results[source])
+                if key in self._integer_keys
+                else results[source]
+                for key, source in self._delay_updates.items()
+            }
         )
         return results
 
@@ -704,6 +833,9 @@ class Simulation:
         Constant and aliases of its trace retain the literal's format.
         Ordinary numeric and boolean traces are NumPy arrays. Aliases share
         internal storage but have independent arrays in this snapshot.
+        Logical integer signals use exact integer arithmetic independently of the
+        algorithm data type. Traces that exceed machine integer range can use
+        NumPy object arrays containing Python integers.
         """
         snapshot = {}
         for key, trace in self._traces.items():

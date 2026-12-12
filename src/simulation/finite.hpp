@@ -14,11 +14,11 @@ using input_replacements = std::vector<std::pair<std::size_t, nanobind::object>>
 
 inline constexpr char apytypes_cpp_version[] = "0.5.1";
 
-// APyTypes objects stay in C++ between iterations. Python is used only at the
-// input/result boundaries and for operations without a scalar C++ equivalent.
+// Typed stack for finite algorithm arithmetic and graphs with exact integer paths.
+// Algorithm-only double graphs use the dedicated complex-double interpreter.
 class finite_backend final {
 public:
-	finite_backend(nanobind::object data_type, std::size_t input_count);
+	finite_backend(nanobind::object data_type, std::vector<input_kind> input_kinds);
 	~finite_backend();
 	void initialize(simulation_code const& code, trace_plan const& traces);
 	std::optional<std::size_t> input_length(nanobind::handle provider) const;

@@ -3,6 +3,8 @@
 import operator
 from unittest.mock import Mock
 
+import apytypes as apy
+import numpy as np
 import pytest
 
 from b_asic import (
@@ -10,7 +12,9 @@ from b_asic import (
     Addition,
     Comparison,
     ComparisonType,
+    Compression,
     Constant,
+    ConstantMultiplication,
     Delay,
     Equal,
     FastSimulation,
@@ -21,6 +25,7 @@ from b_asic import (
     LessThanOrEqual,
     NotEqual,
     Output,
+    Probe,
     Select,
     Signal,
     SignalType,
@@ -28,6 +33,7 @@ from b_asic import (
     ops,
 )
 from b_asic.architecture import Architecture, Memory, ProcessingElement
+from b_asic.data_type import DataType, NumRepresentation
 from b_asic.process import MemoryOutputPort, MemoryVariable, OperatorProcess
 from b_asic.resource_assigner import assign_processing_elements_and_memories
 from b_asic.resources import ProcessCollection
@@ -104,6 +110,103 @@ def test_counter_feedback_and_simulation(simulation_type):
     simulation = simulation_type(graph, [[2, -2, 3, 0]])
     simulation.run()
     assert list(simulation.results[graph.output_operations[0].graph_id]) == [1, 1, 2, 2]
+
+
+@pytest.mark.parametrize("simulator", [Simulation, FastSimulation])
+@pytest.mark.parametrize(
+    "data_type",
+    [
+        None,
+        DataType((2, 4)),
+        DataType((5, 6), num_repr=NumRepresentation.FLOATING_POINT),
+    ],
+)
+def test_integer_datapath_is_exact(simulator, data_type):
+    source = Input(signal_type=SignalType.INTEGER)
+    delayed = Delay(source, initial_value=-3)
+    scaled = Addition(source, delayed, in1_scale=1)
+    result = ConstantMultiplication(3.0, scaled)
+    predicate = GreaterThan(source, delayed)
+    graph = SFG([source], [Output(result), Output(predicate), Output(delayed)])
+    samples = [1, 2**63 + 1, -(2**80 + 3)]
+    sim = simulator(graph, [samples], data_type=data_type)
+    for current, previous in zip(samples, [-3, *samples[:-1]], strict=True):
+        answer, condition, state = sim.step()
+        assert type(answer) is int
+        assert answer == 3 * (current + (previous >> 1))
+        assert condition == (current > previous)
+        assert type(state) is int
+        assert state == previous
+    traces = sim.results
+    assert traces["in0"].dtype == object
+    assert list(traces["in0"]) == samples
+    assert all(type(sample) is int for sample in traces["out0"])
+    sim.clear_state()
+    sim.set_input(0, 7)
+    assert sim.step(save_results=False) == [15, True, -3]
+
+
+@pytest.mark.parametrize("simulator", [Simulation, FastSimulation])
+def test_integer_counter_is_independent_of_algorithm_word_length(simulator):
+    sim = simulator(_counter(), [[0.5] * 5], data_type=DataType((1, 3)))
+    assert sim.run() == [5, 0.5, True]
+    assert np.issubdtype(sim.results["out0"].dtype, np.integer)
+    np.testing.assert_array_equal(sim.results["out0"], [1, 2, 3, 4, 5])
+
+
+@pytest.mark.parametrize("simulator", [Simulation, FastSimulation])
+@pytest.mark.parametrize("data_type", [None, DataType((1, 5))])
+def test_boolean_fanout_to_integer_interfaces(simulator, data_type):
+    source = Input()
+    condition = GreaterThan(source, Constant(0))
+    Probe(condition, signal_type=SignalType.INTEGER)
+    graph = SFG(
+        [source], [Output(condition, signal_type=SignalType.INTEGER), Output(condition)]
+    )
+    sim = simulator(graph, [[0.5, 0]], data_type=data_type)
+    result, condition = sim.run()
+    assert type(result) is int
+    assert result == 0
+    assert condition is False
+    for key in ("out0", "probe0"):
+        assert np.issubdtype(sim.results[key].dtype, np.integer)
+        np.testing.assert_array_equal(sim.results[key], [1, 0])
+
+
+@pytest.mark.parametrize("simulator", [Simulation, FastSimulation])
+def test_fractional_integer_input_is_not_silently_truncated(simulator):
+    source = Input(signal_type=SignalType.INTEGER)
+    sim = simulator(SFG(source, Output(source)), [lambda _: 1.5])
+    with pytest.raises(ValueError, match="integral"):
+        sim.step()
+
+
+@pytest.mark.parametrize("simulator", [Simulation, FastSimulation])
+def test_mixed_integer_input_and_boolean_widening(simulator):
+    source = Input(signal_type=SignalType.INTEGER)
+    flag = Input(signal_type=SignalType.BOOLEAN)
+    graph = SFG([source, flag], [Output(source + flag)])
+    value = 2**80 + 1
+    sim = simulator(
+        graph,
+        [[apy.fx(value, 83, 4), apy.fp(-5, 6, 8)], [1, False]],
+        data_type=DataType((1, 3)),
+    )
+    assert sim.step() == [value + 1]
+    assert sim.step() == [-5]
+
+
+@pytest.mark.parametrize("simulator", [Simulation, FastSimulation])
+@pytest.mark.parametrize("data_type", [None, DataType((2, 4))])
+def test_multirate_integer_delay_keeps_all_phases_integer(simulator, data_type):
+    source = Input()
+    state = Delay(GreaterThan(source, Constant(0)), signal_type=SignalType.INTEGER)
+    graph = SFG([source], [Output(Compression(2, source)), Output(state)])
+    sim = simulator(graph, [[1, -1, 1, 1]], data_type=data_type)
+    assert type(sim.run()[1]) is int
+    traces = sim.results
+    assert np.issubdtype(traces["out1"].dtype, np.integer)
+    np.testing.assert_array_equal(traces["out1"], [0, 1, 0, 1])
 
 
 @pytest.mark.parametrize(

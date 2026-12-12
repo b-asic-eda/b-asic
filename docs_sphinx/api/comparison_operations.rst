@@ -66,9 +66,13 @@ incompatible connections. Type queries recompute constraints after graph edits.
 Resource assignment separates memories and processing elements by logical
 type/signature, even for nonoverlapping accesses. Consequently, architecture
 interconnect multiplexers connect compatible data paths. Integer width in the
-VHDL implementation is independent of the logical signal type. Native simulation retains its existing
-complex-double storage; counts should remain below ``2**52``. Simulation with
-a global quantizing ``DataType`` has not been extended to mixed types.
+VHDL implementation is independent of the logical signal type. Both simulators
+evaluate integer paths with exact integers, even when algorithm signals use a
+fixed- or floating-point ``DataType``. Integer inputs must be exactly integral;
+scaled integer additions and subtractions use arithmetic right shifts. Saved
+integer traces use NumPy integer arrays, or object arrays of Python integers
+when a machine integer cannot represent the history without loss. Simulation
+does not impose the VHDL integer width or its wraparound.
 
 VHDL generation supports integer ``Addition``, ``Subtraction``, and ``AddSub``
 using ``VhdlPrinter(dt=data_type, integer_bits=32, integer_signed=True)``. The

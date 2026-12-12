@@ -112,7 +112,29 @@ number winograd7(span<number const> x, std::size_t output) {
 
 std::optional<native_operation> compile_native_operation(nb::handle op, std::size_t output, operation_type type) {
 	auto evaluate = evaluator{};
-	if (type == operation_type::neg) {
+	if (type == operation_type::c || type == operation_type::cmul) {
+		auto const coefficient = nb::cast<number>(op.attr("value"));
+		evaluate = [=](auto x) {
+			return type == operation_type::c ? coefficient : x[0] * coefficient;
+		};
+	} else if (type == operation_type::mul) {
+		evaluate = [](auto x) {
+			return x[0] * x[1];
+		};
+	} else if (type == operation_type::min || type == operation_type::max) {
+		evaluate = [=](auto x) -> number {
+			require_real(x[0], x[1], "Min and Max require real values");
+			return type == operation_type::min ? std::min(x[0].real(), x[1].real()) : std::max(x[0].real(), x[1].real());
+		};
+	} else if (type == operation_type::conj) {
+		evaluate = [](auto x) {
+			return std::conj(x[0]);
+		};
+	} else if (type == operation_type::r2bfly) {
+		evaluate = [=](auto x) {
+			return output == 0 ? x[0] + x[1] : x[0] - x[1];
+		};
+	} else if (type == operation_type::neg) {
 		evaluate = [](auto x) {
 			return -x[0];
 		};

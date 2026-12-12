@@ -20,7 +20,7 @@ namespace nb = nanobind;
 namespace asic {
 namespace {
 
-using value = std::variant<bool, APyFixed, APyCFixed, APyFloat, APyCFloat>;
+using value = std::variant<bool, APyFixed, APyCFixed, APyFloat, APyCFloat, nb::int_, number>;
 using evaluator = std::function<value(span<value const>)>;
 
 bool complex_value(value const& x) {
@@ -32,6 +32,10 @@ bool truth(value const& x) {
 		[](auto const& v) {
 			if constexpr (std::is_same_v<std::decay_t<decltype(v)>, bool>) {
 				return v;
+			} else if constexpr (std::is_same_v<std::decay_t<decltype(v)>, nb::int_>) {
+				return PyObject_IsTrue(v.ptr()) != 0;
+			} else if constexpr (std::is_same_v<std::decay_t<decltype(v)>, number>) {
+				return v != number{};
 			} else {
 				return !v.is_zero();
 			}
@@ -94,8 +98,8 @@ APyFloat read_float(nb::handle x) {
 
 struct floating_context final {
 	QuantizationMode previous = get_float_quantization_mode();
-	explicit floating_context(nb::handle apy, bool fixed) {
-		if (!fixed)
+	explicit floating_context(nb::handle apy, bool floating) {
+		if (floating)
 			set_float_quantization_mode(
 				static_cast<QuantizationMode>(nb::cast<int>(apy.attr("get_float_quantization_mode")().attr("value"))));
 	}
@@ -110,14 +114,17 @@ struct arithmetic final {
 	nb::module_ apy = nb::module_::import_("apytypes");
 	nb::object data_type;
 	nb::object number_type = nb::module_::import_("numbers").attr("Number");
-	bool fixed;
-	bool force_complex;
+	bool fixed = false;
+	bool force_complex = false;
+	nb::object integer_value = nb::module_::import_("b_asic.simulation").attr("_integer_value");
 	int first, second;
 	QuantizationMode quantization;
 	OverflowMode overflow;
 
 	explicit arithmetic(nb::object type)
 		: data_type(std::move(type)) {
+		if (data_type.is_none())
+			return;
 		auto const version = nb::cast<std::string>(apy.attr("__version__"));
 		if (version != apytypes_cpp_version) {
 			auto const message = std::string("FastSimulation(data_type=...) currently supports Python APyTypes ") + apytypes_cpp_version +
@@ -143,6 +150,8 @@ struct arithmetic final {
 	}
 
 	value zero() const {
+		if (data_type.is_none())
+			return number{};
 		if (fixed) {
 			if (force_complex)
 				return APyCFixed(first + second, first);
@@ -151,6 +160,16 @@ struct arithmetic final {
 		if (force_complex)
 			return APyCFloat(first, second, (exp_t{1} << (first - 1)) - 1);
 		return APyFloat(first, second, std::nullopt);
+	}
+
+	floating_context context() const {
+		return floating_context(apy, !fixed && !data_type.is_none());
+	}
+
+	nb::int_ as_integer(nb::handle sample) const {
+		if (PyLong_CheckExact(sample.ptr()))
+			return nb::borrow<nb::int_>(sample);
+		return nb::cast<nb::int_>(integer_value(sample));
 	}
 
 	APyFloat float_real(value const& x) const {
@@ -201,6 +220,8 @@ struct arithmetic final {
 			[&](auto const& v) -> value {
 				if constexpr (std::is_same_v<std::decay_t<decltype(v)>, bool>)
 					return negate(from_python(nb::int_(v)));
+				else if constexpr (std::is_same_v<std::decay_t<decltype(v)>, nb::int_>)
+					return nb::cast<nb::int_>(-v);
 				else
 					return -v;
 			},
@@ -211,7 +232,7 @@ struct arithmetic final {
 	}
 
 	value cast_output(value const& x) const {
-		if (std::holds_alternative<bool>(x))
+		if (std::holds_alternative<bool>(x) || std::holds_alternative<nb::int_>(x) || data_type.is_none())
 			return x;
 		if (fixed) {
 			if (auto const* v = std::get_if<APyFixed>(&x))
@@ -291,6 +312,8 @@ struct arithmetic final {
 	}
 
 	value from_python(nb::handle x, bool quantize = true) const {
+		if (data_type.is_none())
+			return nb::cast<number>(x);
 		auto finish = [&](value v) -> value {
 			if (force_complex && !complex_value(v))
 				v = join(v, real(zero()));
@@ -336,6 +359,10 @@ struct arithmetic final {
 				using T = std::decay_t<decltype(v)>;
 				if constexpr (std::is_same_v<T, bool>)
 					return nb::bool_(v);
+				else if constexpr (std::is_same_v<T, nb::int_>)
+					return v;
+				else if constexpr (std::is_same_v<T, number>)
+					return nb::cast(v);
 				else if constexpr (std::is_same_v<T, APyFixed> || std::is_same_v<T, APyCFixed>) {
 					return apy.attr(std::is_same_v<T, APyFixed> ? "APyFixed" : "APyCFixed")(
 						v.to_bits(), nb::arg("int_bits") = v.int_bits(), nb::arg("frac_bits") = v.frac_bits());
@@ -363,6 +390,86 @@ struct arithmetic final {
 		auto const type = info.type;
 		auto const output = info.output_index;
 		auto evaluate = evaluator{};
+		if (info.integer_output || info.integer_operands) {
+			// Bind integer operations before selecting the algorithm's numeric format.
+			auto kernel = info.integer_output ? nb::module_::import_("b_asic.simulation").attr("_integer_kernel")(op) : nb::none();
+			if (type == operation_type::c && !kernel.is_none()) {
+				auto v = nb::cast<nb::int_>(kernel());
+				return [v](auto) -> value {
+					return v;
+				};
+			}
+			if (type == operation_type::select)
+				return [this, integer = info.integer_output](auto x) -> value {
+					auto const& selected = truth(x[0]) ? x[1] : x[2];
+					return integer ? value{as_integer(to_python(selected))} : cast_output(selected);
+				};
+			if (info.integer_operands && nb::hasattr(op, "comparison_type")) {
+				auto symbol = nb::cast<std::string>(op.attr("comparison_type"));
+				int comparison;
+				switch (comparison_type_from_symbol(symbol)) {
+					case operation_type::lt:
+						comparison = Py_LT;
+						break;
+					case operation_type::le:
+						comparison = Py_LE;
+						break;
+					case operation_type::gt:
+						comparison = Py_GT;
+						break;
+					case operation_type::ge:
+						comparison = Py_GE;
+						break;
+					case operation_type::eq:
+						comparison = Py_EQ;
+						break;
+					default:
+						comparison = Py_NE;
+						break;
+				}
+				return [=, integer = info.integer_output](auto x) -> value {
+					auto a = as_integer(to_python(x[0])), b = as_integer(to_python(x[1]));
+					int result = PyObject_RichCompareBool(a.ptr(), b.ptr(), comparison);
+					if (result < 0)
+						throw nb::python_error();
+					return integer ? value{nb::int_(result)} : value{result != 0};
+				};
+			}
+			auto fn = nb::object(op.attr("evaluate_output"));
+			return [=, integer = info.integer_output](auto x) -> value {
+				auto args = nb::list{};
+				for (auto const& v : x) {
+					auto arg = to_python(v);
+					args.append(kernel.is_none() ? arg : as_integer(arg));
+				}
+				auto result = kernel.is_none() ? fn(output, args, nb::arg("data_type") = integer ? nb::none() : data_type) : kernel(*args);
+				if (integer)
+					return as_integer(result);
+				if (nb::isinstance<nb::bool_>(result))
+					return nb::cast<bool>(result);
+				return from_python(result);
+			};
+		}
+		if (data_type.is_none()) {
+			// Mixed integer/double graph: retain native complex-double kernels.
+			if (auto native = compile_native_operation(op, output, type))
+				return [=, predicate = nb::hasattr(op, "comparison_type")](auto x) -> value {
+					std::vector<number> args;
+					for (auto const& v : x)
+						args.push_back(std::holds_alternative<bool>(v) ? number{double(std::get<bool>(v))} : std::get<number>(v));
+					auto result = native->evaluate(span<number const>{args.data(), args.size()});
+					if (predicate)
+						return result != number{};
+					return result;
+				};
+			auto fn = nb::object(op.attr("evaluate_output"));
+			return [=](auto x) -> value {
+				auto args = nb::list{};
+				for (auto const& v : x)
+					args.append(to_python(v));
+				return nb::cast<number>(fn(output, args));
+			};
+		}
 		if (type == operation_type::c) {
 			// Constant.evaluate chooses the literal's own word length (and bias).
 			literal = op.attr("evaluate")(nb::arg("data_type") = data_type).attr("copy")();
@@ -514,8 +621,19 @@ struct finite_trace {
 	std::vector<apy_limb_t> fixed_data;
 	std::vector<APyFloatData> float_data;
 	std::vector<uint8_t> bool_data;
+	std::vector<number> double_data;
+	std::vector<int64_t> integer_data;
+	std::vector<nb::int_> wide_integers;
 	bool numeric = false;
 	bool complex = false;
+
+	template <typename T>
+	static void write_sample(std::vector<T>& data, std::size_t index, T sample) {
+		if (index == data.size())
+			data.push_back(std::move(sample));
+		else
+			data.at(index) = std::move(sample);
+	}
 
 	template <typename T>
 	void prepare(std::vector<T>& data, std::size_t index, std::size_t capacity, std::size_t width, bool new_complex) {
@@ -558,6 +676,25 @@ struct finite_trace {
 	}
 
 	void write(arithmetic const& math, value const& x, std::size_t index, std::size_t capacity) {
+		if (auto integer = std::get_if<nb::int_>(&x)) {
+			int overflow = 0;
+			auto small = PyLong_AsLongLongAndOverflow(integer->ptr(), &overflow);
+			if (!overflow && wide_integers.empty()) {
+				write_sample(integer_data, index, static_cast<int64_t>(small));
+			} else {
+				if (wide_integers.empty()) {
+					for (auto prior : integer_data)
+						wide_integers.emplace_back(prior);
+					integer_data.clear();
+				}
+				write_sample(wide_integers, index, *integer);
+			}
+			return;
+		}
+		if (math.data_type.is_none()) {
+			write_sample(double_data, index, std::holds_alternative<bool>(x) ? number{double(std::get<bool>(x))} : std::get<number>(x));
+			return;
+		}
 		auto boolean_value = [&](bool b) {
 			return math.cast_output(math.real(value{b}));
 		};
@@ -580,6 +717,16 @@ struct finite_trace {
 	}
 
 	nb::object snapshot(arithmetic const& math, std::size_t count) const {
+		if (!wide_integers.empty()) {
+			auto items = nb::list{};
+			for (std::size_t i = 0; i < count; ++i)
+				items.append(wide_integers.at(i));
+			return nb::module_::import_("numpy").attr("array")(items, nb::arg("dtype") = "object");
+		}
+		if (!integer_data.empty())
+			return numpy_snapshot(integer_data, count);
+		if (!double_data.empty())
+			return numpy_snapshot(double_data, count);
 		if (literal.is_valid())
 			return math.apy.attr("full")(nb::make_tuple(count), literal);
 		if (!numeric)
@@ -635,25 +782,31 @@ struct finite_trace {
 struct finite_backend::implementation final {
 	arithmetic math;
 	std::vector<std::function<value(std::uint32_t)>> inputs;
+	std::vector<input_kind> input_kinds;
 	std::vector<evaluator> operations;
 	std::vector<value> initial, delays, last;
 	std::vector<finite_trace> traces;
 	std::vector<std::optional<value>> phase_constants;
 	std::vector<value> scratch;
 
-	implementation(nb::object type, std::size_t count)
+	implementation(nb::object type, std::vector<input_kind> kinds)
 		: math(std::move(type))
-		, inputs(count, [this](auto) { return math.zero(); }) {}
+		, input_kinds(std::move(kinds)) {
+		for (auto kind : input_kinds) {
+			auto zero = kind == input_kind::integer ? value{nb::int_(0)} : kind == input_kind::boolean ? value{false} : math.zero();
+			inputs.emplace_back([zero](auto) { return zero; });
+		}
+	}
 
-	std::function<value(std::uint32_t)> prepare_input(nb::handle provider);
+	std::function<value(std::uint32_t)> prepare_input(nb::handle provider, input_kind kind);
 };
 
-finite_backend::finite_backend(nb::object type, std::size_t count)
-	: m_impl(std::make_unique<implementation>(std::move(type), count)) {}
+finite_backend::finite_backend(nb::object type, std::vector<input_kind> input_kinds)
+	: m_impl(std::make_unique<implementation>(std::move(type), std::move(input_kinds))) {}
 finite_backend::~finite_backend() = default;
 
 void finite_backend::initialize(simulation_code const& code, trace_plan const& traces) {
-	auto const context = floating_context(m_impl->math.apy, m_impl->math.fixed);
+	auto const context = m_impl->math.context();
 	std::vector<nb::object> literals(code.finite_operations.size());
 	for (std::size_t i = 0; i < literals.size(); ++i)
 		m_impl->operations.push_back(m_impl->math.compile(code.finite_operations[i], literals[i]));
@@ -675,7 +828,8 @@ void finite_backend::initialize(simulation_code const& code, trace_plan const& t
 	}
 	m_impl->scratch.resize(code.result_keys.size() + 1, m_impl->math.zero());
 	for (auto const& delay : code.delays)
-		m_impl->initial.push_back(m_impl->math.from_python(delay.exact_initial_value));
+		m_impl->initial.push_back(code.integer_results[delay.result_index] ? value{m_impl->math.as_integer(delay.exact_initial_value)} :
+																			 m_impl->math.from_python(delay.exact_initial_value));
 	clear_state();
 }
 
@@ -685,19 +839,28 @@ std::optional<std::size_t> finite_backend::input_length(nb::handle provider) con
 	return nb::len(provider);
 }
 
-std::function<value(std::uint32_t)> finite_backend::implementation::prepare_input(nb::handle provider) {
+std::function<value(std::uint32_t)> finite_backend::implementation::prepare_input(nb::handle provider, input_kind kind) {
+	auto convert = [this, kind](nb::handle sample) -> value {
+		if (kind == input_kind::boolean) {
+			int truth_value = PyObject_IsTrue(sample.ptr());
+			if (truth_value < 0)
+				throw nb::python_error();
+			return truth_value != 0;
+		}
+		return kind == input_kind::integer ? value{math.as_integer(sample)} : math.from_python(sample);
+	};
 	if (PyCallable_Check(provider.ptr())) {
-		return [this, function = nb::borrow<nb::object>(provider)](auto n) {
-			return math.from_python(function(n));
+		return [convert, function = nb::borrow<nb::object>(provider)](auto n) {
+			return convert(function(n));
 		};
 	} else if (math.scalar(provider)) {
-		return [v = math.from_python(provider)](auto) {
+		return [v = convert(provider)](auto) {
 			return v;
 		};
 	} else {
 		auto values = std::vector<value>{};
 		for (auto const v : provider)
-			values.push_back(math.from_python(v));
+			values.push_back(convert(v));
 		return [values = std::move(values)](auto n) {
 			return values.at(n);
 		};
@@ -705,10 +868,10 @@ std::function<value(std::uint32_t)> finite_backend::implementation::prepare_inpu
 }
 
 void finite_backend::set_inputs(input_replacements const& replacements) {
-	auto const context = floating_context(m_impl->math.apy, m_impl->math.fixed);
+	auto const context = m_impl->math.context();
 	decltype(m_impl->inputs) prepared;
 	for (auto const& replacement : replacements)
-		prepared.push_back(m_impl->prepare_input(replacement.second));
+		prepared.push_back(m_impl->prepare_input(replacement.second, m_impl->input_kinds[replacement.first]));
 	for (std::size_t i = 0; i < replacements.size(); ++i)
 		m_impl->inputs[replacements[i].first] = std::move(prepared[i]);
 }
@@ -716,7 +879,7 @@ void finite_backend::set_inputs(input_replacements const& replacements) {
 void finite_backend::step(simulation_code const& code, std::uint32_t iteration, std::vector<std::size_t> const& samples, bool save_results,
 						  trace_plan const& traces, std::size_t const& saved, std::size_t capacity) {
 	auto& s = *m_impl;
-	auto const context = floating_context(s.math.apy, s.math.fixed);
+	auto const context = s.math.context();
 	auto inputs = std::vector<value>{};
 	for (std::size_t i = 0; i < samples.size(); ++i) {
 		if (iteration > (std::numeric_limits<std::uint32_t>::max() - (samples[i] - 1)) / samples[i])
@@ -753,10 +916,15 @@ void finite_backend::step(simulation_code const& code, std::uint32_t iteration, 
 				break;
 			}
 			case instruction_type::update_delay:
-				next_delays[instruction.index] = s.math.cast_output(stack.back());
+				if (code.integer_results[code.delays[instruction.index].result_index])
+					next_delays[instruction.index] = s.math.as_integer(s.math.to_python(stack.back()));
+				else
+					next_delays[instruction.index] = s.math.cast_output(stack.back());
 				stack.pop_back();
 				continue;
 			case instruction_type::forward_value:
+				if (code.integer_results[instruction.result_index] && !std::holds_alternative<nb::int_>(stack.back()))
+					stack.back() = s.math.as_integer(s.math.to_python(stack.back()));
 				break;
 			default:
 				throw nb::type_error("Non-APyTypes instruction in finite simulation");
