@@ -38,6 +38,7 @@ from scipy.signal import freqz
 
 from b_asic._preferences import _with_default_plot_font
 from b_asic.gui_utils.icons import get_icon
+from b_asic.gui_utils.signal_analysis import SignalAnalysisDialog
 from b_asic.operation import ResultKey
 from b_asic.types import Num
 from b_asic.utils import interleave
@@ -302,6 +303,8 @@ class PlotWindow(QWidget):
     the Time plot style selector to switch between Stem (default) and Line
     without changing the current zoom or pan.
     Both styles can use a common scale based on the highest-rate result.
+    Signal analysis opens a separate view for spectra, spectrograms,
+    cross-correlation, and transfer-function estimation with coherence.
 
     Parameters
     ----------
@@ -462,6 +465,11 @@ class PlotWindow(QWidget):
         self._button_interleave.clicked.connect(self._create_interleaved_signal)
         listlayout.addWidget(self._button_interleave)
 
+        self._button_analysis = QPushButton("&Signal analysis…")
+        self._button_analysis.setEnabled(bool(self._raw_results))
+        self._button_analysis.clicked.connect(self._open_signal_analysis)
+        listlayout.addWidget(self._button_analysis)
+
         # Each plot can be enabled independently, in this vertical order.
         self._subplot_checkboxes = {}
         for name, label in (
@@ -573,6 +581,18 @@ class PlotWindow(QWidget):
 
     def _create_interleaved_signal(self) -> None:
         self._edit_interleaved_signal()
+
+    def _open_signal_analysis(self) -> None:
+        selected = [
+            source
+            for source, traces in self._source_traces.items()
+            if self._selected_keys.intersection(traces)
+        ]
+        dialog = SignalAnalysisDialog(self._raw_results, selected, self)
+        try:
+            dialog.exec_()
+        finally:
+            dialog.deleteLater()
 
     def _edit_interleaved_signal(self, name=None) -> None:
         selected = (
