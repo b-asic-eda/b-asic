@@ -18,7 +18,8 @@ void define_simulation_class(nanobind::module_& module) {
 	nb::class_<simulation>(module, "FastSimulation", nb::is_weak_referenceable())
 		.def(nb::init<nb::handle, nb::object, nb::object>(),
 			nb::arg("sfg"), nb::arg("input_providers").none() = nb::none(), nb::arg("data_type").none() = nb::none(),
-			"Construct a simulator; data_type selects APyTypes arithmetic, otherwise use complex double precision.")
+			"Algorithm signals use APyTypes arithmetic with data_type, otherwise complex double precision. "
+			"Logical integer signals use exact integer arithmetic in both modes.")
 
 		.def("set_input", &simulation::set_input,
 			nb::arg("index"), nb::arg("input_provider"),
@@ -57,7 +58,8 @@ void define_simulation_class(nanobind::module_& module) {
 		.def_prop_ro("results", &simulation::results,
 			"Return independent snapshots of all saved traces, indexed by operation result key.\n"
 			"Each array contains samples at the signal's native rate. Ordinary traces are complex128 NumPy arrays.\n"
-			"Finite arithmetic uses APyTypes arrays (NumPy bool for predicates); literal traces retain their own format.")
+			"Finite arithmetic uses APyTypes arrays (NumPy bool for predicates); literal traces retain their own format.\n"
+			"Logical integer traces are NumPy integer arrays, or object arrays for integers outside int64.")
 
 		.def("clear_results", &simulation::clear_results,
 			"Clear all results that were saved until now.")

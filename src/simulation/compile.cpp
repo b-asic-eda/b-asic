@@ -47,6 +47,18 @@ public:
 	simulation_code compile(nb::handle sfg) {
 		ASIC_DEBUG_MSG("Compiling code...");
 		this->initialize_code(nb::cast<std::size_t>(sfg.attr("input_count")), nb::cast<std::size_t>(sfg.attr("output_count")));
+		auto const resolved = nb::cast<nb::dict>(sfg.attr("validate_signal_types")());
+		for (auto [port, kind] : resolved)
+			if (nb::cast<std::string>(kind) == "integer")
+				m_integer_ports.insert(port.ptr());
+		m_code.has_integers = !m_integer_ports.empty();
+		m_finite |= m_code.has_integers;
+		for (auto input : sfg.attr("input_operations")) {
+			auto kind = nb::cast<std::string>(resolved[input.attr("outputs")[nb::int_{0}]]);
+			m_code.input_kinds.push_back(kind == "integer"                            ? input_kind::integer :
+											 kind == "boolean" && m_code.has_integers ? input_kind::boolean :
+																						input_kind::algorithm);
+		}
 		auto deferred_delays = delay_queue{};
 		this->add_outputs(sfg, deferred_delays);
 		this->add_probes(sfg, std::string_view{}, push_sfg(sfg_info_stack{}, sfg, 0), deferred_delays);
@@ -57,6 +69,10 @@ public:
 	}
 
 private:
+	bool is_integer(nb::handle port) const {
+		return m_integer_ports.count(port.ptr()) != 0;
+	}
+	std::unordered_set<PyObject*> m_integer_ports;
 	struct sfg_info final {
 		nb::handle sfg;
 		std::size_t prefix_length;
@@ -121,7 +137,15 @@ private:
 					this->add_source(op, 0, prefix, sfg_stack, deferred_delays);
 				}
 				if (type == operation_type::probe) {
-					m_code.result_aliases.emplace_back(key_base(op, prefix), m_added_results.at(pointer));
+					auto source_index = m_added_results.at(pointer);
+					if (is_integer(op.attr("inputs")[nb::int_{0}]) && !m_code.integer_results[source_index]) {
+						auto index = static_cast<result_index_type>(m_code.result_keys.size());
+						m_code.result_keys.push_back(key_base(op, prefix));
+						m_code.integer_results.push_back(true);
+						this->add_instruction(instruction_type::push_result, source_index, 1).index = source_index;
+						this->add_instruction(instruction_type::forward_value, index, 0);
+					} else
+						m_code.result_aliases.emplace_back(key_base(op, prefix), source_index);
 				}
 			} else if (type == operation_type::sfg) {
 				this->add_probes(op, key_base(op, prefix), push_sfg(sfg_stack, op, prefix.size()), deferred_delays);
@@ -202,6 +226,7 @@ private:
 										  .c_str());
 			}
 			m_code.result_keys.push_back(key_of_output(op, output_index, prefix));
+			m_code.integer_results.push_back(m_integer_ports.count(pointer) != 0);
 			m_incomplete_outputs.insert(pointer);
 			return it->second;
 		}
@@ -290,7 +315,11 @@ private:
 				type != operation_type::sfg) {
 				auto const input_count = nb::cast<std::size_t>(op.attr("input_count"));
 				auto const index = m_code.finite_operations.size();
-				m_code.finite_operations.push_back({nb::borrow<nb::object>(op), input_count, output_index, type});
+				bool integer_operands = false;
+				for (auto port : op.attr("inputs"))
+					integer_operands |= is_integer(port);
+				m_code.finite_operations.push_back(
+					{nb::borrow<nb::object>(op), input_count, output_index, type, m_code.integer_results[*result_index], integer_operands});
 				this->add_operation_inputs(op, output_index, input_count, prefix, sfg_stack, deferred_delays);
 				this->add_instruction(instruction_type::finite, *result_index, std::ptrdiff_t{1} - static_cast<std::ptrdiff_t>(input_count))
 					.index = index;

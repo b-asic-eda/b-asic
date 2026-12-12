@@ -28,18 +28,29 @@ simulation::simulation(nanobind::handle sfg, nb::object input_providers, nb::obj
 	, m_input_samples(m_input_functions.size(), 1)
 	, m_output_samples(nb::cast<std::size_t>(sfg.attr("output_count")), 1)
 	, m_input_lengths(m_input_functions.size()) {
-	if (!data_type.is_none())
-		m_finite = std::make_unique<finite_backend>(std::move(data_type), m_input_functions.size());
 	auto const multirate = nb::cast<bool>(sfg.attr("is_multirate"));
 	auto normalization = multirate ? sfg.attr("to_single_rate")() : nb::none();
-	m_code = compile_simulation(multirate ? nb::handle(normalization.attr("sfg")) : sfg, bool(m_finite));
+	m_code = compile_simulation(multirate ? nb::handle(normalization.attr("sfg")) : sfg, !data_type.is_none());
+	if (!data_type.is_none() || m_code.has_integers) {
+		std::vector<input_kind> input_kinds;
+		if (multirate) {
+			auto const counts = nb::cast<std::vector<std::size_t>>(normalization.attr("input_samples"));
+			std::size_t phase = 0;
+			for (auto count : counts) {
+				input_kinds.push_back(m_code.input_kinds.at(phase));
+				phase += count;
+			}
+		} else
+			input_kinds = m_code.input_kinds;
+		m_finite = std::make_unique<finite_backend>(std::move(data_type), std::move(input_kinds));
+	}
 	// Forwarding a graph interface leaves the previous instruction's value on the stack.
 	std::vector<result_index_type> source(m_code.result_keys.size());
 	for (std::size_t i = 0; i < source.size(); ++i)
 		source[i] = static_cast<result_index_type>(i);
 	result_index_type previous = 0;
 	for (auto const& op : m_code.instructions) {
-		if (op.type == instruction_type::forward_value)
+		if (op.type == instruction_type::forward_value && m_code.integer_results[op.result_index] == m_code.integer_results[previous])
 			source.at(op.result_index) = source.at(previous);
 		previous = op.result_index;
 	}

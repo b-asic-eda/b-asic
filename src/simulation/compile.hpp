@@ -14,6 +14,7 @@
 namespace asic {
 
 using result_key = std::string;
+enum class input_kind { algorithm, boolean, integer };
 
 struct simulation_code final {
 	struct finite_operation final {
@@ -21,6 +22,8 @@ struct simulation_code final {
 		std::size_t input_count;
 		std::size_t output_index;
 		operation_type type;
+		bool integer_output;
+		bool integer_operands;
 	};
 	struct custom_operation final {
 		// Python function used to evaluate the custom operation.
@@ -59,6 +62,9 @@ struct simulation_code final {
 	std::vector<delay_info> delays{};
 	// Keys for each result produced by the simulation. The index of the key matches the index of the result in the simulation state.
 	std::vector<result_key> result_keys{};
+	std::vector<bool> integer_results{};
+	std::vector<input_kind> input_kinds{};
+	bool has_integers = false;
 	// Observations reuse an existing result slot without evaluating or quantizing.
 	std::vector<std::pair<result_key, result_index_type>> result_aliases{};
 	// Number of values expected as input to the simulation.

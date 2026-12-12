@@ -8,10 +8,11 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import TYPE_CHECKING, cast
 
-from b_asic.core_operations import Constant
+from b_asic.core_operations import Constant, ConstantMultiplication
 from b_asic.operation import Operation, ResultKey
 from b_asic.port import InputPort, OutputPort
 from b_asic.signal import Signal
+from b_asic.signal_type import SignalType
 from b_asic.special_operations import Compression, Delay, Expansion, Input, Output
 from b_asic.types import GraphID
 from b_asic.utility_operations import Probe, Sink
@@ -57,11 +58,49 @@ def _source_key(port: InputPort, prefix: str = "") -> ResultKey:
     return source.operation.key(source.index, prefix + source.operation.graph_id)
 
 
-def _flatten_with_aliases(sfg: SFG) -> tuple[SFG, dict[ResultKey, ResultKey]]:
+def _flatten_with_aliases(
+    sfg: SFG,
+) -> tuple[SFG, dict[ResultKey, ResultKey], set[ResultKey]]:
     """Flatten a copy while retaining hierarchical result keys at interfaces."""
     from b_asic.sfg import SFG  # noqa: PLC0415
 
     graph = sfg()
+    # Flattening interfaces and replacing within-period delays by wires must
+    # not remove the zero-extension from a boolean producer to integer storage.
+    kinds = graph.validate_signal_types()
+    used_ids = {port.operation.graph_id for port in kinds}
+    extensions = {}
+    extension_names = set()
+    serial = 0
+    for port, kind in kinds.items():
+        if kind is not SignalType.INTEGER:
+            continue
+        op = port.operation
+        # A nested interface may be the only constraint on a surviving operation.
+        if (
+            op.signal_type is None
+            and SignalType.INTEGER in op._polymorphic_signal_types
+        ):
+            op.signal_type = SignalType.INTEGER
+        if not isinstance(port, InputPort) or not isinstance(
+            op, (Output, Probe, Delay, SFG)
+        ):
+            continue
+        source = port.connected_source
+        if source is None or kinds[source] is not SignalType.BOOLEAN:
+            continue
+        if source not in extensions:
+            while (name := GraphID(f"rate_integer{serial}")) in used_ids:
+                serial += 1
+            serial += 1
+            extend = ConstantMultiplication(1, source, signal_type=SignalType.INTEGER)
+            extend.graph_id = name
+            extensions[source] = extend.output(0)
+            extension_names.add(name)
+        port.signals[0].set_source(extensions[source])
+    if extensions:
+        graph = graph()
+    internal_keys = set()
     aliases: dict[ResultKey, ResultKey] = {}
     graphs = [(graph, "")]
     operations = []
@@ -69,6 +108,8 @@ def _flatten_with_aliases(sfg: SFG) -> tuple[SFG, dict[ResultKey, ResultKey]]:
         current_graph, prefix = graphs.pop()
         for op in current_graph.operations:
             key_base = prefix + op.graph_id
+            if op.graph_id in extension_names:
+                internal_keys.add(ResultKey(key_base))
             operations.append((op, key_base))
             if isinstance(op, SFG):
                 inner_prefix = key_base + "."
@@ -95,7 +136,7 @@ def _flatten_with_aliases(sfg: SFG) -> tuple[SFG, dict[ResultKey, ResultKey]]:
             visited.add(source)
             source = aliases[source]
         aliases[key] = source
-    return graph, aliases
+    return graph, aliases, internal_keys
 
 
 def _input_samples(operation: Operation, output_samples: int | Fraction) -> Fraction:
@@ -181,7 +222,7 @@ def normalize_rates(sfg: SFG) -> RateNormalization:
     """Build phase copies, replacing rate changes and within-period delays by wiring."""
     from b_asic.sfg import SFG  # noqa: PLC0415
 
-    graph, aliases = _flatten_with_aliases(sfg)
+    graph, aliases, internal_keys = _flatten_with_aliases(sfg)
     counts = _sample_counts(graph)
     copies: dict[Operation, list[Operation]] = {}
     sources: dict[tuple[OutputPort, int], OutputPort] = {}
@@ -304,6 +345,8 @@ def normalize_rates(sfg: SFG) -> RateNormalization:
     }
     for key, source in aliases.items():
         result_phases[key] = result_phases[source]
+    for key in internal_keys:
+        del result_phases[key]
     return RateNormalization(
         sfg=normalized,
         input_samples=input_samples,
