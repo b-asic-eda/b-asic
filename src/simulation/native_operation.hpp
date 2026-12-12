@@ -7,11 +7,11 @@
 
 #include "../number.hpp"
 #include "../span.hpp"
+#include "operation_type.hpp"
 
 #include <functional>
 #include <nanobind/nanobind.h>
 #include <optional>
-#include <string>
 
 namespace asic {
 
@@ -19,10 +19,10 @@ namespace asic {
 struct native_operation final {
 	std::function<number(span<number const>)> evaluate;
 	std::size_t input_count;
-	std::string name;
+	operation_type type;
 };
 
-[[nodiscard]] std::optional<native_operation> compile_native_operation(nanobind::handle op, std::size_t output_index);
+[[nodiscard]] std::optional<native_operation> compile_native_operation(nanobind::handle op, std::size_t output_index, operation_type type);
 
 } // namespace asic
 

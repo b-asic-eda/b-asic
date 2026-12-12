@@ -110,56 +110,56 @@ number winograd7(span<number const> x, std::size_t output) {
 
 } // namespace
 
-std::optional<native_operation> compile_native_operation(nb::handle op, std::size_t output) {
-	auto const name = nb::cast<std::string>(op.attr("type_name")());
+std::optional<native_operation> compile_native_operation(nb::handle op, std::size_t output, operation_type type) {
 	auto evaluate = evaluator{};
-	if (name == "neg") {
+	if (type == operation_type::neg) {
 		evaluate = [](auto x) {
 			return -x[0];
 		};
-	} else if (name == "imul") {
+	} else if (type == operation_type::imul) {
 		evaluate = [](auto x) {
 			return x[0] * imaginary_unit;
 		};
-	} else if (name == "add" || name == "sub" || name == "addsub") {
+	} else if (type == operation_type::add || type == operation_type::sub || type == operation_type::addsub) {
 		auto const scale0 = std::pow(2.0, nb::cast<int>(op.attr("in0_scale")));
 		auto const scale1 = std::pow(2.0, nb::cast<int>(op.attr("in1_scale")));
 		auto const scale_out = std::pow(2.0, nb::cast<int>(op.attr("out0_scale")));
 		auto const mul_j = nb::cast<bool>(op.attr("mul_j"));
-		auto const is_add = name == "add" || (name == "addsub" && nb::cast<bool>(op.attr("is_add")));
+		auto const is_add = type == operation_type::add || (type == operation_type::addsub && nb::cast<bool>(op.attr("is_add")));
 		evaluate = [=](auto x) {
 			auto const a = x[0] / scale0;
 			auto const b = mul_j ? (x[1] / scale1) * imaginary_unit : x[1] / scale1;
 			return (is_add ? a + b : a - b) / scale_out;
 		};
-	} else if (name == "div" || name == "sqrt" || name == "abs" || name == "rec" || name == "recsqrt" || name == "replacezero") {
+	} else if (type == operation_type::div || type == operation_type::sqrt || type == operation_type::abs || type == operation_type::rec ||
+			   type == operation_type::recsqrt || type == operation_type::replacezero) {
 		auto const real_valued = nb::cast<std::optional<bool>>(op.attr("real_valued")).value_or(false);
-		auto const value = name == "replacezero" ? nb::cast<number>(op.attr("value")) : number{};
+		auto const value = type == operation_type::replacezero ? nb::cast<number>(op.attr("value")) : number{};
 		evaluate = [=](auto x) -> number {
 			auto const a = real_valued ? number{x[0].real()} : x[0];
-			if (name == "div") {
+			if (type == operation_type::div) {
 				auto const b = real_valued ? number{x[1].real()} : x[1];
 				return b == number{} ? number{infinity} : a / b;
 			}
-			if (name == "sqrt") {
+			if (type == operation_type::sqrt) {
 				return real_valued ? number{std::sqrt(a.real())} : std::sqrt(a);
 			}
-			if (name == "abs") {
+			if (type == operation_type::abs) {
 				return std::abs(a);
 			}
-			if (name == "replacezero") {
+			if (type == operation_type::replacezero) {
 				return a == number{} ? (real_valued ? number{value.real()} : value) : a;
 			}
 			if (a == number{}) {
 				return infinity;
 			}
-			return name == "rec" ? 1.0 / a : std::pow(a, -0.5);
+			return type == operation_type::rec ? 1.0 / a : std::pow(a, -0.5);
 		};
-	} else if (name == "rshift" || name == "lshift" || name == "shift") {
+	} else if (type == operation_type::rshift || type == operation_type::lshift || type == operation_type::shift) {
 		auto const value = nb::cast<int>(op.attr("value"));
-		auto const scale = std::pow(2.0, name == "lshift" ? double(value) : -double(value));
+		auto const scale = std::pow(2.0, type == operation_type::lshift ? double(value) : -double(value));
 		auto const divisor = std::pow(2.0, value);
-		if (name == "shift") {
+		if (type == operation_type::shift) {
 			evaluate = [=](auto x) {
 				return x[0] / divisor;
 			};
@@ -168,81 +168,82 @@ std::optional<native_operation> compile_native_operation(nb::handle op, std::siz
 				return x[0] * scale;
 			};
 		}
-	} else if (name == "mad") {
+	} else if (type == operation_type::mad) {
 		auto const do_add = nb::cast<bool>(op.attr("do_add"));
 		evaluate = [=](auto x) {
 			return do_add ? x[0] * x[1] + x[2] : x[0] * x[1];
 		};
-	} else if (name == "mads") {
+	} else if (type == operation_type::mads) {
 		auto const is_add = nb::cast<bool>(op.attr("is_add"));
 		auto const do_addsub = nb::cast<bool>(op.attr("do_addsub"));
 		evaluate = [=](auto x) {
 			auto const product = x[1] * x[2];
 			return do_addsub ? (is_add ? x[0] + product : x[0] - product) : (is_add ? product : -product);
 		};
-	} else if (name == "cmp" && !nb::hasattr(op, "comparison_type")) {
+	} else if (type == operation_type::cmp && !nb::hasattr(op, "comparison_type")) {
 		evaluate = [=](auto x) {
 			require_real(x[0], x[1], "core_operations.Comparator does not support complex numbers.");
 			return x[(x[0].real() <= x[1].real()) ? output : 1 - output];
 		};
-	} else if (name == "copysign") {
+	} else if (type == operation_type::copysign) {
 		evaluate = [](auto x) -> number {
 			require_real(x[0], x[1], "core_operations.CopySign does not support complex numbers.");
 			return std::copysign(x[0].real(), x[1].real());
 		};
 	} else if (nb::hasattr(op, "comparison_type") &&
-			   (name == "cmp" || name == "lt" || name == "le" || name == "gt" || name == "ge" || name == "eq" || name == "ne")) {
-		auto const predicate = nb::cast<std::string>(op.attr("comparison_type"));
+			   (type == operation_type::cmp || type == operation_type::lt || type == operation_type::le || type == operation_type::gt ||
+				type == operation_type::ge || type == operation_type::eq || type == operation_type::ne)) {
+		auto const predicate = comparison_type_from_symbol(nb::cast<std::string>(op.attr("comparison_type")));
 		evaluate = [=](auto x) -> number {
-			if (predicate == "==") {
+			if (predicate == operation_type::eq) {
 				return double(x[0] == x[1]);
 			}
-			if (predicate == "!=") {
+			if (predicate == operation_type::ne) {
 				return double(x[0] != x[1]);
 			}
 			require_real(x[0], x[1], "Ordered comparisons do not support complex values");
 			auto const a = x[0].real();
 			auto const b = x[1].real();
-			if (predicate == "<") {
+			if (predicate == operation_type::lt) {
 				return double(a < b);
 			}
-			if (predicate == "<=") {
+			if (predicate == operation_type::le) {
 				return double(a <= b);
 			}
-			if (predicate == ">") {
+			if (predicate == operation_type::gt) {
 				return double(a > b);
 			}
 			return double(a >= b);
 		};
-	} else if (name == "select") {
+	} else if (type == operation_type::select) {
 		evaluate = [](auto x) {
 			return x[0] != number{} ? x[1] : x[2];
 		};
-	} else if (name == "c2r") {
+	} else if (type == operation_type::c2r) {
 		evaluate = [=](auto x) -> number {
 			return output == 0 ? x[0].real() : x[0].imag();
 		};
-	} else if (name == "r2c") {
+	} else if (type == operation_type::r2c) {
 		evaluate = [](auto x) {
 			if (x[0].imag() != 0 || x[1].imag() != 0) {
 				throw nb::type_error("RealToComplex requires real inputs");
 			}
 			return number{x[0].real(), x[1].real()};
 		};
-	} else if (name == "r2difbfly" || name == "r2ditbfly" || name == "r2tfbfly") {
-		auto const w0 = name == "r2tfbfly" ? nb::cast<number>(op.attr("w0")) : nb::cast<number>(op.attr("w"));
-		auto const w1 = name == "r2tfbfly" ? nb::cast<number>(op.attr("w1")) : w0;
+	} else if (type == operation_type::r2difbfly || type == operation_type::r2ditbfly || type == operation_type::r2tfbfly) {
+		auto const w0 = type == operation_type::r2tfbfly ? nb::cast<number>(op.attr("w0")) : nb::cast<number>(op.attr("w"));
+		auto const w1 = type == operation_type::r2tfbfly ? nb::cast<number>(op.attr("w1")) : w0;
 		evaluate = [=](auto x) {
-			if (name == "r2ditbfly") {
+			if (type == operation_type::r2ditbfly) {
 				auto const b = w0 * x[1];
 				return output == 0 ? x[0] + b : x[0] - b;
 			}
 			if (output == 0) {
-				return name == "r2tfbfly" ? w0 * (x[0] + x[1]) : x[0] + x[1];
+				return type == operation_type::r2tfbfly ? w0 * (x[0] + x[1]) : x[0] + x[1];
 			}
 			return w1 * (x[0] - x[1]);
 		};
-	} else if (name == "r4bfly") {
+	} else if (type == operation_type::r4bfly) {
 		evaluate = [=](auto x) {
 			auto const s0 = x[0] + x[2];
 			auto const s1 = x[1] + x[3];
@@ -250,39 +251,40 @@ std::optional<native_operation> compile_native_operation(nb::handle op, std::siz
 			auto const s3 = imaginary_unit * (x[3] - x[1]);
 			return std::array<number, 4>{s0 + s1, s2 + s3, s0 - s1, s2 - s3}[output];
 		};
-	} else if (name == "r3win") {
+	} else if (type == operation_type::r3win) {
 		evaluate = [=](auto x) {
 			return winograd3(x, output);
 		};
-	} else if (name == "r5win") {
+	} else if (type == operation_type::r5win) {
 		evaluate = [=](auto x) {
 			return winograd5(x, output);
 		};
-	} else if (name == "r7win") {
+	} else if (type == operation_type::r7win) {
 		evaluate = [=](auto x) {
 			return winograd7(x, output);
 		};
-	} else if (name == "sym2p" || name == "ser2p" || name == "par2p" || name == "rfs3p" || name == "rfp3p") {
+	} else if (type == operation_type::sym2p || type == operation_type::ser2p || type == operation_type::par2p ||
+			   type == operation_type::rfs3p || type == operation_type::rfp3p) {
 		auto const value = nb::cast<number>(op.attr("value"));
 		evaluate = [=](auto x) {
 			auto const a = x[0];
 			auto const b = x[1];
-			if (name == "sym2p") {
+			if (type == operation_type::sym2p) {
 				auto const tmp = value * (b - a);
 				return output == 0 ? b + tmp : a + tmp;
 			}
-			if (name == "ser2p") {
+			if (type == operation_type::ser2p) {
 				auto const s = a + b;
 				auto const y0 = a - value * s;
 				return output == 0 ? y0 : -(s + y0);
 			}
-			if (name == "par2p") {
+			if (type == operation_type::par2p) {
 				auto const s = b - a;
 				auto const y1 = b - value * s;
 				return output == 0 ? y1 + s : y1;
 			}
 			auto const c = x[2];
-			if (name == "rfs3p") {
+			if (type == operation_type::rfs3p) {
 				auto const s = a + c;
 				if (output == 1) {
 					return -s;
@@ -294,10 +296,10 @@ std::optional<native_operation> compile_native_operation(nb::handle op, std::siz
 			auto const y1 = c + product;
 			return std::array<number, 3>{y1 + b - a, y1, b + product}[output];
 		};
-	} else if (name == "ser3p" || name == "par3p") {
+	} else if (type == operation_type::ser3p || type == operation_type::par3p) {
 		auto const values = nb::cast<std::array<number, 2>>(op.attr("value"));
 		evaluate = [=](auto x) {
-			if (name == "ser3p") {
+			if (type == operation_type::ser3p) {
 				auto const s = x[0] + x[1] + x[2];
 				auto const y0 = x[0] - values[0] * s;
 				auto const y1 = x[1] - values[1] * s;
@@ -311,7 +313,7 @@ std::optional<native_operation> compile_native_operation(nb::handle op, std::siz
 	} else {
 		return std::nullopt;
 	}
-	return native_operation{std::move(evaluate), nb::cast<std::size_t>(op.attr("input_count")), name};
+	return native_operation{std::move(evaluate), nb::cast<std::size_t>(op.attr("input_count")), type};
 }
 
 } // namespace asic

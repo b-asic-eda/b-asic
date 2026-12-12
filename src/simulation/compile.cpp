@@ -85,6 +85,15 @@ private:
 
 	static constexpr auto no_result_index = std::numeric_limits<result_index_type>::max();
 
+	operation_type type_of(nb::handle op) {
+		auto const found = m_operation_types.find(op.ptr());
+		if (found != m_operation_types.end())
+			return found->second;
+		auto const type = operation_type_from_name(nb::cast<std::string>(op.attr("type_name")()));
+		m_operation_types.emplace(op.ptr(), type);
+		return type;
+	}
+
 	void initialize_code(std::size_t input_count, std::size_t output_count) {
 		m_code.required_stack_size = 0;
 		m_code.input_count = input_count;
@@ -99,8 +108,8 @@ private:
 
 	void add_probes(nb::handle sfg, std::string_view prefix, sfg_info_stack const& sfg_stack, delay_queue& deferred_delays) {
 		for (auto const op : sfg.attr("operations")) {
-			auto const type_name = nb::cast<std::string>(op.attr("type_name")());
-			if (type_name == "probe" || type_name == "sink") {
+			auto const type = this->type_of(op);
+			if (type == operation_type::probe || type == operation_type::sink) {
 				auto const source = nb::object{op.attr("inputs")[nb::int_{0}].attr("connected_source")};
 				if (source.is_none()) {
 					throw nb::value_error("Missing source in observation.");
@@ -111,10 +120,10 @@ private:
 					// by run_simulation. Compile otherwise unreachable branches too.
 					this->add_source(op, 0, prefix, sfg_stack, deferred_delays);
 				}
-				if (type_name == "probe") {
+				if (type == operation_type::probe) {
 					m_code.result_aliases.emplace_back(key_base(op, prefix), m_added_results.at(pointer));
 				}
-			} else if (type_name == "sfg") {
+			} else if (type == operation_type::sfg) {
 				this->add_probes(op, key_base(op, prefix), push_sfg(sfg_stack, op, prefix.size()), deferred_delays);
 			}
 		}
@@ -180,7 +189,7 @@ private:
 		auto* const pointer = op.attr("outputs")[nb::int_{output_index}].ptr();
 		if (m_incomplete_outputs.count(pointer) != 0) {
 			// Make sure the output doesn't depend on its own value, unless it's a delay operation.
-			if (nb::cast<std::string>(op.attr("type_name")()) != "t") {
+			if (this->type_of(op) != operation_type::t) {
 				throw nb::value_error("Direct feedback loop detected in simulation SFG");
 			}
 		}
@@ -268,57 +277,57 @@ private:
 
 	void add_operation_output(nb::handle op, std::size_t output_index, std::string_view prefix, sfg_info_stack const& sfg_stack,
 							  delay_queue& deferred_delays) {
-		auto const type_name = nb::cast<std::string>(op.attr("type_name")());
+		auto const type = this->type_of(op);
 		auto const real_valued = nb::hasattr(op, "real_valued") && nb::cast<std::optional<bool>>(op.attr("real_valued")).value_or(false);
-		auto const native_addsub = (type_name == "add" || type_name == "sub") && !nb::cast<bool>(op.attr("mul_j")) &&
+		// Plain add/sub use direct bytecode; scaled or complex rotations use a compiled evaluator.
+		auto const direct_addsub = (type == operation_type::add || type == operation_type::sub) && !nb::cast<bool>(op.attr("mul_j")) &&
 			nb::cast<int>(op.attr("in0_scale")) == 0 && nb::cast<int>(op.attr("in1_scale")) == 0 &&
 			nb::cast<int>(op.attr("out0_scale")) == 0;
-		if (type_name == "out" || type_name == "write") {
+		if (type == operation_type::out || type == operation_type::write) {
 			this->add_source(op, 0, prefix, sfg_stack, deferred_delays);
 		} else if (auto const result_index = this->begin_operation_output(op, output_index, prefix)) {
-			if (m_finite && type_name != "in" && type_name != "read" && type_name != "t" && type_name != "sfg") {
+			if (m_finite && type != operation_type::in && type != operation_type::read && type != operation_type::t &&
+				type != operation_type::sfg) {
 				auto const input_count = nb::cast<std::size_t>(op.attr("input_count"));
 				auto const index = m_code.finite_operations.size();
-				m_code.finite_operations.push_back({nb::borrow<nb::object>(op), input_count, output_index});
+				m_code.finite_operations.push_back({nb::borrow<nb::object>(op), input_count, output_index, type});
 				this->add_operation_inputs(op, output_index, input_count, prefix, sfg_stack, deferred_delays);
 				this->add_instruction(instruction_type::finite, *result_index, std::ptrdiff_t{1} - static_cast<std::ptrdiff_t>(input_count))
 					.index = index;
-			} else if (type_name == "c") {
+			} else if (type == operation_type::c) {
 				this->add_instruction(instruction_type::push_constant, *result_index, 1).value = nb::cast<number>(op.attr("value"));
-			} else if (type_name == "add" && native_addsub) {
-				this->add_binary_operation_output(op, *result_index, prefix, sfg_stack, deferred_delays, instruction_type::addition);
-			} else if (type_name == "sub" && native_addsub) {
-				this->add_binary_operation_output(op, *result_index, prefix, sfg_stack, deferred_delays, instruction_type::subtraction);
-			} else if (type_name == "mul") {
-				this->add_binary_operation_output(op, *result_index, prefix, sfg_stack, deferred_delays, instruction_type::multiplication);
-			} else if (type_name == "div" && !real_valued) {
-				this->add_binary_operation_output(op, *result_index, prefix, sfg_stack, deferred_delays, instruction_type::division);
-			} else if (type_name == "min") {
+			} else if (type == operation_type::add && direct_addsub) {
+				this->add_binary_operation_output(op, *result_index, prefix, sfg_stack, deferred_delays, instruction_type::add);
+			} else if (type == operation_type::sub && direct_addsub) {
+				this->add_binary_operation_output(op, *result_index, prefix, sfg_stack, deferred_delays, instruction_type::sub);
+			} else if (type == operation_type::mul) {
+				this->add_binary_operation_output(op, *result_index, prefix, sfg_stack, deferred_delays, instruction_type::mul);
+			} else if (type == operation_type::div && !real_valued) {
+				this->add_binary_operation_output(op, *result_index, prefix, sfg_stack, deferred_delays, instruction_type::div);
+			} else if (type == operation_type::min) {
 				this->add_binary_operation_output(op, *result_index, prefix, sfg_stack, deferred_delays, instruction_type::min);
-			} else if (type_name == "max") {
+			} else if (type == operation_type::max) {
 				this->add_binary_operation_output(op, *result_index, prefix, sfg_stack, deferred_delays, instruction_type::max);
-			} else if (type_name == "sqrt" && !real_valued) {
-				this->add_unary_operation_output(op, *result_index, prefix, sfg_stack, deferred_delays, instruction_type::square_root);
-			} else if (type_name == "conj") {
-				this->add_unary_operation_output(
-					op, *result_index, prefix, sfg_stack, deferred_delays, instruction_type::complex_conjugate);
-			} else if (type_name == "abs" && !real_valued) {
-				this->add_unary_operation_output(op, *result_index, prefix, sfg_stack, deferred_delays, instruction_type::absolute);
-			} else if (type_name == "cmul") {
+			} else if (type == operation_type::sqrt && !real_valued) {
+				this->add_unary_operation_output(op, *result_index, prefix, sfg_stack, deferred_delays, instruction_type::sqrt);
+			} else if (type == operation_type::conj) {
+				this->add_unary_operation_output(op, *result_index, prefix, sfg_stack, deferred_delays, instruction_type::conj);
+			} else if (type == operation_type::abs && !real_valued) {
+				this->add_unary_operation_output(op, *result_index, prefix, sfg_stack, deferred_delays, instruction_type::abs);
+			} else if (type == operation_type::cmul) {
 				this->add_source(op, 0, prefix, sfg_stack, deferred_delays);
-				this->add_instruction(instruction_type::constant_multiplication, *result_index, 0).value = nb::cast<number>(
-					op.attr("value"));
-			} else if (type_name == "r2bfly") {
+				this->add_instruction(instruction_type::cmul, *result_index, 0).value = nb::cast<number>(op.attr("value"));
+			} else if (type == operation_type::r2bfly) {
 				if (output_index == 0) {
 					this->add_source(op, 0, prefix, sfg_stack, deferred_delays);
 					this->add_source(op, 1, prefix, sfg_stack, deferred_delays);
-					this->add_instruction(instruction_type::addition, *result_index, -1);
+					this->add_instruction(instruction_type::add, *result_index, -1);
 				} else {
 					this->add_source(op, 0, prefix, sfg_stack, deferred_delays);
 					this->add_source(op, 1, prefix, sfg_stack, deferred_delays);
-					this->add_instruction(instruction_type::subtraction, *result_index, -1);
+					this->add_instruction(instruction_type::sub, *result_index, -1);
 				}
-			} else if (type_name == "in" || type_name == "read") {
+			} else if (type == operation_type::in || type == operation_type::read) {
 				if (sfg_stack.empty()) {
 					throw nb::value_error("Encountered Input operation outside SFG in simulation");
 				}
@@ -330,7 +339,7 @@ private:
 					this->add_source(info.sfg, input_index, prefix.substr(0, info.prefix_length), pop_sfg(sfg_stack), deferred_delays);
 					this->add_instruction(instruction_type::forward_value, *result_index, 0);
 				}
-			} else if (type_name == "t") {
+			} else if (type == operation_type::t) {
 				auto const delay_index = this->add_delay_info(m_finite ? number{} : nb::cast<number>(op.attr("initial_value")),
 															  *result_index);
 				if (m_finite) {
@@ -338,12 +347,12 @@ private:
 				}
 				deferred_delays.emplace_back(delay_index, op, std::string{prefix}, sfg_stack);
 				this->add_instruction(instruction_type::push_delay, *result_index, 1).index = delay_index;
-			} else if (type_name == "sfg") {
+			} else if (type == operation_type::sfg) {
 				auto const output_op = nb::handle{op.attr("output_operations")[nb::int_{output_index}]};
 				this->add_source(output_op, 0, key_base(op, prefix), push_sfg(sfg_stack, op, prefix.size()), deferred_delays);
 				m_code.result_aliases.emplace_back(key_base(output_op, key_base(op, prefix)), *result_index);
 				this->add_instruction(instruction_type::forward_value, *result_index, 0);
-			} else if (auto native = compile_native_operation(op, output_index)) {
+			} else if (auto native = compile_native_operation(op, output_index, type)) {
 				auto const input_count = native->input_count;
 				auto const native_index = m_code.native_operations.size();
 				m_code.native_operations.push_back(std::move(*native));
@@ -367,6 +376,7 @@ private:
 	}
 
 	simulation_code m_code{};
+	std::unordered_map<PyObject const*, operation_type> m_operation_types{};
 	bool m_finite;
 	added_output_cache m_incomplete_outputs{};
 	added_result_cache m_added_results{};

@@ -20,6 +20,7 @@ struct simulation_code final {
 		nanobind::object operation;
 		std::size_t input_count;
 		std::size_t output_index;
+		operation_type type;
 	};
 	struct custom_operation final {
 		// Python function used to evaluate the custom operation.
