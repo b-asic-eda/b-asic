@@ -23,6 +23,16 @@ def pytest_addoption(parser):
 
 
 @pytest.fixture
+def qtbot(qtbot, qapp):
+    from qtpy.QtCore import QEvent
+
+    yield qtbot
+    # pytest-qt closes registered widgets with deleteLater(). Without a running
+    # event loop, processEvents() alone does not deliver their DeferredDelete events.
+    qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+@pytest.fixture
 def datadir(tmpdir, request):
     filepath = Path(request.module.__file__)
 

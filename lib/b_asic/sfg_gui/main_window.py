@@ -251,7 +251,7 @@ class SFGMainWindow(QMainWindow):
         )
         self._rotate_counterclockwise_action.setShortcut(QKeySequence("Shift+R"))
         self._rotate_counterclockwise_action.triggered.connect(
-            lambda: self._rotate_selected(clockwise=False)
+            self._rotate_selected_counterclockwise
         )
         self._ui.edit_menu.addAction(self._rotate_clockwise_action)
         self._ui.edit_menu.addAction(self._rotate_counterclockwise_action)
@@ -261,9 +261,7 @@ class SFGMainWindow(QMainWindow):
         self._flip_horizontal_action.triggered.connect(self._flip_selected)
         self._flip_vertical_action = QAction("Flip vertical", self)
         self._flip_vertical_action.setShortcut(QKeySequence("V"))
-        self._flip_vertical_action.triggered.connect(
-            lambda: self._flip_selected(vertical=True)
-        )
+        self._flip_vertical_action.triggered.connect(self._flip_selected_vertically)
         self._ui.edit_menu.addAction(self._flip_horizontal_action)
         self._ui.edit_menu.addAction(self._flip_vertical_action)
 
@@ -557,12 +555,10 @@ class SFGMainWindow(QMainWindow):
             self._zoom_to_fit()
 
     def _create_recent_file_actions_and_menus(self) -> None:
+        self._ui.recent_sfg.triggered.connect(self._open_recent_file)
         for _ in range(self._max_recent_files):
             recent_file_action = QAction(self._ui.recent_sfg)
             recent_file_action.setVisible(False)
-            recent_file_action.triggered.connect(
-                lambda b=0, x=recent_file_action: self._open_recent_file(x)
-            )
             self._recent_files_actions.append(recent_file_action)
             self._ui.recent_sfg.addAction(recent_file_action)
 
@@ -1263,6 +1259,12 @@ class SFGMainWindow(QMainWindow):
     def _rotate_selected(self, event=None, clockwise: bool = True) -> None:
         for button in list(self._pressed_operations):
             button.set_rotation(button.rotation_angle() + (90 if clockwise else -90))
+
+    def _rotate_selected_counterclockwise(self, event=None) -> None:
+        self._rotate_selected(clockwise=False)
+
+    def _flip_selected_vertically(self, event=None) -> None:
+        self._flip_selected(vertical=True)
 
     def _flip_selected(self, event=None, vertical: bool = False) -> None:
         """Reflect each selected operation about its own center."""

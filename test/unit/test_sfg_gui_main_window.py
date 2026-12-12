@@ -1,12 +1,15 @@
 """SFG editor selection, simulation, and precedence graph actions."""
 
+import gc
+import weakref
+
 import numpy as np
 import pytest
 from graphviz import Digraph
 
 pytest.importorskip("qtpy.QtWidgets", exc_type=ImportError)
 
-from qtpy.QtCore import QRectF, QSettings, Qt, QThread
+from qtpy.QtCore import QEvent, QRectF, QSettings, Qt, QThread
 from qtpy.QtGui import QImage, QPainter
 from qtpy.QtWidgets import QDialog, QPushButton
 
@@ -34,6 +37,22 @@ def sfg_window(qtbot, monkeypatch, tmp_path):
 def loaded_sfg_window(sfg_window, sfg_two_tap_fir):
     sfg_window._load_sfg(sfg_two_tap_fir)
     return sfg_window
+
+
+def test_deleting_editor_releases_routing_engine(qapp, sfg_two_tap_fir):
+    window = SFGMainWindow()
+    window._load_sfg(sfg_two_tap_fir)
+    engine = weakref.ref(window._native.engine)
+    window.simulate_sfg()
+    window._simulation_dialog.reject()
+    window._simulation_dialog.deleteLater()
+    window.close()
+    window.deleteLater()
+    del window
+    qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    gc.collect()
+
+    assert engine() is None
 
 
 @pytest.mark.parametrize("with_saved_positions", [False, True])
