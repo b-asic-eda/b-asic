@@ -109,7 +109,7 @@ operation or near its old/new box and ports are rerouted together with their
 fanout branches, while unchanged wires reserve their lanes. Releasing the mouse
 runs a full routing pass to restore the complete layout optimization.
 Placement and routing run in the ``b_asic._sfg_gui`` C++ extension, built with
-pybind11 by the existing Meson build. It does not depend on Qt. Each editor
+nanobind by the existing Meson build. It does not depend on Qt. Each editor
 retains its graph, operation and port geometry, branches, and route buffers in
 one native engine. Python sends changed records and paints only returned path
 updates; unchanged paths stay in the engine between events. Native computations

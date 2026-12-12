@@ -53,17 +53,19 @@ namespace asic {
 		case instruction_type::push_result:             return fmt::format("push_result results[{}]", instruction.index);
 		case instruction_type::push_delay:              return fmt::format("push_delay delays[{}]", instruction.index);
 		case instruction_type::push_constant:           return fmt::format("push_constant {}", format_number(instruction.value));
-		case instruction_type::addition:                return "addition";
-		case instruction_type::subtraction:             return "subtraction";
-		case instruction_type::multiplication:          return "multiplication";
-		case instruction_type::division:                return "division";
+		case instruction_type::add:                     return "add";
+		case instruction_type::sub:                     return "sub";
+		case instruction_type::mul:                     return "mul";
+		case instruction_type::div:                     return "div";
 		case instruction_type::min:                     return "min";
 		case instruction_type::max:                     return "max";
-		case instruction_type::square_root:             return "square_root";
-		case instruction_type::complex_conjugate:       return "complex_conjugate";
-		case instruction_type::absolute:                return "absolute";
-		case instruction_type::constant_multiplication: return fmt::format("constant_multiplication {}", format_number(instruction.value));
+		case instruction_type::sqrt:                    return "sqrt";
+		case instruction_type::conj:                    return "conj";
+		case instruction_type::abs:                     return "abs";
+		case instruction_type::cmul:                    return fmt::format("cmul {}", format_number(instruction.value));
 		case instruction_type::update_delay:            return fmt::format("update_delay delays[{}]", instruction.index);
+		case instruction_type::native:                  return fmt::format("native native_operations[{}]", instruction.index);
+		case instruction_type::finite:                  return fmt::format("finite finite_operations[{}]", instruction.index);
 		case instruction_type::custom:                  return fmt::format("custom custom_sources[{}]", instruction.index);
 		case instruction_type::forward_value:           return "forward_value";
 	}
@@ -75,6 +77,9 @@ namespace asic {
 	auto result = std::string{};
 	for (auto const& [i, instruction] : enumerate(code.instructions)) {
 		auto instruction_string = format_compiled_simulation_code_instruction(instruction);
+		if (instruction.type == instruction_type::native) {
+			instruction_string += fmt::format(" ({})", operation_type_name(code.native_operations[instruction.index].type));
+		}
 		if (instruction.result_index < code.result_keys.size()) {
 			instruction_string = fmt::format(
 				"{:<26} -> {}: \"{}\"", instruction_string, instruction.result_index, code.result_keys[instruction.result_index]);

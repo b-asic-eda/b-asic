@@ -37,8 +37,16 @@ endif
 fmt = subproject('fmt', default_options: ['header-only=true'])
 fmt_dep = fmt.get_variable('fmt_header_only_dep')
 
-# pybind11
-pybind11_dep = dependency('pybind11')
+# Python bindings for the simulation and GUI extensions.
+nanobind_dep = dependency('nanobind', version: '>=3.1.0')
+# Keep the scalar implementation tied to the release validated by the bit tests.
+apytypes_core = subproject('apytypes')
+apytypes_core_dep = apytypes_core.get_variable('apytypes_core_dep')
+install_data(
+  apytypes_core.get_variable('apytypes_license'),
+  install_dir: py3.get_install_dir() / 'b_asic' / 'licenses',
+  rename: 'APyTypes.txt',
+)
 
 subdir('lib')
 subdir('src')

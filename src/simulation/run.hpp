@@ -5,7 +5,6 @@
 #include "../span.hpp"
 #include "compile.hpp"
 
-#include <cstdint>
 #include <vector>
 
 namespace asic {
@@ -15,8 +14,7 @@ struct simulation_state final {
 	std::vector<number> results{};
 };
 
-simulation_state run_simulation(simulation_code const& code, span<number const> inputs, span<number> delays,
-								std::optional<std::uint8_t> bits_override, bool quantize);
+void run_simulation(simulation_code const& code, span<number const> inputs, span<number> delays, simulation_state& state);
 
 } // namespace asic
 

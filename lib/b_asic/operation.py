@@ -867,7 +867,10 @@ class AbstractOperation(Operation, AbstractGraphComponent):
     @abstractmethod
     def evaluate(self, *inputs, data_type: DataType | None = None):  # pylint: disable=arguments-differ
         """
-        Evaluate the operation and generate a list of output values.
+        Evaluate the operation before output quantization.
+
+        The simulator uses :meth:`evaluate_output` to cast numeric outputs before
+        downstream operations consume them.
 
         Parameters
         ----------
@@ -878,40 +881,38 @@ class AbstractOperation(Operation, AbstractGraphComponent):
         """
         raise NotImplementedError
 
-    def _cast_to_data_type(self, value: Number, data_type: DataType) -> Number:
-        if data_type is None:
+    _quantize_outputs = True
+
+    def _cast_to_data_type(self, value: Num, data_type: DataType | None) -> Num:
+        if data_type is None or isinstance(value, bool):
             return value
         if not data_type.is_complex and isinstance(value, complex) and value.imag == 0:
             value = value.real
 
-        if not isinstance(value, (APyFixed, APyFloat, APyCFixed, APyCFloat)):
-            if data_type.num_repr == NumRepresentation.FLOATING_POINT:
-                return apy.fp(
-                    value,
-                    data_type.exp_bits,
-                    data_type.man_bits,
-                    force_complex=data_type.is_complex,
+        if data_type.num_repr == NumRepresentation.FLOATING_POINT:
+            if isinstance(value, (APyFloat, APyCFloat)):
+                return value.cast(
+                    exp_bits=data_type.exp_bits, man_bits=data_type.man_bits
                 )
-            elif data_type.num_repr == NumRepresentation.FIXED_POINT:
-                return apy.fx(
-                    value,
-                    data_type.int_bits,
-                    data_type.frac_bits,
-                    force_complex=data_type.is_complex,
-                )
-
-        if isinstance(value, (APyFloat, APyCFloat)):
-            return value.cast(
-                exp_bits=data_type.exp_bits,
-                man_bits=data_type.man_bits,
+            return apy.fp(
+                value,
+                *data_type.wl,
+                force_complex=data_type.is_complex or isinstance(value, APyCFixed),
             )
-        else:
+        if isinstance(value, (APyFixed, APyCFixed)):
+            if (value.int_bits, value.frac_bits) == data_type.wl:
+                return value
             return value.cast(
                 int_bits=data_type.int_bits,
                 frac_bits=data_type.frac_bits,
                 quantization=data_type.quantization_mode.to_apytypes(),
                 overflow=data_type.overflow_mode.to_apytypes(),
             )
+        return apy.fx(
+            value,
+            *data_type.wl,
+            force_complex=data_type.is_complex or isinstance(value, APyCFloat),
+        )
 
     def __ilshift__(self, src: SignalSourceProvider) -> "Operation":
         if self.input_count != 1:
@@ -1102,7 +1103,23 @@ class AbstractOperation(Operation, AbstractGraphComponent):
                 f" {self.input_count}, got {len(input_values)})"
             )
 
-        values = self.evaluate(*input_values, data_type=data_type)
+        values = self._normalize_evaluated_outputs(
+            self.evaluate(*input_values, data_type=data_type)
+        )
+        if data_type is not None and self._quantize_outputs:
+            if results is None:
+                return self._cast_to_data_type(values[index], data_type)
+            values = tuple(
+                self._cast_to_data_type(value, data_type) for value in values
+            )
+
+        if results is not None:
+            for i in range(self.output_count):
+                results[self.key(i, prefix)] = values[i]
+        return values[index]
+
+    def _normalize_evaluated_outputs(self, values) -> Sequence[Num]:
+        """Validate the return from evaluate and expose its outputs in port order."""
         if isinstance(values, collections.abc.Sequence):
             if len(values) != self.output_count:
                 raise RuntimeError(
@@ -1123,10 +1140,7 @@ class AbstractOperation(Operation, AbstractGraphComponent):
                 f" Sequence/Number, got {values.__class__.__name__})"
             )
 
-        if results is not None:
-            for i in range(self.output_count):
-                results[self.key(i, prefix)] = values[i]
-        return values[index]
+        return values
 
     def current_outputs(
         self, delays: DelayMap | None = None, prefix: str = ""

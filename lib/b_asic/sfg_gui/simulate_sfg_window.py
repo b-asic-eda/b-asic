@@ -38,6 +38,8 @@ class SimulateSFGWindow(QDialog):
         self._properties = {}
         self._sfg_to_layout = {}
         self._input_fields = {}
+        self._data_type_fields_by_combo = {}
+        self._input_rows_by_combo = {}
         self.setWindowFlags(Qt.WindowTitleHint | Qt.WindowCloseButtonHint)
         self.setWindowTitle("Simulate SFG")
 
@@ -129,9 +131,8 @@ class SimulateSFGWindow(QDialog):
         }
         self._input_fields[sfg] = fields
 
-        data_type_combo.currentIndexChanged.connect(
-            lambda _, fields=fields: self._update_data_type_controls(fields)
-        )
+        self._data_type_fields_by_combo[data_type_combo] = fields
+        data_type_combo.currentIndexChanged.connect(self._data_type_changed)
         self._update_data_type_controls(fields)
 
         if sfg.input_count > 0:
@@ -144,11 +145,8 @@ class SimulateSFGWindow(QDialog):
 
                 input_dropdown = QComboBox()
                 input_dropdown.insertItems(0, list(_GENERATOR_MAPPING.keys()))
-                input_dropdown.currentTextChanged.connect(
-                    lambda text, i=i, grid=input_grid: self.change_input_format(
-                        grid, i, text
-                    )
-                )
+                self._input_rows_by_combo[input_dropdown] = (input_grid, i)
+                input_dropdown.currentTextChanged.connect(self._input_format_changed)
                 input_grid.addWidget(input_dropdown, i, 1, alignment=Qt.AlignLeft)
 
                 self.change_input_format(input_grid, i, "Constant")
@@ -163,6 +161,13 @@ class SimulateSFGWindow(QDialog):
         self._sfg_to_layout[sfg] = sfg_layout
         self._dialog_layout.addLayout(sfg_layout)
         self._dialog_layout.addWidget(self._simulate_btn)
+
+    def _data_type_changed(self) -> None:
+        self._update_data_type_controls(self._data_type_fields_by_combo[self.sender()])
+
+    def _input_format_changed(self, text: str) -> None:
+        grid, row = self._input_rows_by_combo[self.sender()]
+        self.change_input_format(grid, row, text)
 
     @staticmethod
     def _update_data_type_controls(fields: dict) -> None:

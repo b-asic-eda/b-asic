@@ -252,8 +252,8 @@ def test_additive_fixed_point_scales(operation_type, is_complex):
     first = apy.fx(-3.25 + 1.75j if is_complex else -3.25, 4, 2)
     second = apy.fx(1.75 - 2.25j if is_complex else 1.75, 4, 2)
     operation = operation_type(in0_scale=1, in1_scale=2, out0_scale=1, mul_j=is_complex)
-    first_scaled = operation._cast_to_data_type(first >> 1, data_type)
-    second_scaled = operation._cast_to_data_type(second >> 2, data_type)
+    first_scaled = first >> 1
+    second_scaled = second >> 2
     if is_complex:
         second_scaled = second_scaled * apy.fx(1j, 2, 0)
     expected = (
@@ -262,7 +262,9 @@ def test_additive_fixed_point_scales(operation_type, is_complex):
         else first_scaled + second_scaled
     )
     expected = operation._cast_to_data_type(expected >> 1, data_type)
-    assert operation.evaluate(first, second, data_type=data_type) == expected
+    assert operation.evaluate_output(
+        0, [first, second], data_type=data_type
+    ).is_identical(expected)
 
 
 @pytest.mark.parametrize("operation_type", [Addition, Subtraction, AddSub])

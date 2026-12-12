@@ -1,0 +1,16 @@
+--- a/src/apytypes_common.cc
++++ b/src/apytypes_common.cc
+@@ -293,11 +293,13 @@
++#ifndef APYTYPES_SCALAR_ONLY
+ //! Thread count environment variable
+ static const char* ENV_THREAD_COUNT = std::getenv("APYTYPES_THREAD_COUNT");
+
+ //! The global APyTypes threadpool
+ ThreadPool thread_pool(
+     APYTYPES_THREADPOOL_ENABLED ? (ENV_THREAD_COUNT ? std::atoi(ENV_THREAD_COUNT) : 0)
+                                 : (0)
+ );
+
+ //! The global thread pool settings
+ ThreadPoolSettings thread_pool_settings {};
++#endif

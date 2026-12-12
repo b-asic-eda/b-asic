@@ -1,3 +1,7 @@
 packagecache
 fmt-*
 pybind11-*
+nanobind-*
+robin-map-*
+/apytypes-*
+/thread-pool-*

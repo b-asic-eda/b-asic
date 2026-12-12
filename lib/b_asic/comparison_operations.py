@@ -374,7 +374,7 @@ class ReplaceZero(_RealValuedOperation):
         if self.real_valued:
             a = a.real
         value = self.value.real if self.real_valued else self.value
-        return self._cast_to_data_type(value if a == 0 else a, data_type)
+        return value if a == 0 else a
 
     def _complex_to_real(
         self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs

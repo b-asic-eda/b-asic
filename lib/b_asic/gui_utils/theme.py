@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Literal
 
-from qtpy.QtCore import QSettings
+from qtpy.QtCore import QSettings, Signal
 from qtpy.QtGui import QColor, QPalette
 from qtpy.QtWidgets import QAction, QActionGroup, QApplication, QMenu, QWidget
 
@@ -195,37 +195,47 @@ def apply_theme(app: QApplication, mode: ThemeMode) -> ThemeColors:
     return colors
 
 
+class _ThemeMenu(QMenu):
+    changed = Signal()
+
+    def change_mode(self, action: QAction) -> None:
+        if not action.isChecked():
+            return
+        mode = action.data()
+        QSettings().setValue(THEME_SETTINGS_KEY, mode)
+        app = QApplication.instance()
+        if app is not None:
+            apply_theme(app, mode)
+        self.changed.emit()
+
+    def change_rounding(self, checked: bool) -> None:
+        QSettings().setValue(ROUNDED_CORNERS_SETTINGS_KEY, checked)
+        _state.rounded = checked
+        app = QApplication.instance()
+        if app is not None:
+            apply_theme(app, theme_mode())
+        self.changed.emit()
+
+
 def install_theme_menu(
     parent: QWidget, menu: QMenu, refresh: object | None = None
 ) -> QMenu:
     """Add a persisted System/Light/Dark selector to *menu*."""
-    theme_menu = QMenu("Theme", menu)
+    theme_menu = _ThemeMenu("Theme", menu)
     menu.addMenu(theme_menu)
     parent._theme_menu = theme_menu
     group = QActionGroup(parent)
     group.setExclusive(True)
+    group.triggered.connect(theme_menu.change_mode)
+    if callable(refresh):
+        theme_menu.changed.connect(refresh)
     selected = saved_theme_mode()
-
-    def change_mode(checked: bool, mode: ThemeMode) -> None:
-        if not checked:
-            return
-        settings = QSettings()
-        settings.setValue(THEME_SETTINGS_KEY, mode)
-        app = QApplication.instance()
-        if app is not None:
-            apply_theme(app, mode)
-        if callable(refresh):
-            refresh()
 
     for mode, label in (("system", "System"), ("light", "Light"), ("dark", "Dark")):
         action = QAction(label, parent)
         action.setCheckable(True)
         action.setChecked(mode == selected)
-        action.triggered.connect(
-            lambda checked=False, selected_mode=mode: change_mode(
-                checked, selected_mode
-            )
-        )
+        action.setData(mode)
         group.addAction(action)
         theme_menu.addAction(action)
     theme_menu.addSeparator()
@@ -233,16 +243,6 @@ def install_theme_menu(
     rounded_action.setCheckable(True)
     rounded_action.setChecked(saved_rounded_corners())
 
-    def change_rounding(checked: bool) -> None:
-        settings = QSettings()
-        settings.setValue(ROUNDED_CORNERS_SETTINGS_KEY, checked)
-        _state.rounded = checked
-        app = QApplication.instance()
-        if app is not None:
-            apply_theme(app, theme_mode())
-        if callable(refresh):
-            refresh()
-
-    rounded_action.triggered.connect(change_rounding)
+    rounded_action.triggered.connect(theme_menu.change_rounding)
     theme_menu.addAction(rounded_action)
     return theme_menu
