@@ -55,10 +55,9 @@ void define_simulation_class(nanobind::module_& module) {
 			"Get the number of samples produced per original output in one period.")
 
 		.def_prop_ro("results", &simulation::results,
-			"Get a mapping from result keys to NumPy or APyTypes arrays containing all results, including intermediate values,\n"
-			"calculated for each iteration up until now that was run with save_results enabled.\n"
-			"The mapping is indexed using the key() method of Operation with the appropriate output index.\n"
-			"Example result after 3 iterations: {\"c1\": [3, 6, 7], \"c2\": [4, 5, 5], \"bfly1.0\": [7, 0, 0], \"bfly1.1\": [-1, 0, 2], \"0\": [7, -2, -1]}")
+			"Return independent snapshots of all saved traces, indexed by operation result key.\n"
+			"Each array contains samples at the signal's native rate. Ordinary traces are complex128 NumPy arrays.\n"
+			"Finite arithmetic uses APyTypes arrays (NumPy bool for predicates); literal traces retain their own format.")
 
 		.def("clear_results", &simulation::clear_results,
 			"Clear all results that were saved until now.")
