@@ -37,6 +37,8 @@ class RateNormalization:
     keys for its consecutive samples within a period. Several original keys
     may refer to the same result after rate-changing operations become wiring.
     The phase mappings describe ``sfg`` before any further simplification.
+    ``constant_keys`` identifies original literal traces, as distinct from
+    rate-changing operations whose phases happen to be supplied by constants.
     """
 
     sfg: SFG
@@ -45,6 +47,7 @@ class RateNormalization:
     input_phases: tuple[tuple[int, int], ...]
     output_phases: tuple[tuple[int, int], ...]
     result_phases: dict[ResultKey, tuple[ResultKey, ...]]
+    constant_keys: frozenset[ResultKey] = frozenset()
 
 
 def _source_key(port: InputPort, prefix: str = "") -> ResultKey:
@@ -316,4 +319,7 @@ def normalize_rates(sfg: SFG) -> RateNormalization:
             for phase in range(count)
         ),
         result_phases=result_phases,
+        constant_keys=frozenset(
+            op.key(0, op.graph_id) for op in copies if isinstance(op, Constant)
+        ),
     )

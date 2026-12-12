@@ -169,6 +169,8 @@ class Constant(AbstractOperation):
         Operation name.
     """
 
+    # Constants infer their own fixed-point format or retain an explicit one.
+    _quantize_outputs = False
     _polymorphic_signal_types = frozenset(SignalType)
 
     __slots__ = ("_name", "_value")
@@ -361,11 +363,6 @@ class Negation(AbstractOperation):
         return f"-{inputs[0]}"
 
     def evaluate(self, a, data_type=None) -> Num:
-        if data_type is not None:
-            if data_type.num_repr == NumRepresentation.FLOATING_POINT:
-                return apy.fp(-a, data_type.wl[0], data_type.wl[1])
-            elif data_type.num_repr == NumRepresentation.FIXED_POINT:
-                return apy.fx(-a, data_type.wl[0], data_type.wl[1])
         return -a
 
     def _constant_propagation(self) -> "SFG | None":
@@ -598,12 +595,12 @@ class Addition(AbstractOperation):
     def evaluate(self, a, b, data_type=None) -> Num:
         if self.in0_scale:
             if isinstance(a, (apy.APyFixed, apy.APyCFixed)):
-                a = self._cast_to_data_type(a >> self.in0_scale, data_type)
+                a = a >> self.in0_scale
             else:
                 a = a / 2**self.in0_scale
         if self.in1_scale:
             if isinstance(b, (apy.APyFixed, apy.APyCFixed)):
-                b = self._cast_to_data_type(b >> self.in1_scale, data_type)
+                b = b >> self.in1_scale
             else:
                 b = b / 2**self.in1_scale
         if self.mul_j:
@@ -617,7 +614,7 @@ class Addition(AbstractOperation):
                 res = res >> self.out0_scale
             else:
                 res = res / (2**self.out0_scale)
-        return self._cast_to_data_type(res, data_type)
+        return res
 
     def _rewrite_AddSub(self) -> "SFG":
         from b_asic.sfg import SFG  # noqa: PLC0415
@@ -883,12 +880,12 @@ class Subtraction(AbstractOperation):
     def evaluate(self, a, b, data_type=None) -> Num:
         if self.in0_scale:
             if isinstance(a, (apy.APyFixed, apy.APyCFixed)):
-                a = self._cast_to_data_type(a >> self.in0_scale, data_type)
+                a = a >> self.in0_scale
             else:
                 a = a / 2**self.in0_scale
         if self.in1_scale:
             if isinstance(b, (apy.APyFixed, apy.APyCFixed)):
-                b = self._cast_to_data_type(b >> self.in1_scale, data_type)
+                b = b >> self.in1_scale
             else:
                 b = b / 2**self.in1_scale
         if self.mul_j:
@@ -902,7 +899,7 @@ class Subtraction(AbstractOperation):
                 res = res >> self.out0_scale
             else:
                 res = res / (2**self.out0_scale)
-        return self._cast_to_data_type(res, data_type)
+        return res
 
     def _rewrite_AddSub(self) -> "SFG":
         from b_asic.sfg import SFG  # noqa: PLC0415
@@ -1116,12 +1113,12 @@ class AddSub(AbstractOperation):
     def evaluate(self, a, b, data_type=None) -> Num:
         if self.in0_scale:
             if isinstance(a, (apy.APyFixed, apy.APyCFixed)):
-                a = self._cast_to_data_type(a >> self.in0_scale, data_type)
+                a = a >> self.in0_scale
             else:
                 a = a / 2**self.in0_scale
         if self.in1_scale:
             if isinstance(b, (apy.APyFixed, apy.APyCFixed)):
-                b = self._cast_to_data_type(b >> self.in1_scale, data_type)
+                b = b >> self.in1_scale
             else:
                 b = b / 2**self.in1_scale
         if self.mul_j:
@@ -1135,7 +1132,7 @@ class AddSub(AbstractOperation):
                 res = res >> self.out0_scale
             else:
                 res = res / (2**self.out0_scale)
-        return self._cast_to_data_type(res, data_type)
+        return res
 
     @property
     def is_add(self) -> bool:
@@ -1357,8 +1354,7 @@ class Multiplication(AbstractOperation):
         return f"{inputs[0]} * {inputs[1]}"
 
     def evaluate(self, a, b, data_type=None) -> Num:
-        res = a * b
-        return self._cast_to_data_type(res, data_type)
+        return a * b
 
     @property
     def is_linear(self) -> bool:
@@ -1507,8 +1503,7 @@ class Division(_RealValuedOperation):
     def evaluate(self, a, b, data_type=None) -> Num:
         if self.real_valued:
             a, b = a.real, b.real
-        res = float("inf") if b == 0 else a / b
-        return self._cast_to_data_type(res, data_type)
+        return float("inf") if b == 0 else a / b
 
     @property
     def is_linear(self) -> bool:
@@ -1663,8 +1658,7 @@ class Min(AbstractOperation):
     def evaluate(self, a, b, data_type=None) -> Num:
         if isinstance(a, complex) or isinstance(b, complex):
             raise ValueError("core_operations.Min does not support complex numbers.")
-        res = min(a, b)
-        return self._cast_to_data_type(res, data_type)
+        return min(a, b)
 
     def _complex_to_real(
         self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
@@ -1758,8 +1752,7 @@ class Max(AbstractOperation):
     def evaluate(self, a, b, data_type=None) -> Num:
         if isinstance(a, complex) or isinstance(b, complex):
             raise ValueError("core_operations.Max does not support complex numbers.")
-        res = max(a, b)
-        return self._cast_to_data_type(res, data_type)
+        return max(a, b)
 
     def _complex_to_real(
         self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
@@ -1962,7 +1955,7 @@ class CopySign(AbstractOperation):
             raise ValueError(
                 "core_operations.CopySign does not support complex numbers."
             )
-        return self._cast_to_data_type(math.copysign(a, b), data_type)
+        return math.copysign(a, b)
 
     def _complex_to_real(
         self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
@@ -2042,8 +2035,7 @@ class SquareRoot(_RealValuedOperation):
         return context.sp.sqrt(inputs[0])
 
     def evaluate(self, a, data_type=None) -> Num:
-        res = sqrt(float(a.real)) if self.real_valued else sqrt(complex(a))
-        return self._cast_to_data_type(res, data_type)
+        return sqrt(float(a.real)) if self.real_valued else sqrt(complex(a))
 
     def _complex_to_real(
         self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
@@ -2117,8 +2109,7 @@ class ComplexConjugate(AbstractOperation):
         return context.sp.conjugate(inputs[0])
 
     def evaluate(self, a, data_type=None) -> Num:
-        res = conjugate(a)
-        return self._cast_to_data_type(res, data_type)
+        return conjugate(a)
 
     def _complex_to_real(
         self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
@@ -2194,7 +2185,7 @@ class Absolute(_RealValuedOperation):
     def evaluate(self, a, data_type=None) -> Num:
         if self.real_valued:
             a = a.real
-        return self._cast_to_data_type(np_abs(a), data_type)
+        return np_abs(a)
 
     def _complex_to_real(
         self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
@@ -2286,8 +2277,7 @@ class ImaginaryMultiplication(AbstractOperation):
         return f"{inputs[0]} * j"
 
     def evaluate(self, a, data_type=None) -> Num:
-        res = a * 1j
-        return self._cast_to_data_type(res, data_type)
+        return a * 1j
 
     def _join(self, other: "AbstractOperation") -> Union["SFG", None]:
         from b_asic.sfg import SFG  # noqa: PLC0415
@@ -2443,8 +2433,7 @@ class ConstantMultiplication(AbstractOperation):
         return f"{inputs[0]} * {self.value}"
 
     def evaluate(self, a, data_type=None) -> Num:
-        res = a * self.param("value")
-        return self._cast_to_data_type(res, data_type)
+        return a * self.param("value")
 
     @property
     def value(self) -> Num:
@@ -2690,8 +2679,7 @@ class MAD(AbstractOperation):
         return f"{inputs[0]} * {inputs[1]}"
 
     def evaluate(self, a, b, c, data_type=None) -> Num:
-        res = a * b + c if self.do_add else a * b
-        return self._cast_to_data_type(res, data_type)
+        return a * b + c if self.do_add else a * b
 
     @property
     def is_linear(self) -> bool:
@@ -2823,7 +2811,7 @@ class MADS(AbstractOperation):
             res = a + b * c if self.do_addsub else b * c
         else:
             res = a - b * c if self.do_addsub else -b * c
-        return self._cast_to_data_type(res, data_type)
+        return res
 
     @property
     def is_add(self) -> bool:
@@ -2973,8 +2961,7 @@ class Reciprocal(_RealValuedOperation):
     def evaluate(self, a, data_type=None) -> Num:
         if self.real_valued:
             a = a.real
-        res = float("inf") if a == 0 else 1 / a
-        return self._cast_to_data_type(res, data_type)
+        return float("inf") if a == 0 else 1 / a
 
     def _complex_to_real(
         self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
@@ -3070,7 +3057,7 @@ class ReciprocalSquareRoot(_RealValuedOperation):
         else:
             operand = complex(a).real if self.real_valued else complex(a)
             res = float("inf") if operand == 0 else operand ** (-0.5)
-        return self._cast_to_data_type(res, data_type)
+        return res
 
     def _complex_to_real(
         self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
@@ -3170,10 +3157,8 @@ class RightShift(AbstractOperation):
 
     def evaluate(self, a, data_type=None) -> Num:
         if isinstance(a, (apy.APyFixed, apy.APyCFixed)):
-            res = a >> self.param("value")
-        else:
-            res = a * 2 ** (-self.param("value"))
-        return self._cast_to_data_type(res, data_type)
+            return a >> self.param("value")
+        return a * 2 ** (-self.param("value"))
 
     @property
     def value(self) -> int:
@@ -3292,7 +3277,7 @@ class LeftShift(AbstractOperation):
             res = a << self.param("value")
         else:
             res = a * 2 ** (self.param("value"))
-        return self._cast_to_data_type(res, data_type)
+        return res
 
     @property
     def value(self) -> int:
@@ -3410,10 +3395,8 @@ class Shift(AbstractOperation):
 
     def evaluate(self, a, data_type=None) -> Num:
         if isinstance(a, (apy.APyFixed, apy.APyCFixed)):
-            res = a >> self.param("value")
-        else:
-            res = a / 2 ** (self.param("value"))
-        return self._cast_to_data_type(res, data_type)
+            return a >> self.param("value")
+        return a / 2 ** (self.param("value"))
 
     @property
     def value(self) -> int:

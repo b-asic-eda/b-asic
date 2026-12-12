@@ -97,11 +97,7 @@ class R2Butterfly(AbstractOperation):
         return inputs[0] + inputs[1] if output_index == 0 else inputs[0] - inputs[1]
 
     def evaluate(self, a, b, data_type=None) -> Num:
-        res = a + b, a - b
-        return (
-            self._cast_to_data_type(res[0], data_type),
-            self._cast_to_data_type(res[1], data_type),
-        )
+        return a + b, a - b
 
     def _sink_propagation(self) -> "SFG | None":
         from b_asic.core_operations import Addition, Subtraction  # noqa: PLC0415
@@ -210,11 +206,7 @@ class R2DIFButterfly(AbstractOperation):
         return TypeName("r2difbfly")
 
     def evaluate(self, a, b, data_type=None) -> Num:
-        res = a + b, self.w * (a - b)
-        return (
-            self._cast_to_data_type(res[0], data_type),
-            self._cast_to_data_type(res[1], data_type),
-        )
+        return a + b, self.w * (a - b)
 
     @property
     def w(self) -> complex:
@@ -306,11 +298,7 @@ class R2DITButterfly(AbstractOperation):
 
     def evaluate(self, a, b, data_type=None) -> Num:
         tmp_b = self.w * b
-        res = a + tmp_b, a - tmp_b
-        return (
-            self._cast_to_data_type(res[0], data_type),
-            self._cast_to_data_type(res[1], data_type),
-        )
+        return a + tmp_b, a - tmp_b
 
     @property
     def w(self) -> complex:
@@ -405,11 +393,7 @@ class R2TFButterfly(AbstractOperation):
         return TypeName("r2tfbfly")
 
     def evaluate(self, a, b, data_type=None) -> Num:
-        res = self.w0 * (a + b), self.w1 * (a - b)
-        return (
-            self._cast_to_data_type(res[0], data_type),
-            self._cast_to_data_type(res[1], data_type),
-        )
+        return self.w0 * (a + b), self.w1 * (a - b)
 
     @property
     def w0(self) -> complex:
@@ -525,13 +509,7 @@ class R4Butterfly(AbstractOperation):
         y1 = s2 + s3  # y1 = a -1j*b - c + 1j*d
         y2 = s0 - s1  # y2 = a - b + c - d
         y3 = s2 - s3  # y3 = a + 1j*b - c - 1j*d
-        res = y0, y1, y2, y3
-        return (
-            self._cast_to_data_type(res[0], data_type),
-            self._cast_to_data_type(res[1], data_type),
-            self._cast_to_data_type(res[2], data_type),
-            self._cast_to_data_type(res[3], data_type),
-        )
+        return y0, y1, y2, y3
 
 
 class R3Winograd(AbstractOperation):
@@ -636,12 +614,7 @@ class R3Winograd(AbstractOperation):
         y1 = s4
         y2 = s5
 
-        res = y0, y1, y2
-        return (
-            self._cast_to_data_type(res[0], data_type),
-            self._cast_to_data_type(res[1], data_type),
-            self._cast_to_data_type(res[2], data_type),
-        )
+        return y0, y1, y2
 
 
 class R5Winograd(AbstractOperation):
@@ -771,14 +744,7 @@ class R5Winograd(AbstractOperation):
         a16 = a11 + a13
         a17 = a11 - a13
 
-        res = a7, a14, a16, a17, a15
-        return (
-            self._cast_to_data_type(res[0], data_type),
-            self._cast_to_data_type(res[1], data_type),
-            self._cast_to_data_type(res[2], data_type),
-            self._cast_to_data_type(res[3], data_type),
-            self._cast_to_data_type(res[4], data_type),
-        )
+        return a7, a14, a16, a17, a15
 
 
 class R7Winograd(AbstractOperation):
@@ -967,13 +933,4 @@ class R7Winograd(AbstractOperation):
         s36 = s24 + s30  # (m0+m1)-m3+m4-m5+m7-m8
         s35 = s24 - s30  # (m0+m1)-m3+m4+m5-m7+m8
 
-        res = s9, s31, s33, s36, s35, s34, s32
-        return (
-            self._cast_to_data_type(res[0], data_type),
-            self._cast_to_data_type(res[1], data_type),
-            self._cast_to_data_type(res[2], data_type),
-            self._cast_to_data_type(res[3], data_type),
-            self._cast_to_data_type(res[4], data_type),
-            self._cast_to_data_type(res[5], data_type),
-            self._cast_to_data_type(res[6], data_type),
-        )
+        return s9, s31, s33, s36, s35, s34, s32

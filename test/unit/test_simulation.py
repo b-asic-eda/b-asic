@@ -1,3 +1,4 @@
+import apytypes as apy
 import numpy as np
 import pytest
 
@@ -235,6 +236,56 @@ class TestRunFor:
 
 
 class TestRun:
+    def test_trace_widens_without_changing_snapshot(self):
+        source = Input()
+        sim = Simulation(SFG([source], [Output(source)]), [[1, 0.5, 2j]])
+        sim.step()
+        assert isinstance(sim._traces["out0"].buffer, np.ndarray)
+        snapshot = sim.results["out0"]
+        sim.run()
+        np.testing.assert_array_equal(snapshot, [1])
+        np.testing.assert_array_equal(sim.results["out0"], [1, 0.5, 2j])
+
+    def test_unconfigured_apy_trace_checks_word_lengths(self):
+        source = Input()
+        samples = [apy.fx(1, 2, 0), apy.fx(0.375, 4, 3), apy.fx(-1, 2, 0)]
+        sim = Simulation(SFG([source], [Output(source)]), [samples])
+        sim.run()
+        assert sim.results["out0"].is_identical(apy.fx([1, 0.375, -1], 4, 3))
+
+    def test_reserved_constant_trace_only_exposes_completed_periods(self):
+        from b_asic import Constant
+
+        source = Input()
+        sim = Simulation(SFG([source], [Output(source + Constant(3))]), [[1, 2]])
+        with pytest.raises(IndexError):
+            sim.run_for(8)
+        np.testing.assert_array_equal(sim.results["c0"], [3, 3])
+        sim.set_input(0, 4)
+        sim.step()
+        np.testing.assert_array_equal(sim.results["out0"], [4, 5, 7])
+        np.testing.assert_array_equal(sim.results["c0"], [3, 3, 3])
+
+    def test_boolean_and_numeric_traces_with_finite_arithmetic(self):
+        from b_asic import GreaterThan
+
+        source = Input()
+        positive = GreaterThan(source, 0 * source)
+        sim = Simulation(
+            SFG([source], [Output(positive), Output(source)]),
+            [[-1, 1]],
+            DataType(wl=(3, 5)),
+        )
+        sim.run()
+        assert isinstance(sim._traces["out1"].buffer, apy.APyFixedArray)
+        assert sim.results["out0"].dtype == np.bool_
+        np.testing.assert_array_equal(sim.results["out0"], [False, True])
+        expected = apy.fx([-1, 1], 3, 5)
+        assert sim.results["out1"].is_identical(expected)
+        snapshot = sim.results["out1"]
+        snapshot[0] = apy.fx(0, 3, 5)
+        assert sim.results["out1"].is_identical(expected)
+
     def test_save_results(self, sfg_two_inputs_two_outputs):
         simulation = Simulation(sfg_two_inputs_two_outputs, [2, 3])
         assert not simulation.results
@@ -408,6 +459,42 @@ class TestTopologicalEvaluation:
         assert simulation.run_for(3) == [1]
         assert len(calls) == 1
 
+    def test_binds_builtin_scalar_calls(self, monkeypatch):
+        from b_asic import MAD, Addition, Negation
+        from b_asic.operation import AbstractOperation
+
+        source = Input()
+        graph = SFG([source], [Output(MAD(-source, source, source + 1))])
+        simulation = Simulation(graph, [[0.5, 1.5]], DataType(wl=(3, 2)))
+
+        def unexpected_lookup(*args, **kwargs):
+            pytest.fail("The scalar plan should use the methods bound at construction")
+
+        for cls in (Input, Negation, Addition, MAD):
+            monkeypatch.setattr(cls, "evaluate", unexpected_lookup)
+        monkeypatch.setattr(AbstractOperation, "evaluate_output", unexpected_lookup)
+        monkeypatch.setattr(AbstractOperation, "_cast_to_data_type", unexpected_lookup)
+        simulation.run()
+        assert simulation.results["out0"].is_identical(apy.fx([1.25, 0.25], 3, 2))
+
+    def test_custom_scalar_uses_evaluate_output(self):
+        from b_asic import Negation
+
+        class CustomScalar(Negation):
+            def evaluate_output(self, index, input_values, *args, **kwargs):
+                return super().evaluate_output(index, input_values, *args, **kwargs) + 1
+
+        source = Input()
+        simulation = Simulation(SFG([source], [Output(CustomScalar(source))]), [3])
+        assert simulation.step() == [-2]
+
+    def test_scalar_plan_preserves_result_validation(self):
+        source = Input()
+        sim = Simulation(SFG([source], [Output(source)]), [lambda i: [1] * (i + 1)])
+        assert sim.step() == [1]
+        with pytest.raises(RuntimeError, match="incorrect number of outputs"):
+            sim.step()
+
     def test_deep_graph(self):
         import sys
 
@@ -501,6 +588,21 @@ class TestTopologicalEvaluation:
 
 
 class TestFiniteWordLength:
+    def test_custom_outputs_are_quantized_before_the_next_operation(self):
+        from b_asic import R2Butterfly
+
+        class Pair(R2Butterfly):
+            def evaluate(self, a, b, data_type=None):
+                return a + b, a - b
+
+        a, b = Input(), Input()
+        pair = Pair(a, b)
+        graph = SFG([a, b], [Output(pair.output(0)), Output(-pair.output(1))])
+        sim = Simulation(graph, [1.5, 1], DataType(wl=(2, 2)))
+        first, second = sim.step()
+        assert first.is_identical(apy.fx(-1.5, 2, 2))
+        assert second.is_identical(apy.fx(-0.5, 2, 2))
+
     def test_accumulator_overflow(self):
         from b_asic import SFG, Delay, Input, Output
 

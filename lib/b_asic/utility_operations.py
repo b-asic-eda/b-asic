@@ -125,10 +125,7 @@ class ComplexToReal(AbstractOperation):
     def evaluate(self, a, data_type=None) -> tuple[Num, Num]:
         if isinstance(a, SignalSourceProvider):
             raise TypeError("ComplexToReal requires a numeric input")
-        return (
-            self._cast_to_data_type(a.real, data_type),
-            self._cast_to_data_type(a.imag, data_type),
-        )
+        return a.real, a.imag
 
     def _complex_to_real(
         self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
@@ -189,16 +186,15 @@ class RealToComplex(AbstractOperation):
             frac_bits = max(a.frac_bits, b.frac_bits)
             a = a.cast(int_bits=int_bits, frac_bits=frac_bits)
             b = b.cast(int_bits=int_bits, frac_bits=frac_bits)
-            value = apy.APyCFixed(
+            return apy.APyCFixed(
                 (a.to_bits(), b.to_bits()), int_bits=int_bits, frac_bits=frac_bits
             )
-            return self._cast_to_data_type(value, data_type)
         if (
             isinstance(a, apy.APyFloat)
             and isinstance(b, apy.APyFloat)
             and (a.exp_bits, a.man_bits, a.bias) == (b.exp_bits, b.man_bits, b.bias)
         ):
-            value = apy.APyCFloat(
+            return apy.APyCFloat(
                 (a.sign, b.sign),
                 (a.exp, b.exp),
                 (a.man, b.man),
@@ -206,13 +202,12 @@ class RealToComplex(AbstractOperation):
                 man_bits=a.man_bits,
                 bias=a.bias,
             )
-            return self._cast_to_data_type(value, data_type)
         # FastSimulation represents real scalar values as complex numbers too.
         if isinstance(a, complex) and a.imag == 0:
             a = a.real
         if isinstance(b, complex) and b.imag == 0:
             b = b.real
-        return self._cast_to_data_type(complex(float(a), float(b)), data_type)
+        return complex(float(a), float(b))
 
     def _complex_to_real(
         self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
@@ -262,8 +257,7 @@ class DontCare(AbstractOperation):
 
     def evaluate(self, data_type=None) -> float:
         # Evaluate to random to flush out errors
-        res = random.random()
-        return self._cast_to_data_type(res, data_type)
+        return random.random()
 
     @property
     def latency(self) -> int:
