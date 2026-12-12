@@ -4,7 +4,7 @@ B-ASIC Simulation Module.
 Contains a class for simulating the result of an SFG given a set of input values.
 """
 
-from collections.abc import Callable, Mapping, MutableMapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequence
 from graphlib import CycleError, TopologicalSorter
 from numbers import Number
 from typing import NamedTuple
@@ -85,6 +85,11 @@ def _match_trace_format(trace: APyArray, value: Num) -> tuple[ResultArray, Num]:
         # Incompatible formats cannot share an APy array without changing values.
         trace = np.fromiter(trace, dtype=object, count=len(trace))
     return trace, value
+
+
+class _InputBinding(NamedTuple):
+    sample: InputFunction
+    periods: int | None
 
 
 class _EvaluationStep(NamedTuple):
@@ -243,8 +248,7 @@ class Simulation:
     _sfg: SFG
     _delays: MutableDelayMap
     _iteration: int
-    _input_functions: list[InputFunction]
-    _input_length: int | None
+    _inputs: list[_InputBinding]
     _data_type: DataType | None
 
     def __init__(
@@ -262,8 +266,7 @@ class Simulation:
         self._saved_periods = 0
         self._delays = {}
         self._iteration = 0
-        self._input_functions = [lambda _: 0 for _ in range(self._sfg.input_count)]
-        self._input_length = None
+        self._inputs = [_InputBinding(lambda _: 0, None)] * self._sfg.input_count
         self._data_type = data_type
         self._rate_normalization = (
             self._sfg.to_single_rate() if self._sfg.is_multirate else None
@@ -285,16 +288,14 @@ class Simulation:
             self._rate_simulation = Simulation(
                 self._rate_normalization.sfg, data_type=data_type
             )
-            for index, (original, phase) in enumerate(
-                self._rate_normalization.input_phases
-            ):
+
+            def phase_input(original: int, phase: int) -> InputFunction:
                 count = self._input_samples[original]
-                self._rate_simulation.set_input(
-                    index,
-                    lambda n, original=original, phase=phase, count=count: (
-                        self._input_functions[original](n * count + phase)
-                    ),
-                )
+                return lambda n: self._inputs[original].sample(n * count + phase)
+
+            self._rate_simulation.set_inputs(
+                [phase_input(*phase) for phase in self._rate_normalization.input_phases]
+            )
             evaluator = self._rate_simulation
             result_phases = self._rate_normalization.result_phases
             constant_keys = self._rate_normalization.constant_keys
@@ -432,7 +433,7 @@ class Simulation:
 
     def set_input(self, index: int, input_provider: InputProvider) -> None:
         """
-        Set the input used to for a specific input index.
+        Replace one input without resetting the current iteration.
 
         Parameters
         ----------
@@ -442,31 +443,41 @@ class Simulation:
             Can be an array of values, a callable taking a time index and returning
             the value, or a number (constant input).
         """
-        if index < 0 or index >= len(self._input_functions):
+        if index < 0 or index >= len(self._inputs):
             raise IndexError(
                 "Input index out of range (expected"
-                f" 0-{len(self._input_functions) - 1}, got {index})"
+                f" 0-{len(self._inputs) - 1}, got {index})"
             )
+        self._replace_inputs([(index, input_provider)])
+
+    def _prepare_input(
+        self, index: int, input_provider: InputProvider
+    ) -> _InputBinding:
         if callable(input_provider):
-            self._input_functions[index] = input_provider
-        elif isinstance(input_provider, Number):
-            self._input_functions[index] = lambda _: input_provider
-        else:
-            count = self._input_samples[index]
-            length, remainder = divmod(len(input_provider), count)
-            if remainder:
-                raise ValueError(
-                    "Input arrays must contain whole simulation periods "
-                    f"({count} samples per iteration for input {index})."
-                )
-            if self._input_length is None:
-                self._input_length = length
-            elif self._input_length != length:
-                raise ValueError(
-                    "Inconsistent input length for simulation (was"
-                    f" {self._input_length} iterations, got {length})"
-                )
-            self._input_functions[index] = lambda n: input_provider[n]
+            return _InputBinding(input_provider, None)
+        if isinstance(input_provider, Number):
+            return _InputBinding(lambda _: input_provider, None)
+        count = self._input_samples[index]
+        length, remainder = divmod(len(input_provider), count)
+        if remainder:
+            raise ValueError(
+                "Input arrays must contain whole simulation periods "
+                f"({count} samples per iteration for input {index})."
+            )
+        return _InputBinding(lambda n: input_provider[n], length)
+
+    def _replace_inputs(
+        self, replacements: Iterable[tuple[int, InputProvider]]
+    ) -> None:
+        inputs = self._inputs.copy()
+        for index, provider in replacements:
+            inputs[index] = self._prepare_input(index, provider)
+        lengths = {binding.periods for binding in inputs if binding.periods is not None}
+        if len(lengths) > 1:
+            raise ValueError(
+                f"Inconsistent input length for simulation: {sorted(lengths)}"
+            )
+        self._inputs = inputs
 
     def set_inputs(self, input_providers: Sequence[InputProvider | None]) -> None:
         """
@@ -475,7 +486,8 @@ class Simulation:
         Parameters
         ----------
         input_providers : sequence of list, callable, or number
-            The input functions to use.
+            The input functions to use. None leaves an input unchanged. All finite
+            inputs must span the same number of periods after replacement.
         """
         if self._sfg.input_count == 1 and (
             not np.iterable(input_providers) or len(input_providers) != 1
@@ -486,9 +498,11 @@ class Simulation:
                 "Wrong number of inputs supplied to simulation (expected"
                 f" {self._sfg.input_count}, got {len(input_providers)})"
             )
-        for index, input_provider in enumerate(input_providers):
-            if input_provider is not None:
-                self.set_input(index, input_provider)
+        self._replace_inputs(
+            (i, provider)
+            for i, provider in enumerate(input_providers)
+            if provider is not None
+        )
 
     def step(self, save_results: bool = True) -> Sequence[Num]:
         """
@@ -578,9 +592,7 @@ class Simulation:
         """Evaluate a single-rate graph and advance its delay state."""
         results = {}
         # Fetch the input values for this iteration
-        input_values = [
-            self._input_functions[i](iteration) for i in range(self._sfg.input_count)
-        ]
+        input_values = [binding.sample(iteration) for binding in self._inputs]
 
         # Set the input operation outputs to the fetched input values
         for i, input_op in enumerate(self._sfg.input_operations):
@@ -655,9 +667,10 @@ class Simulation:
         list[:data:`~b_asic.types.Num`]
             Output values of the last iteration, in SFG output order.
         """
-        if self._input_length is None:
-            raise IndexError("Tried to run unlimited simulation")
-        return self.run_until(self._input_length, save_results)
+        for binding in self._inputs:
+            if binding.periods is not None:
+                return self.run_until(binding.periods, save_results)
+        raise IndexError("Tried to run unlimited simulation")
 
     @property
     def iteration(self) -> int:

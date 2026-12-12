@@ -26,7 +26,8 @@ namespace asic {
 simulation::simulation(nanobind::handle sfg, nb::object input_providers, nb::object data_type)
 	: m_input_functions(nb::cast<std::size_t>(sfg.attr("input_count")), [](iteration_type) -> number { return number{}; })
 	, m_input_samples(m_input_functions.size(), 1)
-	, m_output_samples(nb::cast<std::size_t>(sfg.attr("output_count")), 1) {
+	, m_output_samples(nb::cast<std::size_t>(sfg.attr("output_count")), 1)
+	, m_input_lengths(m_input_functions.size()) {
 	if (!data_type.is_none())
 		m_finite = std::make_unique<finite_backend>(std::move(data_type), m_input_functions.size());
 	auto const multirate = nb::cast<bool>(sfg.attr("is_multirate"));
@@ -94,69 +95,73 @@ void simulation::set_input(std::size_t index, nb::handle input_provider) {
 	if (index >= m_input_functions.size()) {
 		throw nb::index_error(fmt::format("Input index out of range (expected 0-{}, got {})", m_input_functions.size() - 1, index).c_str());
 	}
-	if (!m_finite) {
-		set_double_input(index, nb::cast<input_provider_type>(input_provider));
-		return;
-	}
-	if (auto const size = m_finite->input_length(input_provider)) {
-		auto const count = m_input_samples[index];
-		if (*size % count != 0)
-			throw nb::value_error("Input arrays must contain whole simulation periods");
-		auto const length = *size / count;
-		if (length > std::numeric_limits<iteration_type>::max())
-			throw nb::value_error("Simulation input length overflow");
-		if (m_input_length && *m_input_length != length)
-			throw nb::value_error("Inconsistent input length for simulation");
-		m_finite->set_input(index, input_provider);
-		m_input_length = static_cast<iteration_type>(length);
-	} else
-		m_finite->set_input(index, input_provider);
+	this->replace_inputs({{index, nb::borrow<nb::object>(input_provider)}});
 }
 
-void simulation::set_double_input(std::size_t index, input_provider_type input_provider) {
-	if (auto* const callable = std::get_if<input_function_type>(&input_provider)) {
-		m_input_functions[index] = std::move(*callable);
-	} else if (auto* const numeric = std::get_if<number>(&input_provider)) {
-		m_input_functions[index] = [value = *numeric](iteration_type) -> number {
-			return value;
-		};
-	} else if (auto* const list = std::get_if<std::vector<number>>(&input_provider)) {
+static input_function_type prepare_double_input(input_provider_type provider, std::optional<std::size_t>& samples) {
+	if (auto* callable = std::get_if<input_function_type>(&provider))
+		return std::move(*callable);
+	if (auto* numeric = std::get_if<number>(&provider))
+		return [value = *numeric](iteration_type) { return value; };
+	auto& values = std::get<std::vector<number>>(provider);
+	samples = values.size();
+	return [values = std::move(values)](iteration_type n) { return values.at(n); };
+}
+
+void simulation::replace_inputs(input_replacements const& replacements) {
+	auto lengths = m_input_lengths;
+	std::vector<input_function_type> prepared;
+	for (auto const& [index, provider] : replacements) {
+		std::optional<std::size_t> samples;
+		if (m_finite)
+			samples = m_finite->input_length(provider);
+		else
+			prepared.push_back(prepare_double_input(nb::cast<input_provider_type>(provider), samples));
+
+		if (!samples) {
+			lengths[index].reset();
+			continue;
+		}
 		auto const count = m_input_samples[index];
-		if (list->size() % count != 0) {
-			throw nb::value_error(
-				fmt::format("Input arrays must contain whole simulation periods ({} samples per iteration for input {}).", count, index)
-					.c_str());
-		}
-		auto const length = list->size() / count;
-		if (length > std::numeric_limits<iteration_type>::max()) {
+		if (*samples % count != 0)
+			throw nb::value_error(fmt::format("Input arrays must contain whole simulation periods ({} samples per iteration for input {}).",
+											 count, index).c_str());
+		auto const periods = *samples / count;
+		if (periods > std::numeric_limits<iteration_type>::max())
 			throw nb::value_error("Simulation input length overflow");
-		}
-		if (!m_input_length) {
-			m_input_length = static_cast<iteration_type>(length);
-		} else if (*m_input_length != length) {
-			throw nb::value_error(
-				fmt::format("Inconsistent input length for simulation (was {} iterations, got {})", *m_input_length, length).c_str());
-		}
-		m_input_functions[index] = [values = std::move(*list)](iteration_type n) -> number {
-			return values.at(n);
-		};
+		lengths[index] = static_cast<iteration_type>(periods);
 	}
+
+	std::optional<iteration_type> duration;
+	for (auto length : lengths) {
+		if (!length)
+			continue;
+		if (duration && duration != length)
+			throw nb::value_error("Inconsistent input length for simulation");
+		duration = length;
+	}
+
+	if (m_finite)
+		m_finite->set_inputs(replacements);
+	else
+		for (std::size_t i = 0; i < replacements.size(); ++i)
+			m_input_functions[replacements[i].first] = std::move(prepared[i]);
+	m_input_lengths = std::move(lengths);
 }
 
 void simulation::set_inputs(nb::handle input_providers) {
-	if (nb::len(input_providers) != m_input_functions.size()) {
+	auto const providers = nb::tuple(input_providers);
+	if (providers.size() != m_input_functions.size()) {
 		throw nb::value_error(fmt::format("Wrong number of inputs supplied to simulation (expected {}, got {})",
-										  m_input_functions.size(),
-										  nb::len(input_providers))
-								  .c_str());
+										  m_input_functions.size(), providers.size()).c_str());
 	}
-	auto index = std::size_t{};
-	for (auto const input_provider : input_providers) {
-		if (!input_provider.is_none()) {
-			this->set_input(index, input_provider);
-		}
-		++index;
+	input_replacements replacements;
+	for (std::size_t index = 0; index < providers.size(); ++index) {
+		auto provider = providers[index];
+		if (!provider.is_none())
+			replacements.emplace_back(index, nb::borrow<nb::object>(provider));
 	}
+	this->replace_inputs(replacements);
 }
 
 nb::list simulation::step(bool save_results) {
@@ -224,8 +229,9 @@ nb::list simulation::run_for(iteration_type iterations, bool save_results) {
 }
 
 nb::list simulation::run(bool save_results) {
-	if (m_input_length) {
-		return this->run_until(*m_input_length, save_results);
+	for (auto length : m_input_lengths) {
+		if (length)
+			return this->run_until(*length, save_results);
 	}
 	throw nb::index_error("Tried to run unlimited simulation");
 }
