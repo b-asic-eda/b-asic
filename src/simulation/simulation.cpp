@@ -8,8 +8,8 @@
 #define NOMINMAX
 #include <fmt/format.h>
 #include <limits>
+#include <map>
 #include <memory>
-#include <nanobind/ndarray.h>
 #include <nanobind/stl/complex.h>
 #include <nanobind/stl/function.h>
 #include <nanobind/stl/optional.h>
@@ -23,25 +23,37 @@ namespace nb = nanobind;
 
 namespace asic {
 
-// Every exported trace owns its buffer independently of the simulator.
-[[nodiscard]] static nb::object result_array(std::vector<number>&& values) {
-	auto storage = std::make_unique<std::vector<number>>(std::move(values));
-	auto const data = storage->data();
-	auto const size = storage->size();
-	auto owner = nb::capsule(storage.get(), [](void* pointer) noexcept { delete static_cast<std::vector<number>*>(pointer); });
-	storage.release();
-	return nb::ndarray<nb::numpy, number, nb::ndim<1>>(data, {size}, owner).cast();
-}
-
 simulation::simulation(nanobind::handle sfg, nb::object input_providers, nb::object data_type)
 	: m_input_functions(nb::cast<std::size_t>(sfg.attr("input_count")), [](iteration_type) -> number { return number{}; })
 	, m_input_samples(m_input_functions.size(), 1)
 	, m_output_samples(nb::cast<std::size_t>(sfg.attr("output_count")), 1) {
 	if (!data_type.is_none())
 		m_finite = std::make_unique<finite_backend>(std::move(data_type), m_input_functions.size());
-	if (nb::cast<bool>(sfg.attr("is_multirate"))) {
-		auto const normalization = sfg.attr("to_single_rate")();
-		m_code = compile_simulation(normalization.attr("sfg"), bool(m_finite));
+	auto const multirate = nb::cast<bool>(sfg.attr("is_multirate"));
+	auto normalization = multirate ? sfg.attr("to_single_rate")() : nb::none();
+	m_code = compile_simulation(multirate ? nb::handle(normalization.attr("sfg")) : sfg, bool(m_finite));
+	// Forwarding a graph interface leaves the previous instruction's value on the stack.
+	std::vector<result_index_type> source(m_code.result_keys.size());
+	for (std::size_t i = 0; i < source.size(); ++i)
+		source[i] = static_cast<result_index_type>(i);
+	result_index_type previous = 0;
+	for (auto const& op : m_code.instructions) {
+		if (op.type == instruction_type::forward_value)
+			source.at(op.result_index) = source.at(previous);
+		previous = op.result_index;
+	}
+	std::map<std::vector<result_index_type>, std::size_t> layouts;
+	auto add_trace = [&](result_key key, std::vector<result_index_type> phases, bool literal = false) {
+		for (auto& index : phases)
+			index = source.at(index);
+		auto [it, inserted] = layouts.try_emplace(phases, m_traces.size());
+		if (inserted)
+			m_traces.push_back({std::move(phases), {}, false});
+		auto& trace = m_traces[it->second];
+		trace.keys.push_back(std::move(key));
+		trace.literal |= literal;
+	};
+	if (multirate) {
 		m_input_samples = nb::cast<std::vector<std::size_t>>(normalization.attr("input_samples"));
 		m_output_samples = nb::cast<std::vector<std::size_t>>(normalization.attr("output_samples"));
 		auto indices = std::unordered_map<result_key, result_index_type>{};
@@ -51,18 +63,24 @@ simulation::simulation(nanobind::handle sfg, nb::object input_providers, nb::obj
 		for (auto const& [key, index] : m_code.result_aliases) {
 			indices[key] = index;
 		}
+		auto const is_literal = nb::object(normalization.attr("constant_keys").attr("__contains__"));
 		for (auto const& item : nb::cast<nb::dict>(normalization.attr("result_phases"))) {
 			auto phases = std::vector<result_index_type>{};
 			for (auto const phase : item.second) {
 				phases.push_back(indices.at(nb::cast<result_key>(phase)));
 			}
-			m_result_phases.emplace_back(nb::cast<result_key>(item.first), std::move(phases));
+			add_trace(nb::cast<result_key>(item.first), std::move(phases), nb::cast<bool>(is_literal(item.first)));
 		}
 	} else {
-		m_code = compile_simulation(sfg, bool(m_finite));
+		for (auto const& [index, key] : enumerate(m_code.result_keys))
+			add_trace(key, {static_cast<result_index_type>(index)});
+		for (auto const& [key, index] : m_code.result_aliases)
+			add_trace(key, {index});
 	}
 	if (m_finite)
-		m_finite->initialize(m_code);
+		m_finite->initialize(m_code, m_traces);
+	else
+		m_results.resize(m_traces.size());
 	m_delays.reserve(m_code.delays.size());
 	for (auto const& delay : m_code.delays) {
 		m_delays.push_back(delay.initial_value);
@@ -146,19 +164,30 @@ nb::list simulation::step(bool save_results) {
 }
 
 nb::list simulation::run_until(iteration_type iteration, bool save_results) {
+	if (m_iteration >= iteration)
+		return nb::list{};
+	auto const capacity = m_saved_periods + (iteration - m_iteration);
 	if (m_finite) {
-		if (m_iteration >= iteration)
-			return nb::list{};
 		while (m_iteration < iteration) {
-			m_finite->step(m_code, m_iteration, m_input_samples, save_results);
+			m_finite->step(m_code, m_iteration, m_input_samples, save_results, m_traces, m_saved_periods, capacity);
+			if (save_results)
+				++m_saved_periods;
 			++m_iteration;
 		}
 		return m_finite->outputs(m_output_samples);
 	}
+	if (save_results) {
+		for (auto const& [i, trace] : enumerate(m_traces)) {
+			auto const size = trace_size(capacity, trace.phases.size());
+			if (size > m_results[i].capacity())
+				m_results[i].reserve(std::max(size, 2 * m_results[i].size()));
+		}
+	}
+	auto inputs = std::vector<number>(m_code.input_count);
 	auto result = std::vector<number>{};
+	simulation_state state;
 	while (m_iteration < iteration) {
 		ASIC_DEBUG_MSG("Running simulation iteration.");
-		auto inputs = std::vector<number>(m_code.input_count);
 		auto input_offset = std::size_t{};
 		for (auto const& [i, function] : enumerate(m_input_functions)) {
 			auto const count = m_input_samples[i];
@@ -169,7 +198,7 @@ nb::list simulation::run_until(iteration_type iteration, bool save_results) {
 				inputs[input_offset++] = function(static_cast<iteration_type>(m_iteration * count + phase));
 			}
 		}
-		auto state = run_simulation(m_code, inputs, m_delays);
+		run_simulation(m_code, inputs, m_delays, state);
 		result.clear();
 		auto output_offset = std::size_t{};
 		for (auto const count : m_output_samples) {
@@ -177,7 +206,10 @@ nb::list simulation::run_until(iteration_type iteration, bool save_results) {
 			result.push_back(state.stack[output_offset - 1]);
 		}
 		if (save_results) {
-			m_results.push_back(std::move(state.results));
+			for (auto const& [i, trace] : enumerate(m_traces))
+				for (auto phase : trace.phases)
+					m_results[i].push_back(state.results[phase]);
+			++m_saved_periods;
 		}
 		++m_iteration;
 	}
@@ -212,33 +244,12 @@ nanobind::tuple simulation::output_samples_per_iteration() const {
 
 nanobind::dict simulation::results() const {
 	if (m_finite)
-		return m_finite->results(m_code, m_result_phases);
+		return m_finite->results(m_traces, m_saved_periods);
 	auto results = nb::dict{};
-	if (!m_results.empty()) {
-		if (!m_result_phases.empty()) {
-			for (auto const& [key, phases] : m_result_phases) {
-				auto values = std::vector<number>{};
-				values.reserve(m_results.size() * phases.size());
-				for (auto const& result : m_results) {
-					for (auto const phase : phases) {
-						values.push_back(result[phase]);
-					}
-				}
-				results[nb::cast(key)] = result_array(std::move(values));
-			}
-			return results;
-		}
-		for (auto const& [i, key] : enumerate(m_code.result_keys)) {
-			auto values = std::vector<number>{};
-			values.reserve(m_results.size());
-			for (auto const& result : m_results) {
-				values.push_back(result[i]);
-			}
-			results[nb::cast(key)] = result_array(std::move(values));
-		}
-		for (auto const& [key, index] : m_code.result_aliases) {
-			results[nb::cast(key)] = results[nb::cast(m_code.result_keys[index])];
-		}
+	if (m_saved_periods) {
+		for (auto const& [i, trace] : enumerate(m_traces))
+			for (auto const& key : trace.keys)
+				results[nb::cast(key)] = numpy_snapshot(m_results[i], m_results[i].size());
 	}
 	return results;
 }
@@ -246,7 +257,9 @@ nanobind::dict simulation::results() const {
 void simulation::clear_results() noexcept {
 	if (m_finite)
 		m_finite->clear_results();
-	m_results.clear();
+	for (auto& trace : m_results)
+		std::vector<number>{}.swap(trace);
+	m_saved_periods = 0;
 }
 
 void simulation::clear_state() {

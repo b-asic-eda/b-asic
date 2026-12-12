@@ -14,7 +14,7 @@ struct simulation_state final {
 	std::vector<number> results{};
 };
 
-simulation_state run_simulation(simulation_code const& code, span<number const> inputs, span<number> delays);
+void run_simulation(simulation_code const& code, span<number const> inputs, span<number> delays, simulation_state& state);
 
 } // namespace asic
 

@@ -22,6 +22,77 @@ def assert_same_bits(actual, expected):
 
 
 @pytest.mark.parametrize("data_type", FORMATS)
+def test_native_traces_keep_literal_format_and_aliases_independent(data_type):
+    literal = apy.fx(0.375, 4, 17)
+    graph = ba.SFG([], [ba.Output(ba.Expansion(2, ba.Constant(literal), phase=1))])
+    sim = ba.FastSimulation(graph, data_type=data_type)
+    sim.step()
+    sim.run_for(4, save_results=False)
+    sim.run_for(3)
+    traces = sim.results
+    expected = (
+        apy.fx if data_type.num_repr is ba.NumRepresentation.FIXED_POINT else apy.fp
+    )([0, 0.375] * 4, *data_type.wl, force_complex=data_type.is_complex)
+    assert_same_bits(traces["c0"], apy.full((4,), literal))
+    assert_same_bits(traces["out0"], expected)
+    traces["expand0"][1] = expected[0]
+    assert_same_bits(traces["out0"], expected)
+    sim.clear_results()
+    assert not sim.results
+    sim.step()
+    assert_same_bits(sim.results["out0"], expected[:2])
+    assert_same_bits(traces["out0"], expected)
+
+
+@pytest.mark.parametrize("complex_values", [False, True])
+def test_native_wide_fixed_trace(complex_values):
+    source = ba.Input()
+    data_type = ba.DataType(wl=(90, 12), is_complex=complex_values)
+    bits = (2**95 + 7, 2**101 + 3, 0)
+    expected = (
+        apy.APyCFixedArray(
+            [(v, w) for v, w in zip(bits, reversed(bits), strict=True)],
+            int_bits=90,
+            frac_bits=12,
+        )
+        if complex_values
+        else apy.APyFixedArray(bits, int_bits=90, frac_bits=12)
+    )
+    sim = ba.FastSimulation(
+        ba.SFG([source], [ba.Output(source)]), [expected], data_type=data_type
+    )
+    sim.run()
+    assert_same_bits(sim.results["out0"], expected)
+
+
+@pytest.mark.parametrize("data_type", [FORMATS[0], FORMATS[2]])
+def test_native_trace_promotes_bool_then_real_to_complex(data_type):
+    source = ba.Input()
+    samples = [True, -0.5, 0.25j, False]
+    sim = ba.FastSimulation(ba.SFG([source], [ba.Output(source)]), [samples], data_type)
+    sim.step()
+    snapshot = sim.results["out0"]
+    assert snapshot.dtype == np.bool_
+    sim.run()
+    convert = apy.fx if data_type is FORMATS[0] else apy.fp
+    assert_same_bits(
+        sim.results["out0"],
+        convert([1, -0.5, 0.25j, 0], *data_type.wl, force_complex=True),
+    )
+    np.testing.assert_array_equal(snapshot, [True])
+
+
+def test_native_boolean_expansion_padding():
+    source = ba.Input()
+    graph = ba.SFG([source], [ba.Output(ba.Expansion(2, source, phase=1))])
+    sim = ba.FastSimulation(graph, [[True, False]], data_type=FORMATS[0])
+    sim.run()
+    output = sim.results["out0"]
+    assert output.dtype == np.bool_
+    np.testing.assert_array_equal(output, [False, True, False, False])
+
+
+@pytest.mark.parametrize("data_type", FORMATS)
 @pytest.mark.parametrize(
     ("operation_type", "parameters"),
     [

@@ -19,12 +19,10 @@ namespace nb = nanobind;
 
 namespace asic {
 
-simulation_state run_simulation(simulation_code const& code, span<number const> inputs, span<number> delays) {
+void run_simulation(simulation_code const& code, span<number const> inputs, span<number> delays, simulation_state& state) {
 	ASIC_ASSERT(inputs.size() == code.input_count);
 	ASIC_ASSERT(delays.size() == code.delays.size());
 	ASIC_ASSERT(code.output_count <= code.required_stack_size);
-
-	auto state = simulation_state{};
 
 	// Setup results.
 	state.results.resize(code.result_keys.size() + 1); // Add one space to store ignored results.
@@ -155,11 +153,8 @@ simulation_state run_simulation(simulation_code const& code, span<number const> 
 		state.results[instruction.result_index] = peek();
 	}
 
-	// Remove the space that we used for ignored results.
-	state.results.pop_back();
-	// Erase the portion of the stack that does not contain the output values.
-	state.stack.erase(state.stack.begin() + static_cast<std::ptrdiff_t>(code.output_count), state.stack.end());
-	return state;
+	// The first output_count stack slots hold this period's outputs. Keep the
+	// scratch slots allocated for the next period; the trace plan never exports them.
 }
 
 } // namespace asic

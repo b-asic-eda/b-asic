@@ -86,6 +86,22 @@ def test_input_callback_lifetime():
     assert reference() is None
 
 
+@pytest.mark.parametrize("data_type", [None, ba.DataType(wl=(4, 4))])
+def test_result_arrays_only_include_completed_saved_periods(data_type):
+    source = Input()
+    graph = SFG([source], [Output(ba.Expansion(2, source, phase=1))])
+    sim = FastSimulation(graph, [[1, 2, 3]], data_type)
+    sim.step(save_results=False)
+    with pytest.raises(IndexError):
+        sim.run_for(4)
+    assert sim.iteration == 3
+    expected = [0, 2, 0, 3]
+    np.testing.assert_array_equal(np.asarray(sim.results["out0"]), expected)
+    sim.set_input(0, 4)
+    sim.step()
+    np.testing.assert_array_equal(np.asarray(sim.results["out0"]), [*expected, 0, 4])
+
+
 def test_callback_exceptions_propagate():
     def failing_provider(index):
         raise ValueError("input callback failed")

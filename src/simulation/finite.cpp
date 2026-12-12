@@ -10,6 +10,7 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <nanobind/ndarray.h>
 #include <nanobind/stl/complex.h>
 #include <nanobind/stl/string.h>
 #include <variant>
@@ -62,14 +63,24 @@ APyFixed fixed_real(value const& x) {
 		return *v;
 	if (auto const* v = std::get_if<APyCFixed>(&x))
 		return v->get_real();
+	if (auto const* v = std::get_if<APyFloat>(&x))
+		return v->to_fixed();
+	if (auto const* v = std::get_if<APyCFloat>(&x))
+		return v->get_real().to_fixed();
 	return APyFixed(2, 2, {apy_limb_t(std::get<bool>(x))});
 }
 
 APyCFixed fixed_complex(value const& x) {
 	if (auto const* v = std::get_if<APyCFixed>(&x))
 		return *v;
+	if (auto const* v = std::get_if<APyCFloat>(&x))
+		return join_fixed(v->get_real().to_fixed(), v->get_imag().to_fixed());
 	auto const real = fixed_real(x);
 	return join_fixed(real, APyFixed(real.bits(), real.int_bits()));
+}
+
+APyFixed read_fixed(nb::handle x) {
+	return APyFixed(nb::cast<nb::int_>(x.attr("to_bits")()), nb::cast<int>(x.attr("int_bits")), nb::cast<int>(x.attr("frac_bits")));
 }
 
 APyFloat read_float(nb::handle x) {
@@ -147,12 +158,18 @@ struct arithmetic final {
 			return *v;
 		if (auto const* v = std::get_if<APyCFloat>(&x))
 			return v->get_real();
+		if (auto const* v = std::get_if<APyFixed>(&x))
+			return APyFloat::from_fixed(*v, first, second);
+		if (auto const* v = std::get_if<APyCFixed>(&x))
+			return APyFloat::from_fixed(v->get_real(), first, second);
 		return APyFloat::from_double(double(std::get<bool>(x)), first, second);
 	}
 
 	APyCFloat float_complex(value const& x) const {
 		if (auto const* v = std::get_if<APyCFloat>(&x))
 			return *v;
+		if (auto const* v = std::get_if<APyCFixed>(&x))
+			return join_float(APyFloat::from_fixed(v->get_real(), first, second), APyFloat::from_fixed(v->get_imag(), first, second));
 		auto const real = float_real(x);
 		auto const spec = real.spec();
 		return APyCFloat(real.get_data(), spec.exp_bits, spec.man_bits, spec.bias);
@@ -171,7 +188,13 @@ struct arithmetic final {
 		return real(zero());
 	}
 	value join(value const& a, value const& b) const {
-		return fixed ? value{join_fixed(fixed_real(a), fixed_real(b))} : value{join_float(float_real(a), float_real(b))};
+		if (fixed)
+			return join_fixed(fixed_real(a), fixed_real(b));
+		auto re = float_real(a), im = float_real(b);
+		auto const r = re.spec(), i = im.spec();
+		if (r.exp_bits != i.exp_bits || r.man_bits != i.man_bits || r.bias != i.bias)
+			return join_float(re.cast(first, second), im.cast(first, second));
+		return join_float(re, im);
 	}
 	value negate(value const& x) const {
 		return std::visit(
@@ -188,11 +211,26 @@ struct arithmetic final {
 	}
 
 	value cast_output(value const& x) const {
-		if (auto const* v = std::get_if<APyFixed>(&x))
-			return v->cast(first, second, quantization, overflow);
-		if (auto const* v = std::get_if<APyCFixed>(&x))
-			return v->cast(first, second, quantization, overflow);
-		return x; // APyFloat/APyCFloat operators round in their own formats.
+		if (std::holds_alternative<bool>(x))
+			return x;
+		if (fixed) {
+			if (auto const* v = std::get_if<APyFixed>(&x))
+				return v->int_bits() == first && v->frac_bits() == second ? *v : v->cast(first, second, quantization, overflow);
+			if (complex_value(x))
+				return fixed_complex(x).cast(first, second, quantization, overflow);
+			return fixed_real(x).cast(first, second, quantization, overflow);
+		}
+		auto const matches = [&](auto const& v) {
+			auto const spec = v.spec();
+			return spec.exp_bits == first && spec.man_bits == second && spec.bias == (exp_t{1} << (first - 1)) - 1;
+		};
+		if (auto const* v = std::get_if<APyFloat>(&x))
+			return matches(*v) ? *v : v->cast(first, second);
+		if (auto const* v = std::get_if<APyCFloat>(&x))
+			return matches(*v) ? *v : v->cast(first, second, std::nullopt, std::nullopt);
+		if (complex_value(x))
+			return float_complex(x);
+		return float_real(x);
 	}
 
 	template <class T>
@@ -221,10 +259,14 @@ struct arithmetic final {
 	}
 
 	value shift(value const& x, int amount) const {
+		if (!amount)
+			return x;
 		if (auto const* v = std::get_if<APyFixed>(&x))
 			return *v >> amount;
 		if (auto const* v = std::get_if<APyCFixed>(&x))
 			return *v >> amount;
+		if (fixed)
+			return complex_value(x) ? value{fixed_complex(x) >> amount} : value{fixed_real(x) >> amount};
 		return binary(x, APyFloat::from_double(std::ldexp(1.0, -amount), first, second), '*');
 	}
 	bool less_equal(value const& a, value const& b) const {
@@ -257,17 +299,12 @@ struct arithmetic final {
 		if (nb::isinstance<nb::bool_>(x))
 			return nb::cast<bool>(x);
 		if (nb::isinstance(x, apy.attr("APyFixed")) || nb::isinstance(x, apy.attr("APyCFixed"))) {
-			auto read = [](nb::handle part) {
-				return APyFixed(nb::cast<nb::int_>(part.attr("to_bits")()),
-								nb::cast<int>(part.attr("int_bits")),
-								nb::cast<int>(part.attr("frac_bits")));
-			};
 			if (nb::isinstance(x, apy.attr("APyCFixed"))) {
-				auto const re = read(x.attr("real")), im = read(x.attr("imag"));
+				auto const re = read_fixed(x.attr("real")), im = read_fixed(x.attr("imag"));
 				return finish(fixed ? value{join_fixed(re, im)} :
 									  value{join_float(APyFloat::from_fixed(re, first, second), APyFloat::from_fixed(im, first, second))});
 			}
-			auto const re = read(x);
+			auto const re = read_fixed(x);
 			return finish(fixed ? value{re} : value{APyFloat::from_fixed(re, first, second)});
 		}
 		if (nb::isinstance(x, apy.attr("APyFloat")) || nb::isinstance(x, apy.attr("APyCFloat"))) {
@@ -321,49 +358,25 @@ struct arithmetic final {
 			x);
 	}
 
-	nb::object array(std::vector<value> const& values) const {
-		auto const complex = std::any_of(values.begin(), values.end(), complex_value);
-		auto bits = nb::list{};
-		auto signs = nb::list{};
-		auto exps = nb::list{};
-		auto mans = nb::list{};
-		if (std::all_of(values.begin(), values.end(), [](auto const& v) { return std::holds_alternative<bool>(v); })) {
-			for (auto const& v : values)
-				bits.append(nb::bool_(std::get<bool>(v)));
-			return nb::module_::import_("numpy").attr("asarray")(bits, nb::arg("dtype") = "bool");
-		}
-		for (auto const& v : values) {
-			if (fixed) {
-				if (complex)
-					bits.append(fixed_complex(v).to_bits());
-				else
-					bits.append(fixed_real(v).to_bits());
-			} else if (complex) {
-				auto const re = float_complex(v).get_real().get_data(), im = float_complex(v).get_imag().get_data();
-				signs.append(nb::make_tuple(re.sign, im.sign));
-				exps.append(nb::make_tuple(re.exp, im.exp));
-				mans.append(nb::make_tuple(re.man, im.man));
-			} else {
-				auto const d = float_real(v).get_data();
-				signs.append(d.sign);
-				exps.append(d.exp);
-				mans.append(d.man);
-			}
-		}
-		if (fixed)
-			return apy.attr(complex ? "APyCFixedArray" : "APyFixedArray")(bits, nb::arg("int_bits") = first, nb::arg("frac_bits") = second);
-		return apy.attr(complex ? "APyCFloatArray" :
-								  "APyFloatArray")(signs, exps, mans, nb::arg("exp_bits") = first, nb::arg("man_bits") = second);
-	}
-
-	evaluator compile(simulation_code::finite_operation const& info) const {
+	evaluator compile(simulation_code::finite_operation const& info, nb::object& literal) const {
 		auto const op = info.operation;
 		auto const type = info.type;
 		auto const output = info.output_index;
 		auto evaluate = evaluator{};
 		if (type == operation_type::c) {
-			auto v = from_python(op.attr("value"));
-			evaluate = [v](auto) {
+			// Constant.evaluate chooses the literal's own word length (and bias).
+			literal = op.attr("evaluate")(nb::arg("data_type") = data_type).attr("copy")();
+
+			value v;
+			if (nb::isinstance(literal, apy.attr("APyFixed")))
+				v = read_fixed(literal);
+			else if (nb::isinstance(literal, apy.attr("APyCFixed")))
+				v = join_fixed(read_fixed(literal.attr("real")), read_fixed(literal.attr("imag")));
+			else if (nb::isinstance(literal, apy.attr("APyCFloat")))
+				v = join_float(read_float(literal.attr("real")), read_float(literal.attr("imag")));
+			else
+				v = read_float(literal);
+			return [v](auto) {
 				return v;
 			};
 		} else if (type == operation_type::add || type == operation_type::sub || type == operation_type::addsub) {
@@ -493,6 +506,130 @@ struct arithmetic final {
 	}
 };
 
+// Streaming, native component arrays. Real traces acquire imaginary components
+// only if necessary; immutable literals need no per-sample storage.
+struct finite_trace {
+	static constexpr int limb_bits = sizeof(apy_limb_t) * 8;
+	nb::object literal;
+	std::vector<apy_limb_t> fixed_data;
+	std::vector<APyFloatData> float_data;
+	std::vector<uint8_t> bool_data;
+	bool numeric = false;
+	bool complex = false;
+
+	template <typename T>
+	void prepare(std::vector<T>& data, std::size_t index, std::size_t capacity, std::size_t width, bool new_complex) {
+		auto size = trace_size(capacity, width);
+		if (complex || new_complex)
+			size = trace_size(size, 2);
+		if (new_complex && !complex) {
+			std::vector<T> grown(size);
+			for (std::size_t i = 0; i < index; ++i)
+				std::copy_n(data.begin() + i * width, width, grown.begin() + 2 * i * width);
+			data.swap(grown);
+			complex = true;
+		} else if (data.size() < size)
+			data.resize(size);
+	}
+
+	void write_numeric(arithmetic const& math, value const& x, std::size_t index, std::size_t capacity) {
+		if (math.fixed) {
+			auto const limbs = (std::size_t(math.first + math.second) + limb_bits - 1) / limb_bits;
+			prepare(fixed_data, index, capacity, limbs, complex_value(x));
+			auto dst = fixed_data.begin() + index * limbs * (complex ? 2 : 1);
+			if (auto const* v = std::get_if<APyCFixed>(&x))
+				v->copy_n_to(dst, 2 * limbs);
+			else {
+				std::get<APyFixed>(x).copy_n_to(dst, limbs);
+				if (complex)
+					std::fill_n(dst + limbs, limbs, 0);
+			}
+		} else {
+			prepare(float_data, index, capacity, 1, complex_value(x));
+			auto dst = float_data.begin() + index * (complex ? 2 : 1);
+			if (auto const* v = std::get_if<APyCFloat>(&x))
+				v->copy_n_to(dst, 2);
+			else {
+				*dst = std::get<APyFloat>(x).get_data();
+				if (complex)
+					dst[1] = {};
+			}
+		}
+	}
+
+	void write(arithmetic const& math, value const& x, std::size_t index, std::size_t capacity) {
+		auto boolean_value = [&](bool b) {
+			return math.cast_output(math.real(value{b}));
+		};
+		if (auto const* b = std::get_if<bool>(&x)) {
+			if (!numeric) {
+				if (bool_data.size() < capacity)
+					bool_data.resize(capacity);
+				bool_data[index] = *b;
+			} else
+				write_numeric(math, boolean_value(*b), index, capacity);
+			return;
+		}
+		if (!numeric) {
+			for (std::size_t i = 0; i < index; ++i)
+				write_numeric(math, boolean_value(bool_data[i]), i, capacity);
+			bool_data.clear();
+			numeric = true;
+		}
+		write_numeric(math, x, index, capacity);
+	}
+
+	nb::object snapshot(arithmetic const& math, std::size_t count) const {
+		if (literal.is_valid())
+			return math.apy.attr("full")(nb::make_tuple(count), literal);
+		if (!numeric)
+			return numpy_snapshot(std::vector<uint8_t>(bool_data.begin(), bool_data.begin() + count), count).attr("view")("bool");
+		auto const components = complex ? 2u : 1u;
+		if (math.fixed) {
+			auto cls = math.apy.attr(complex ? "APyCFixedArray" : "APyFixedArray");
+			auto const bits = math.first + math.second;
+			nb::object patterns;
+			if (bits <= limb_bits)
+				patterns = numpy_snapshot(
+					std::vector<apy_limb_t>(fixed_data.begin(), fixed_data.begin() + count * components), count, complex);
+			else {
+				// Wide fixed point needs Python integers, not a conversion through double.
+				auto parts = nb::list{};
+				auto scalar = APyFixed(bits, math.first);
+				auto const limbs = scalar.read_data().size();
+				auto it = fixed_data.begin();
+				auto next = [&]() {
+					scalar.copy_n_from(it, limbs);
+					it += limbs;
+					return scalar.to_bits();
+				};
+				for (std::size_t i = 0; i < count; ++i) {
+					auto re = next();
+					if (complex)
+						parts.append(nb::make_tuple(re, next()));
+					else
+						parts.append(re);
+				}
+				patterns = std::move(parts);
+			}
+			return cls(patterns, nb::arg("int_bits") = math.first, nb::arg("frac_bits") = math.second);
+		}
+		// Transfer component fields in bulk, including NaNs, signed zeros and wide mantissas.
+		auto const size = count * components;
+		std::vector<uint64_t> signs(size), exps(size), mans(size);
+		for (std::size_t i = 0; i < size; ++i) {
+			signs[i] = float_data[i].sign;
+			exps[i] = float_data[i].exp;
+			mans[i] = float_data[i].man;
+		}
+		return math.apy.attr(complex ? "APyCFloatArray" : "APyFloatArray")(numpy_snapshot(std::move(signs), count, complex),
+																		   numpy_snapshot(std::move(exps), count, complex),
+																		   numpy_snapshot(std::move(mans), count, complex),
+																		   nb::arg("exp_bits") = math.first,
+																		   nb::arg("man_bits") = math.second);
+	}
+};
+
 } // namespace
 
 struct finite_backend::implementation final {
@@ -500,7 +637,9 @@ struct finite_backend::implementation final {
 	std::vector<std::function<value(std::uint32_t)>> inputs;
 	std::vector<evaluator> operations;
 	std::vector<value> initial, delays, last;
-	std::vector<std::vector<value>> saved;
+	std::vector<finite_trace> traces;
+	std::vector<std::optional<value>> phase_constants;
+	std::vector<value> scratch;
 
 	implementation(nb::object type, std::size_t count)
 		: math(std::move(type))
@@ -511,10 +650,28 @@ finite_backend::finite_backend(nb::object type, std::size_t count)
 	: m_impl(std::make_unique<implementation>(std::move(type), count)) {}
 finite_backend::~finite_backend() = default;
 
-void finite_backend::initialize(simulation_code const& code) {
+void finite_backend::initialize(simulation_code const& code, trace_plan const& traces) {
 	auto const context = floating_context(m_impl->math.apy, m_impl->math.fixed);
-	for (auto const& op : code.finite_operations)
-		m_impl->operations.push_back(m_impl->math.compile(op));
+	std::vector<nb::object> literals(code.finite_operations.size());
+	for (std::size_t i = 0; i < literals.size(); ++i)
+		m_impl->operations.push_back(m_impl->math.compile(code.finite_operations[i], literals[i]));
+	std::vector<nb::object> sources(code.result_keys.size());
+	for (auto const& op : code.instructions)
+		if (op.type == instruction_type::finite && literals[op.index].is_valid())
+			sources.at(op.result_index) = literals[op.index];
+	m_impl->phase_constants.resize(sources.size());
+	for (auto const& trace : traces) {
+		auto& history = m_impl->traces.emplace_back();
+		if (trace.literal || trace.phases.size() == 1)
+			history.literal = sources.at(trace.phases.front());
+		if (!history.literal.is_valid())
+			for (auto phase : trace.phases) {
+				auto const& literal = sources[phase];
+				if (literal.is_valid() && !m_impl->phase_constants[phase])
+					m_impl->phase_constants[phase] = m_impl->math.from_python(literal);
+			}
+	}
+	m_impl->scratch.resize(code.result_keys.size() + 1, m_impl->math.zero());
 	for (auto const& delay : code.delays)
 		m_impl->initial.push_back(m_impl->math.from_python(delay.exact_initial_value));
 	clear_state();
@@ -548,8 +705,8 @@ void finite_backend::set_input(std::size_t index, nb::handle provider) {
 	}
 }
 
-void finite_backend::step(simulation_code const& code, std::uint32_t iteration, std::vector<std::size_t> const& samples,
-						  bool save_results) {
+void finite_backend::step(simulation_code const& code, std::uint32_t iteration, std::vector<std::size_t> const& samples, bool save_results,
+						  trace_plan const& traces, std::size_t const& saved, std::size_t capacity) {
 	auto& s = *m_impl;
 	auto const context = floating_context(s.math.apy, s.math.fixed);
 	auto inputs = std::vector<value>{};
@@ -559,7 +716,7 @@ void finite_backend::step(simulation_code const& code, std::uint32_t iteration, 
 		for (std::size_t phase = 0; phase < samples[i]; ++phase)
 			inputs.push_back(s.inputs[i](static_cast<std::uint32_t>(iteration * samples[i] + phase)));
 	}
-	auto results = std::vector<value>(code.result_keys.size() + 1, s.math.zero());
+	auto& results = s.scratch;
 	for (std::size_t i = 0; i < code.delays.size(); ++i)
 		results[code.delays[i].result_index] = s.delays[i];
 	auto stack = std::vector<value>{};
@@ -588,7 +745,7 @@ void finite_backend::step(simulation_code const& code, std::uint32_t iteration, 
 				break;
 			}
 			case instruction_type::update_delay:
-				next_delays[instruction.index] = stack.back();
+				next_delays[instruction.index] = s.math.cast_output(stack.back());
 				stack.pop_back();
 				continue;
 			case instruction_type::forward_value:
@@ -598,11 +755,28 @@ void finite_backend::step(simulation_code const& code, std::uint32_t iteration, 
 		}
 		results[instruction.result_index] = stack.back();
 	}
+	if (save_results) {
+		for (std::size_t i = 0; i < traces.size(); ++i) {
+			auto& history = s.traces[i];
+			if (history.literal.is_valid())
+				continue;
+			auto const& phases = traces[i].phases;
+			auto const end = trace_size(std::max(capacity, saved + 1), phases.size());
+			auto pos = saved * phases.size();
+			for (auto phase : phases) {
+				auto const& literal = s.phase_constants[phase];
+				// Expansion represents padding with a numeric zero even on a logic signal.
+				if (literal && !history.numeric && !truth(*literal) &&
+					std::any_of(phases.begin(), phases.end(), [&](auto j) { return std::holds_alternative<bool>(results[j]); }))
+					history.write(s.math, false, pos++, end);
+				else
+					history.write(s.math, literal ? *literal : results[phase], pos++, end);
+			}
+		}
+	}
 	s.delays = std::move(next_delays);
 	stack.resize(code.output_count);
 	s.last = std::move(stack);
-	if (save_results)
-		s.saved.push_back(std::move(results));
 }
 
 nb::list finite_backend::outputs(std::vector<std::size_t> const& samples) const {
@@ -615,31 +789,24 @@ nb::list finite_backend::outputs(std::vector<std::size_t> const& samples) const 
 	return values;
 }
 
-nb::dict finite_backend::results(simulation_code const& code, result_phase_map const& phases) const {
+nb::dict finite_backend::results(trace_plan const& traces, std::size_t saved) const {
 	auto result = nb::dict{};
-	if (m_impl->saved.empty())
-		return result;
-	auto append = [&](result_key const& key, std::vector<result_index_type> const& indices) {
-		auto values = std::vector<value>{};
-		for (auto const& row : m_impl->saved)
-			for (auto const index : indices)
-				values.push_back(row[index]);
-		result[nb::cast(key)] = m_impl->math.array(values);
-	};
-	if (!phases.empty())
-		for (auto const& [key, indices] : phases)
-			append(key, indices);
-	else {
-		for (std::size_t i = 0; i < code.result_keys.size(); ++i)
-			append(code.result_keys[i], {static_cast<result_index_type>(i)});
-		for (auto const& [key, index] : code.result_aliases)
-			result[nb::cast(key)] = result[nb::cast(code.result_keys[index])];
-	}
+	if (saved)
+		for (std::size_t i = 0; i < traces.size(); ++i) {
+			auto const& trace = traces[i];
+			auto arr = m_impl->traces[i].snapshot(m_impl->math, saved * trace.phases.size());
+			for (std::size_t k = 0; k < trace.keys.size(); ++k)
+				result[nb::cast(trace.keys[k])] = k == 0 ? arr : arr.attr("copy")();
+		}
 	return result;
 }
 
 void finite_backend::clear_results() {
-	m_impl->saved.clear();
+	for (auto& trace : m_impl->traces) {
+		auto literal = std::move(trace.literal);
+		trace = finite_trace{};
+		trace.literal = std::move(literal);
+	}
 }
 void finite_backend::clear_state() {
 	m_impl->delays = m_impl->initial;
