@@ -11,6 +11,7 @@ try:
     from b_asic.gui_utils.plot_window import PlotWindow, _InterleaveDialog
     from b_asic.sfg import SFG
     from b_asic.special_operations import Input, Output
+    from b_asic.utility_operations import Probe
 except ImportError:
     pytestmark = pytest.mark.skip("Qt not setup")
 
@@ -83,6 +84,76 @@ def test_start_with_data(qtbot, output_key):
     assert widget._legend.get_texts()[0].get_fontfamily() == ["DejaVu Serif"]
     widget._update_legend()
     assert widget._legend.get_texts()[0].get_fontfamily() == ["DejaVu Serif"]
+
+
+def _listed_values(widget):
+    return {
+        item.text()
+        for item in (
+            widget._checklist.item(i) for i in range(widget._checklist.count())
+        )
+        if not item.isHidden()
+    }
+
+
+def test_value_filters_preserve_hidden_selections(qtbot):
+    widget = PlotWindow(
+        {"0": [False, True], "in0": [-1, 2], "probe0": [1j, 2], "t0": [0, 0]}
+    )
+    qtbot.addWidget(widget)
+    probe_names = {"probe0_re", "probe0_im", "probe0_mag", "probe0_ang"}
+    all_names = probe_names | {"out0", "in0", "t0"}
+    assert _listed_values(widget) == all_names
+    assert all(checkbox.isChecked() for checkbox in widget._category_filters.values())
+    for category in ("probe", "in", "out"):
+        widget._category_filters[category].click()
+    assert _listed_values(widget) == {"t0"}
+    widget._category_filters["internal"].click()
+    assert not _listed_values(widget)
+    widget._category_filters["probe"].click()
+    assert _listed_values(widget) == probe_names
+    assert widget._selected_keys == {"out0"}
+    widget._category_filters["in"].click()
+    assert _listed_values(widget) == probe_names | {"in0"}
+    widget._name_filter.setText("_IM")
+    assert _listed_values(widget) == {"probe0_im"}
+    widget._button_all.click()
+    assert widget._selected_keys == {"out0", "probe0_im"}
+    widget._button_none.click()
+    assert widget._selected_keys == {"out0"}
+    widget._name_filter.setText("absent")
+    assert not _listed_values(widget)
+    widget._show_all_button.click()
+    assert not widget._name_filter.text()
+    assert all(checkbox.isChecked() for checkbox in widget._category_filters.values())
+    assert _listed_values(widget) == all_names
+    assert widget._selected_keys == {"out0"}
+    for category in ("in", "internal", "probe"):
+        widget._category_filters[category].click()
+    assert _listed_values(widget) == {"out0"}
+    widget._set_interleaved_signal("out9", ("out0", "in0"))
+    assert _listed_values(widget) == {"out0"}
+    widget._show_all_button.click()
+    assert _listed_values(widget) == all_names | {"out9"}
+
+
+def test_filter_named_nested_probe_by_operation(qtbot):
+    source = Input()
+    Probe(source, name="Sample tap")
+    child = SFG(source, Output(source))
+    outer = Input(name="Probe driver")
+    graph = SFG(outer, Output(child(outer)))
+    (key,) = graph.find_result_keys_by_name("Sample tap", recursive=True)
+    widget = PlotWindow({key: [True], "in0": [True], "out0": [True]}, sfg=graph)
+    qtbot.addWidget(widget)
+    for category in ("in", "out", "internal"):
+        widget._category_filters[category].click()
+    widget._name_filter.setText("TAP")
+    assert _listed_values(widget) == {f"Sample tap ({key})"}
+    widget._name_filter.setText("driver")
+    assert not _listed_values(widget)
+    widget._category_filters["in"].click()
+    assert _listed_values(widget) == {"Probe driver (in0)"}
 
 
 @pytest.mark.filterwarnings("ignore:No artists with labels found to put in legend")
