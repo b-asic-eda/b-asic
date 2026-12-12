@@ -10,7 +10,11 @@
 #include <limits>
 #include <memory>
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/complex.h>
+#include <nanobind/stl/function.h>
+#include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/variant.h>
 #include <nanobind/stl/vector.h>
 #include <unordered_map>
 #include <utility>
@@ -29,13 +33,15 @@ namespace asic {
 	return nb::ndarray<nb::numpy, number, nb::ndim<1>>(data, {size}, owner).cast();
 }
 
-simulation::simulation(nanobind::handle sfg, std::optional<std::vector<std::optional<input_provider_type>>> input_providers)
+simulation::simulation(nanobind::handle sfg, nb::object input_providers, nb::object data_type)
 	: m_input_functions(nb::cast<std::size_t>(sfg.attr("input_count")), [](iteration_type) -> number { return number{}; })
 	, m_input_samples(m_input_functions.size(), 1)
 	, m_output_samples(nb::cast<std::size_t>(sfg.attr("output_count")), 1) {
+	if (!data_type.is_none())
+		m_finite = std::make_unique<finite_backend>(std::move(data_type), m_input_functions.size());
 	if (nb::cast<bool>(sfg.attr("is_multirate"))) {
 		auto const normalization = sfg.attr("to_single_rate")();
-		m_code = compile_simulation(normalization.attr("sfg"));
+		m_code = compile_simulation(normalization.attr("sfg"), bool(m_finite));
 		m_input_samples = nb::cast<std::vector<std::size_t>>(normalization.attr("input_samples"));
 		m_output_samples = nb::cast<std::vector<std::size_t>>(normalization.attr("output_samples"));
 		auto indices = std::unordered_map<result_key, result_index_type>{};
@@ -53,21 +59,43 @@ simulation::simulation(nanobind::handle sfg, std::optional<std::vector<std::opti
 			m_result_phases.emplace_back(nb::cast<result_key>(item.first), std::move(phases));
 		}
 	} else {
-		m_code = compile_simulation(sfg);
+		m_code = compile_simulation(sfg, bool(m_finite));
 	}
+	if (m_finite)
+		m_finite->initialize(m_code);
 	m_delays.reserve(m_code.delays.size());
 	for (auto const& delay : m_code.delays) {
 		m_delays.push_back(delay.initial_value);
 	}
-	if (input_providers) {
-		this->set_inputs(std::move(*input_providers));
+	if (!input_providers.is_none()) {
+		this->set_inputs(input_providers);
 	}
 }
 
-void simulation::set_input(std::size_t index, input_provider_type input_provider) {
+void simulation::set_input(std::size_t index, nb::handle input_provider) {
 	if (index >= m_input_functions.size()) {
 		throw nb::index_error(fmt::format("Input index out of range (expected 0-{}, got {})", m_input_functions.size() - 1, index).c_str());
 	}
+	if (!m_finite) {
+		set_double_input(index, nb::cast<input_provider_type>(input_provider));
+		return;
+	}
+	if (auto const size = m_finite->input_length(input_provider)) {
+		auto const count = m_input_samples[index];
+		if (*size % count != 0)
+			throw nb::value_error("Input arrays must contain whole simulation periods");
+		auto const length = *size / count;
+		if (length > std::numeric_limits<iteration_type>::max())
+			throw nb::value_error("Simulation input length overflow");
+		if (m_input_length && *m_input_length != length)
+			throw nb::value_error("Inconsistent input length for simulation");
+		m_finite->set_input(index, input_provider);
+		m_input_length = static_cast<iteration_type>(length);
+	} else
+		m_finite->set_input(index, input_provider);
+}
+
+void simulation::set_double_input(std::size_t index, input_provider_type input_provider) {
 	if (auto* const callable = std::get_if<input_function_type>(&input_provider)) {
 		m_input_functions[index] = std::move(*callable);
 	} else if (auto* const numeric = std::get_if<number>(&input_provider)) {
@@ -97,26 +125,36 @@ void simulation::set_input(std::size_t index, input_provider_type input_provider
 	}
 }
 
-void simulation::set_inputs(
-	std::vector<std::optional<input_provider_type>> input_providers) { // NOLINT(performance-unnecessary-value-param)
-	if (input_providers.size() != m_input_functions.size()) {
+void simulation::set_inputs(nb::handle input_providers) {
+	if (nb::len(input_providers) != m_input_functions.size()) {
 		throw nb::value_error(fmt::format("Wrong number of inputs supplied to simulation (expected {}, got {})",
 										  m_input_functions.size(),
-										  input_providers.size())
+										  nb::len(input_providers))
 								  .c_str());
 	}
-	for (auto&& [i, input_provider] : enumerate(input_providers)) {
-		if (input_provider) {
-			this->set_input(i, std::move(*input_provider));
+	auto index = std::size_t{};
+	for (auto const input_provider : input_providers) {
+		if (!input_provider.is_none()) {
+			this->set_input(index, input_provider);
 		}
+		++index;
 	}
 }
 
-std::vector<number> simulation::step(bool save_results) {
+nb::list simulation::step(bool save_results) {
 	return this->run_for(1, save_results);
 }
 
-std::vector<number> simulation::run_until(iteration_type iteration, bool save_results) {
+nb::list simulation::run_until(iteration_type iteration, bool save_results) {
+	if (m_finite) {
+		if (m_iteration >= iteration)
+			return nb::list{};
+		while (m_iteration < iteration) {
+			m_finite->step(m_code, m_iteration, m_input_samples, save_results);
+			++m_iteration;
+		}
+		return m_finite->outputs(m_output_samples);
+	}
 	auto result = std::vector<number>{};
 	while (m_iteration < iteration) {
 		ASIC_DEBUG_MSG("Running simulation iteration.");
@@ -143,17 +181,17 @@ std::vector<number> simulation::run_until(iteration_type iteration, bool save_re
 		}
 		++m_iteration;
 	}
-	return result;
+	return nb::cast<nb::list>(nb::cast(result));
 }
 
-std::vector<number> simulation::run_for(iteration_type iterations, bool save_results) {
+nb::list simulation::run_for(iteration_type iterations, bool save_results) {
 	if (iterations > std::numeric_limits<iteration_type>::max() - m_iteration) {
 		throw nb::value_error("Simulation iteration type overflow!");
 	}
 	return this->run_until(m_iteration + iterations, save_results);
 }
 
-std::vector<number> simulation::run(bool save_results) {
+nb::list simulation::run(bool save_results) {
 	if (m_input_length) {
 		return this->run_until(*m_input_length, save_results);
 	}
@@ -173,6 +211,8 @@ nanobind::tuple simulation::output_samples_per_iteration() const {
 }
 
 nanobind::dict simulation::results() const {
+	if (m_finite)
+		return m_finite->results(m_code, m_result_phases);
 	auto results = nb::dict{};
 	if (!m_results.empty()) {
 		if (!m_result_phases.empty()) {
@@ -204,10 +244,14 @@ nanobind::dict simulation::results() const {
 }
 
 void simulation::clear_results() noexcept {
+	if (m_finite)
+		m_finite->clear_results();
 	m_results.clear();
 }
 
-void simulation::clear_state() noexcept {
+void simulation::clear_state() {
+	if (m_finite)
+		m_finite->clear_state();
 	for (auto const& [i, delay] : enumerate(m_code.delays)) {
 		m_delays[i] = delay.initial_value;
 	}

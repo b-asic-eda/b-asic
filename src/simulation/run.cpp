@@ -135,6 +135,8 @@ simulation_state run_simulation(simulation_code const& code, span<number const> 
 				push(result);
 				break;
 			}
+			case instruction_type::finite:
+				throw nb::type_error("APyTypes instructions require a finite arithmetic backend");
 			case instruction_type::custom: {
 				auto const& src = code.custom_sources[instruction.index];
 				auto const& op = code.custom_operations[src.custom_operation_index];

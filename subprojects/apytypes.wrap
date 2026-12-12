@@ -1,0 +1,10 @@
+[wrap-file]
+directory = apytypes-0.5.1
+source_url = https://github.com/apytypes/apytypes/archive/refs/tags/v0.5.1.tar.gz
+source_filename = apytypes-0.5.1.tar.gz
+source_hash = 765bcea1adc9b03956ccfa783e9c2f2990b76166b2e595189fe936351110f221
+patch_directory = apytypes-core
+diff_files = apytypes-core/scalar-only.patch
+
+[provide]
+apytypes-core = apytypes_core_dep

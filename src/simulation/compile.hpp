@@ -16,6 +16,11 @@ namespace asic {
 using result_key = std::string;
 
 struct simulation_code final {
+	struct finite_operation final {
+		nanobind::object operation;
+		std::size_t input_count;
+		std::size_t output_index;
+	};
 	struct custom_operation final {
 		// Python function used to evaluate the custom operation.
 		nanobind::object evaluate_output{};
@@ -35,6 +40,7 @@ struct simulation_code final {
 	struct delay_info final {
 		// Initial value to set at the start of the simulation.
 		number initial_value{};
+		nanobind::object exact_initial_value{};
 		// The result index where the current value should be stored at the start of each iteration.
 		result_index_type result_index = 0;
 	};
@@ -43,6 +49,7 @@ struct simulation_code final {
 	std::vector<instruction> instructions{};
 	// Built-in operations with parameters captured as native C++ evaluators.
 	std::vector<native_operation> native_operations{};
+	std::vector<finite_operation> finite_operations{};
 	// Custom operations used by the simulation.
 	std::vector<custom_operation> custom_operations{};
 	// Signal sources that use custom operations.
@@ -61,7 +68,7 @@ struct simulation_code final {
 	std::size_t required_stack_size = 0;
 };
 
-[[nodiscard]] simulation_code compile_simulation(nanobind::handle sfg);
+[[nodiscard]] simulation_code compile_simulation(nanobind::handle sfg, bool finite = false);
 
 } // namespace asic
 

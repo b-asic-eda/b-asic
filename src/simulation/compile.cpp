@@ -41,6 +41,9 @@ namespace asic {
 
 class compiler final {
 public:
+	explicit compiler(bool finite)
+		: m_finite(finite) {}
+
 	simulation_code compile(nb::handle sfg) {
 		ASIC_DEBUG_MSG("Compiling code...");
 		this->initialize_code(nb::cast<std::size_t>(sfg.attr("input_count")), nb::cast<std::size_t>(sfg.attr("output_count")));
@@ -273,7 +276,14 @@ private:
 		if (type_name == "out" || type_name == "write") {
 			this->add_source(op, 0, prefix, sfg_stack, deferred_delays);
 		} else if (auto const result_index = this->begin_operation_output(op, output_index, prefix)) {
-			if (type_name == "c") {
+			if (m_finite && type_name != "in" && type_name != "read" && type_name != "t" && type_name != "sfg") {
+				auto const input_count = nb::cast<std::size_t>(op.attr("input_count"));
+				auto const index = m_code.finite_operations.size();
+				m_code.finite_operations.push_back({nb::borrow<nb::object>(op), input_count, output_index});
+				this->add_operation_inputs(op, output_index, input_count, prefix, sfg_stack, deferred_delays);
+				this->add_instruction(instruction_type::finite, *result_index, std::ptrdiff_t{1} - static_cast<std::ptrdiff_t>(input_count))
+					.index = index;
+			} else if (type_name == "c") {
 				this->add_instruction(instruction_type::push_constant, *result_index, 1).value = nb::cast<number>(op.attr("value"));
 			} else if (type_name == "add" && native_addsub) {
 				this->add_binary_operation_output(op, *result_index, prefix, sfg_stack, deferred_delays, instruction_type::addition);
@@ -321,7 +331,11 @@ private:
 					this->add_instruction(instruction_type::forward_value, *result_index, 0);
 				}
 			} else if (type_name == "t") {
-				auto const delay_index = this->add_delay_info(nb::cast<number>(op.attr("initial_value")), *result_index);
+				auto const delay_index = this->add_delay_info(m_finite ? number{} : nb::cast<number>(op.attr("initial_value")),
+															  *result_index);
+				if (m_finite) {
+					m_code.delays[delay_index].exact_initial_value = op.attr("initial_value");
+				}
 				deferred_delays.emplace_back(delay_index, op, std::string{prefix}, sfg_stack);
 				this->add_instruction(instruction_type::push_delay, *result_index, 1).index = delay_index;
 			} else if (type_name == "sfg") {
@@ -353,14 +367,15 @@ private:
 	}
 
 	simulation_code m_code{};
+	bool m_finite;
 	added_output_cache m_incomplete_outputs{};
 	added_result_cache m_added_results{};
 	added_custom_operation_cache m_added_custom_operations{};
 	std::ptrdiff_t m_stack_depth = 0;
 };
 
-simulation_code compile_simulation(nanobind::handle sfg) {
-	return compiler{}.compile(sfg);
+simulation_code compile_simulation(nanobind::handle sfg, bool finite) {
+	return compiler{finite}.compile(sfg);
 }
 
 } // namespace asic
