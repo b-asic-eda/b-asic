@@ -5203,10 +5203,10 @@ class SFG(AbstractOperation):
     ) -> bool:
         if isinstance(op, Output):
             key = op.graph_id
-            return abs(sim.results[key][-1]) <= threshold
+            return abs(sim.latest_result(key)) <= threshold
         for idx in range(op.output_count):
             key = op.key(idx, op.graph_id)
-            if abs(sim.results[key][-1]) > threshold:
+            if abs(sim.latest_result(key)) > threshold:
                 return False
         return True
 

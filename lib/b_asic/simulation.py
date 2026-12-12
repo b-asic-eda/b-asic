@@ -674,6 +674,13 @@ class Simulation:
         """Get the number of samples produced per original output in one period."""
         return self._output_samples
 
+    def latest_result(self, key: str) -> Num:
+        """Return the last saved sample for key, or raise KeyError if none exists."""
+        trace = self._traces[ResultKey(key)]
+        if not self._saved_periods or trace.buffer is None:
+            raise KeyError(key)
+        return trace.buffer[self._saved_periods * trace.rate - 1]
+
     @property
     def results(self) -> ResultArrayMap:
         """

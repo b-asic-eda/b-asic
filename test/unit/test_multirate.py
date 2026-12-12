@@ -344,6 +344,25 @@ def test_incremental_execution_clear_results_and_clear_state(simulator):
     np.testing.assert_array_equal(simulation.results["out0"], [0, 6, 8])
 
 
+@pytest.mark.parametrize("data_type", [None, DataType(wl=(5, 2))])
+def test_latest_result_uses_last_saved_sample_at_each_rate(data_type):
+    source = Input()
+    graph = SFG(source, Output(Compression(2, source)))
+    simulation = Simulation(graph, [lambda index: index + 1], data_type=data_type)
+    for _ in range(3):
+        simulation.step()
+    simulation.step(save_results=False)
+
+    assert simulation.latest_result("in0") == 6
+    assert simulation.latest_result("out0") == 5
+    with pytest.raises(KeyError):
+        simulation.latest_result("unknown")
+
+    simulation.clear_results()
+    with pytest.raises(KeyError):
+        simulation.latest_result("out0")
+
+
 def test_finite_word_length_expansion():
     source = Input()
     graph = SFG(source, Output(Expansion(2, Delay(source))))
