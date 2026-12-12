@@ -68,10 +68,14 @@ jobs:
           lcov --rc branch_coverage=1 --rc geninfo_unexecuted_blocks=1 \
             --ignore-errors mismatch,inconsistent,negative,unused \
             --capture --directory . \
-            --output-file coverage.info
+            --output-file "$RUNNER_TEMP/native-unfiltered.info"
+          # Filter gcov's tagged exception edges after capture: LCOV 2.0 can drop
+          # ordinary branches too if no_exception_branch is set during capture.
           lcov --rc branch_coverage=1 --rc geninfo_unexecuted_blocks=1 \
+            --rc no_exception_branch=1 \
             --ignore-errors mismatch,inconsistent,negative,unused \
-            --extract coverage.info $PWD/src/'*'
+            --extract "$RUNNER_TEMP/native-unfiltered.info" "$PWD/src/*" \
+            --output-file coverage.info
           lcov --rc branch_coverage=1 --rc geninfo_unexecuted_blocks=1 \
             --ignore-errors mismatch,inconsistent,negative,unused \
             --list coverage.info
