@@ -9,6 +9,7 @@ try:
 
     from b_asic.core_operations import Addition
     from b_asic.gui_utils.plot_window import PlotWindow, _InterleaveDialog
+    from b_asic.gui_utils.signal_analysis import SignalAnalysisDialog
     from b_asic.sfg import SFG
     from b_asic.special_operations import Input, Output
     from b_asic.utility_operations import Probe
@@ -631,3 +632,92 @@ def test_interleaved_signal_visibility_after_edit(qtbot):
     )
     assert not widget._selected_keys
     assert not _visible_data_lines(widget._axes["time"])
+
+
+@pytest.mark.parametrize("complex_tone", [False, True])
+def test_signal_analysis_spectra(qtbot, complex_tone):
+    tone = 3 * np.exp(-2j * np.pi * np.arange(512) / 8)
+    samples = tone if complex_tone else tone.real
+    peak = -0.125 if complex_tone else 0.125
+    dialog = SignalAnalysisDialog({"probe": samples}, ["probe"])
+    qtbot.addWidget(dialog)
+    for mode in ("fft", "psd", "spectrogram"):
+        dialog._analysis.setCurrentIndex(dialog._analysis.findData(mode))
+        axes = dialog._figure.axes[0]
+        if mode == "spectrogram":
+            mesh = axes.collections[0]
+            edges = mesh.get_coordinates()[:, 0, 1]
+            frequency = (edges[:-1] + edges[1:]) / 2
+            power = mesh.get_array().reshape(len(frequency), -1)
+            assert power.shape[1] > 1
+            np.testing.assert_allclose(frequency[np.argmax(power, axis=0)], peak)
+            continue
+        line = axes.lines[0]
+        freq, values = line.get_data()
+        assert np.all(np.diff(freq) > 0)
+        assert freq[np.argmax(values)] == peak
+        if mode == "fft":
+            assert np.max(values) == pytest.approx(3)
+        else:
+            assert np.sum(values) * (freq[1] - freq[0]) == pytest.approx(
+                np.mean(np.abs(samples) ** 2)
+            )
+
+
+def test_signal_analysis_pairs(qtbot):
+    rng = np.random.default_rng(42)
+    reference = rng.normal(size=512)
+    output = np.roll(reference, 7)
+    dialog = SignalAnalysisDialog(
+        {
+            "reference": reference,
+            "delayed": output,
+            "scaled": 2j * reference,
+            "zero": np.zeros(512),
+        },
+        ["reference", "delayed"],
+    )
+    qtbot.addWidget(dialog)
+    dialog._analysis.setCurrentIndex(dialog._analysis.findData("correlation"))
+    lag, correlation = dialog._figure.axes[0].lines[0].get_data()
+    assert lag[np.argmax(correlation)] == 7
+    dialog._output.setCurrentText("scaled")
+    dialog._analysis.setCurrentIndex(dialog._analysis.findData("transfer"))
+    gain, phase, coherence = [axes.lines[0] for axes in dialog._figure.axes]
+    assert np.all(np.diff(gain.get_xdata()) > 0)
+    assert gain.get_xdata()[0] == -0.5
+    np.testing.assert_allclose(gain.get_ydata(), 2)
+    np.testing.assert_allclose(phase.get_ydata(), np.pi / 2)
+    np.testing.assert_allclose(coherence.get_ydata(), 1)
+    dialog._source.setCurrentText("zero")
+    assert all(
+        np.isnan(axes.lines[0].get_ydata()).all() for axes in dialog._figure.axes
+    )
+
+
+def test_signal_analysis_open_and_change_sources(qtbot, monkeypatch):
+    widget = PlotWindow({"0": [1j, 2j], "1": [2, 4], "empty": []})
+    qtbot.addWidget(widget)
+    widget._button_none.click()
+    widget._set_interleaved_signal("Combined", ("out0", "out1"))
+    visited = []
+
+    def inspect(dialog):
+        visited.append(dialog._source.currentText())
+        assert dialog._source.count() == 4  # Raw signals, not complex components.
+        dialog._analysis.setCurrentIndex(dialog._analysis.findData("transfer"))
+        assert "equal sample counts" in dialog._status.text()
+        dialog._output.setCurrentText("Combined")
+        assert "two different signals" in dialog._status.text()
+        dialog._source.setCurrentText("empty")
+        assert "no samples" in dialog._status.text()
+        dialog._source.setCurrentText("out0")
+        dialog._analysis.setCurrentIndex(dialog._analysis.findData("spectrogram"))
+        assert "four samples" in dialog._status.text()
+        assert not dialog._figure.axes
+        dialog._analysis.setCurrentIndex(dialog._analysis.findData("fft"))
+        assert len(dialog._figure.axes) == 1
+
+    monkeypatch.setattr(SignalAnalysisDialog, "exec_", inspect)
+    widget._button_analysis.click()
+    assert visited == ["Combined"]
