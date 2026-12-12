@@ -70,25 +70,25 @@ simulation_state run_simulation(simulation_code const& code, span<number const> 
 			case instruction_type::push_constant:
 				push(instruction.value);
 				break;
-			case instruction_type::addition: {
+			case instruction_type::add: {
 				auto const rhs = pop();
 				auto const lhs = pop();
 				push(lhs + rhs);
 				break;
 			}
-			case instruction_type::subtraction: {
+			case instruction_type::sub: {
 				auto const rhs = pop();
 				auto const lhs = pop();
 				push(lhs - rhs);
 				break;
 			}
-			case instruction_type::multiplication: {
+			case instruction_type::mul: {
 				auto const rhs = pop();
 				auto const lhs = pop();
 				push(lhs * rhs);
 				break;
 			}
-			case instruction_type::division: {
+			case instruction_type::div: {
 				auto const rhs = pop();
 				auto const lhs = pop();
 				push(rhs == number{} ? number{std::numeric_limits<double>::infinity()} : lhs / rhs);
@@ -112,16 +112,16 @@ simulation_state run_simulation(simulation_code const& code, span<number const> 
 				push(std::max(lhs.real(), rhs.real()));
 				break;
 			}
-			case instruction_type::square_root:
+			case instruction_type::sqrt:
 				push(std::sqrt(pop()));
 				break;
-			case instruction_type::complex_conjugate:
+			case instruction_type::conj:
 				push(std::conj(pop()));
 				break;
-			case instruction_type::absolute:
+			case instruction_type::abs:
 				push(number{std::abs(pop())});
 				break;
-			case instruction_type::constant_multiplication:
+			case instruction_type::cmul:
 				push(pop() * instruction.value);
 				break;
 			case instruction_type::update_delay:

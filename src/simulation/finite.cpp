@@ -358,31 +358,31 @@ struct arithmetic final {
 
 	evaluator compile(simulation_code::finite_operation const& info) const {
 		auto const op = info.operation;
-		auto const name = nb::cast<std::string>(op.attr("type_name")());
+		auto const type = info.type;
 		auto const output = info.output_index;
 		auto evaluate = evaluator{};
-		if (name == "c") {
+		if (type == operation_type::c) {
 			auto v = from_python(op.attr("value"));
 			evaluate = [v](auto) {
 				return v;
 			};
-		} else if (name == "add" || name == "sub" || name == "addsub") {
+		} else if (type == operation_type::add || type == operation_type::sub || type == operation_type::addsub) {
 			auto const s0 = nb::cast<int>(op.attr("in0_scale")), s1 = nb::cast<int>(op.attr("in1_scale")),
 					   so = nb::cast<int>(op.attr("out0_scale"));
 			auto const j = nb::cast<bool>(op.attr("mul_j"));
-			auto const add = name == "add" || (name == "addsub" && nb::cast<bool>(op.attr("is_add")));
+			auto const add = type == operation_type::add || (type == operation_type::addsub && nb::cast<bool>(op.attr("is_add")));
 			evaluate = [=](auto x) {
 				auto b = shift(x[1], s1);
 				if (j)
 					b = rotate(b);
 				return shift(binary(shift(x[0], s0), b, add ? '+' : '-'), so);
 			};
-		} else if (name == "mul" || name == "div") {
-			auto const real_only = name == "div" && nb::cast<std::optional<bool>>(op.attr("real_valued")).value_or(false);
+		} else if (type == operation_type::mul || type == operation_type::div) {
+			auto const real_only = type == operation_type::div && nb::cast<std::optional<bool>>(op.attr("real_valued")).value_or(false);
 			evaluate = [=](auto x) {
-				return binary(real_only ? real(x[0]) : x[0], real_only ? real(x[1]) : x[1], name == "mul" ? '*' : '/');
+				return binary(real_only ? real(x[0]) : x[0], real_only ? real(x[1]) : x[1], type == operation_type::mul ? '*' : '/');
 			};
-		} else if (name == "cmul") {
+		} else if (type == operation_type::cmul) {
 			auto const parameter = op.attr("value");
 			auto v = from_python(parameter, false);
 			// Python numeric coefficients use APyTypes' numeric conversion,
@@ -396,42 +396,42 @@ struct arithmetic final {
 			evaluate = [=](auto x) {
 				return binary(x[0], v, '*');
 			};
-		} else if (name == "neg")
+		} else if (type == operation_type::neg)
 			evaluate = [=](auto x) {
 				return negate(x[0]);
 			};
-		else if (name == "imul")
+		else if (type == operation_type::imul)
 			evaluate = [=](auto x) {
 				return rotate(x[0]);
 			};
-		else if (name == "conj")
+		else if (type == operation_type::conj)
 			evaluate = [=](auto x) {
 				return complex_value(x[0]) ? join(real(x[0]), negate(imag(x[0]))) : x[0];
 			};
-		else if (name == "c2r")
+		else if (type == operation_type::c2r)
 			evaluate = [=](auto x) {
 				return output == 0 ? real(x[0]) : imag(x[0]);
 			};
-		else if (name == "r2c")
+		else if (type == operation_type::r2c)
 			evaluate = [=](auto x) {
 				if (truth(imag(x[0])) || truth(imag(x[1])))
 					throw nb::type_error("RealToComplex requires real inputs");
 				return join(x[0], x[1]);
 			};
-		else if (name == "select")
+		else if (type == operation_type::select)
 			evaluate = [](auto x) {
 				return truth(x[0]) ? x[1] : x[2];
 			};
-		else if (name == "rshift" || name == "lshift" || name == "shift") {
+		else if (type == operation_type::rshift || type == operation_type::lshift || type == operation_type::shift) {
 			auto const amount = nb::cast<int>(op.attr("value"));
 			evaluate = [=](auto x) {
-				return shift(x[0], name == "lshift" ? -amount : amount);
+				return shift(x[0], type == operation_type::lshift ? -amount : amount);
 			};
-		} else if (name == "mad" || name == "mads") {
-			auto const add = name == "mad" || nb::cast<bool>(op.attr("is_add"));
-			auto const accumulate = nb::cast<bool>(op.attr(name == "mad" ? "do_add" : "do_addsub"));
+		} else if (type == operation_type::mad || type == operation_type::mads) {
+			auto const add = type == operation_type::mad || nb::cast<bool>(op.attr("is_add"));
+			auto const accumulate = nb::cast<bool>(op.attr(type == operation_type::mad ? "do_add" : "do_addsub"));
 			evaluate = [=](auto x) {
-				if (name == "mad") {
+				if (type == operation_type::mad) {
 					auto p = binary(x[0], x[1], '*');
 					return accumulate ? binary(p, x[2], '+') : p;
 				}
@@ -439,39 +439,40 @@ struct arithmetic final {
 				auto p = binary(!accumulate && !add ? negate(x[1]) : x[1], x[2], '*');
 				return accumulate ? binary(x[0], p, add ? '+' : '-') : p;
 			};
-		} else if (name == "r2bfly")
+		} else if (type == operation_type::r2bfly)
 			evaluate = [=](auto x) {
 				return binary(x[0], x[1], output == 0 ? '+' : '-');
 			};
-		else if (name == "min" || name == "max" || (name == "cmp" && !nb::hasattr(op, "comparison_type"))) {
+		else if (type == operation_type::min || type == operation_type::max ||
+				 (type == operation_type::cmp && !nb::hasattr(op, "comparison_type"))) {
 			evaluate = [=](auto x) {
 				auto const order = less_equal(x[0], x[1]);
-				auto const small = name == "min" || (name == "cmp" && output == 0);
+				auto const small = type == operation_type::min || (type == operation_type::cmp && output == 0);
 				return x[order == small ? 0 : 1];
 			};
 		} else if (nb::hasattr(op, "comparison_type")) {
-			auto const predicate = nb::cast<std::string>(op.attr("comparison_type"));
+			auto const predicate = comparison_type_from_symbol(nb::cast<std::string>(op.attr("comparison_type")));
 			evaluate = [=](auto x) -> value {
-				if (predicate == "==")
+				if (predicate == operation_type::eq)
 					return equal(x[0], x[1]);
-				if (predicate == "!=")
+				if (predicate == operation_type::ne)
 					return !equal(x[0], x[1]);
-				if (predicate == "<")
+				if (predicate == operation_type::lt)
 					return less_equal(x[0], x[1]) && !equal(x[0], x[1]);
-				if (predicate == "<=")
+				if (predicate == operation_type::le)
 					return less_equal(x[0], x[1]);
-				if (predicate == ">")
+				if (predicate == operation_type::gt)
 					return less_equal(x[1], x[0]) && !equal(x[0], x[1]);
 				return less_equal(x[1], x[0]);
 			};
-		} else if (name == "replacezero") {
+		} else if (type == operation_type::replacezero) {
 			auto const replacement = from_python(op.attr("value"));
 			auto const re = nb::cast<std::optional<bool>>(op.attr("real_valued")).value_or(false);
 			evaluate = [=](auto x) {
 				auto const v = re ? real(x[0]) : x[0];
 				return truth(v) ? v : (re ? real(replacement) : replacement);
 			};
-		} else if (name == "abs" && nb::cast<std::optional<bool>>(op.attr("real_valued")).value_or(false)) {
+		} else if (type == operation_type::abs && nb::cast<std::optional<bool>>(op.attr("real_valued")).value_or(false)) {
 			evaluate = [=](auto x) {
 				return absolute(x[0]);
 			};

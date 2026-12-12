@@ -221,12 +221,33 @@ def test_python_fallback_receives_apytypes(data_type):
     assert complex(simulation.step()[0]) == 0.5625
 
 
-def test_comparison_outputs_remain_boolean():
+@pytest.mark.parametrize("data_type", FORMATS)
+@pytest.mark.parametrize("named", [False, True])
+@pytest.mark.parametrize(
+    ("predicate", "operation_type", "expected"),
+    [
+        ("<", ba.LessThan, [True, False, False]),
+        ("<=", ba.LessThanOrEqual, [True, True, False]),
+        (">", ba.GreaterThan, [False, False, True]),
+        (">=", ba.GreaterThanOrEqual, [False, True, True]),
+        ("==", ba.Equal, [False, True, False]),
+        ("!=", ba.NotEqual, [True, False, True]),
+    ],
+)
+def test_comparison_outputs_remain_boolean(
+    data_type, named, predicate, operation_type, expected
+):
     source = ba.Input()
-    graph = ba.SFG([source], [ba.Output(ba.LessThan(source, ba.Constant(0)))])
-    simulation = ba.FastSimulation(graph, [[-0.5, 0.5]], ba.DataType(wl=(2, 4)))
+    zero = ba.Constant(0)
+    operation = (
+        operation_type(source, zero)
+        if named
+        else ba.Comparison(predicate, source, zero)
+    )
+    graph = ba.SFG([source], [ba.Output(operation)])
+    simulation = ba.FastSimulation(graph, [[-0.5, 0, 0.5]], data_type)
     simulation.run()
-    np.testing.assert_array_equal(simulation.results["out0"], [True, False])
+    np.testing.assert_array_equal(simulation.results["out0"], expected)
     assert simulation.results["out0"].dtype == np.dtype(bool)
 
 
