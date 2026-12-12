@@ -21,6 +21,57 @@ def assert_same_bits(actual, expected):
     assert actual.is_identical(expected)
 
 
+@pytest.mark.parametrize("data_type", [None, *FORMATS])
+@pytest.mark.parametrize(
+    ("is_add", "expected"),
+    [
+        (True, [-1 + 1j, -1 - 2j, 0.75 + 0.25j]),
+        (False, [3 - 1j, -3 + 2j, -0.25 - 0.25j]),
+    ],
+)
+def test_real_to_complex_feeds_addsub_mul_j(data_type, is_add, expected):
+    real, imag = ba.Input(), ba.Input()
+    joined = ba.RealToComplex(real, imag)
+    result = ba.AddSub(in0=real, in1=joined, is_add=is_add, mul_j=True)
+    graph = ba.SFG([real, imag], [ba.Output(joined), ba.Output(result)])
+    sim = ba.FastSimulation(graph, [[1, -2, 0.25], [2, -1, -0.5]], data_type)
+    sim.run()
+
+    traces = sim.results
+    for key, values in (("out0", [1 + 2j, -2 - 1j, 0.25 - 0.5j]), ("out1", expected)):
+        if data_type is None:
+            np.testing.assert_array_equal(traces[key], values)
+        else:
+            convert = (
+                apy.fx
+                if data_type.num_repr is ba.NumRepresentation.FIXED_POINT
+                else apy.fp
+            )
+            assert_same_bits(
+                traces[key], convert(values, *data_type.wl, force_complex=True)
+            )
+
+
+@pytest.mark.parametrize("data_type", [None, *FORMATS])
+def test_absolute_comparison_drives_select(data_type):
+    source = ba.Input()
+    magnitude = ba.Absolute(source, real_valued=True)
+    below_limit = ba.Comparison("<", magnitude, ba.Constant(2))
+    selected = ba.Select(below_limit, source, magnitude)
+    graph = ba.SFG(
+        [source], [ba.Output(magnitude), ba.Output(below_limit), ba.Output(selected)]
+    )
+    sim = ba.FastSimulation(graph, [[-3, -2, -1, 0, 1.5]], data_type)
+    sim.run()
+
+    traces = sim.results
+    np.testing.assert_array_equal(traces["out0"], [3, 2, 1, 0, 1.5])
+    np.testing.assert_array_equal(traces["out1"], [False, False, True, True, True])
+    np.testing.assert_array_equal(traces["out2"], [3, 2, -1, 0, 1.5])
+    if data_type is not None:
+        assert traces["out1"].dtype == np.bool_
+
+
 @pytest.mark.parametrize("data_type", FORMATS)
 def test_native_traces_keep_literal_format_and_aliases_independent(data_type):
     literal = apy.fx(0.375, 4, 17)
