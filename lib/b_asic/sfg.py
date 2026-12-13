@@ -4774,106 +4774,40 @@ class SFG(AbstractOperation):
         """
         if factor == 0:
             raise ValueError("Unfolding 0 times removes the SFG")
+        if factor < 0:
+            raise ValueError("The unfolding factor must be positive")
         if self.is_multirate:
             raise ValueError(
                 "Unfolding requires a single-rate graph. Use sfg.to_single_rate().sfg."
             )
 
-        sfg = self()  # copy the sfg
+        copies = [self() for _ in range(factor)]
+        for delay in self.find_by_type(Delay):
+            # Each delay reads the preceding iteration's source. Only copy 0
+            # needs storage, since its source belongs to the preceding period.
+            delays = [cast(Delay, graph.find_by_id(delay.graph_id)) for graph in copies]
+            inputs = [op.input(0).signals[0] for op in delays]
+            sources = [cast(OutputPort, signal.source) for signal in inputs]
+            for i, signal in enumerate(inputs):
+                signal.set_source(sources[i - 1])
+            for op in delays[1:]:
+                incoming = op.input(0).signals[0]
+                for outgoing in list(op.output(0).signals):
+                    outgoing.set_source(cast(OutputPort, incoming.source))
+                incoming.remove_source()
+                incoming.remove_destination()
 
-        inputs = sfg.input_operations
-        outputs = sfg.output_operations
+        for i, graph in enumerate(copies):
+            for op in graph.operations:
+                if not isinstance(op, Delay):
+                    op.graph_id = GraphID(f"{op.graph_id}_{i}")
+                    if op.name:
+                        op.name = Name(f"{op.name}_{i}")
 
-        # Remove all delay elements in the SFG and replace each one
-        # with one input operation and one output operation
-        for delay in sfg.find_by_type(Delay):
-            tmp_input = Input(name="input_" + delay.graph_id)
-            tmp_output = Output(
-                in0=delay.input(0).signals[0].source, name="output_" + delay.graph_id
-            )
-
-            inputs.append(tmp_input)
-            outputs.append(tmp_output)
-
-            # move all outgoing signals from the delay to the new input operation
-            while len(delay.output(0).signals) > 0:
-                signal = delay.output(0).signals[0]
-                destination = signal.destination
-                destination.remove_signal(signal)
-                signal.remove_source()
-                destination.connect(tmp_input.output(0))
-
-            delay.input(0).signals[0].remove_source()
-            delay.input(0).clear()
-
-        new_sfg = SFG(inputs, outputs)  # The new sfg without the delays
-
-        sfgs = [new_sfg() for _ in range(factor)]  # Copy the SFG factor times
-
-        # Add suffixes to all graphIDs and names in order to keep them separated
-        for i in range(factor):
-            for operation in sfgs[i].operations:
-                suffix = f"_{i}"
-                operation.graph_id = operation.graph_id + suffix
-                if operation.name[:7] not in ["", "input_t", "output_"]:
-                    operation.name = operation.name + suffix
-
-        input_name_to_idx = {}  # save the input port indices for future reference
-        new_inputs = []
-        # For each copy of the SFG, create new input operations for every "original"
-        # input operation and connect them to begin creating the unfolded SFG
-        for i in range(factor):
-            for port, operation in zip(
-                sfgs[i].inputs, sfgs[i].input_operations, strict=True
-            ):
-                if not operation.name.startswith("input_t"):
-                    new_input = Input(name=operation.name)
-                    new_input.graph_id = operation.graph_id
-                    new_inputs.append(new_input)
-                    port.connect(new_input)
-                else:
-                    # If the input was created earlier when removing the delays
-                    # then just save the index
-                    input_name_to_idx[operation.name] = port.index
-
-        # Connect the original outputs in the same way as the inputs
-        # Also connect the copies of the SFG together according to a formula
-        # from the TSTE87 course material, and save the number of delays for
-        # each interconnection
-        new_outputs = []
-        delay_placements = {}
-        for i in range(factor):
-            for port, operation in zip(
-                sfgs[i].outputs, sfgs[i].output_operations, strict=True
-            ):
-                if not operation.name.startswith("output_t"):
-                    new_output = Output(port, name=operation.name)
-                    new_output.graph_id = operation.graph_id
-                    new_outputs.append(new_output)
-                else:
-                    index = operation.name[8:]  # Remove the "output_t" prefix
-                    j = (i + 1) % factor
-                    number_of_delays_between = (i + 1) // factor
-                    input_port = sfgs[j].input(input_name_to_idx["input_t" + index])
-                    input_port.connect(port)
-                    delay_placements[port] = [i, number_of_delays_between]
-            # deterministically set the graphID of the SFGs
-            sfgs[i].graph_id = f"sfg{i}"
-
-        sfg = SFG(new_inputs, new_outputs)  # create a new SFG to remove floating nodes
-
-        # Insert the interconnect delays according to what is saved in delay_placements
-        for port, val in delay_placements.items():
-            i, no_of_delays = val
-            for _ in range(no_of_delays):
-                sfg = sfg.insert_operation_after(f"sfg{i}.{port.index}", Delay())
-
-        # Flatten all the copies of the original SFG
-        for i in range(factor):
-            sfg.find_by_id(f"sfg{i}").connect_external_signals_to_components()
-            sfg = sfg()
-
-        return sfg
+        return SFG(
+            [op for graph in copies for op in graph._input_operations],
+            [op for graph in copies for op in graph._output_operations],
+        )
 
     def find_rewrites(
         self,

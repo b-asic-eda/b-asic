@@ -283,6 +283,7 @@
     <addaction name="actionRotateBackward"/>
     <addaction name="actionIncrease_time_resolution"/>
     <addaction name="actionDecrease_time_resolution"/>
+    <addaction name="actionUnfold"/>
    </widget>
    <widget class="QMenu" name="menuWindow">
     <property name="title">
@@ -568,6 +569,11 @@
    </property>
    <property name="shortcut">
     <string>Ctrl+Y, Ctrl+Shift+Z</string>
+   </property>
+  </action>
+  <action name="actionUnfold">
+   <property name="text">
+    <string>Unfold schedule...</string>
    </property>
   </action>
   <action name="actionIncrease_time_resolution">

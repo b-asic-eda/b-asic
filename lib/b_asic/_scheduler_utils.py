@@ -92,7 +92,9 @@ class _Connection:
     destination_offset: int
 
 
-def _get_connections(operations: Iterable[Operation]) -> tuple[_Connection, ...]:
+def _get_connections(
+    operations: Iterable[Operation], *, include_dontcare: bool = False
+) -> tuple[_Connection, ...]:
     """Validate port offsets and resolve delay chains without merging edges."""
     connections = []
     for op in operations:
@@ -115,7 +117,7 @@ def _get_connections(operations: Iterable[Operation]) -> tuple[_Connection, ...]
                 raise ValueError(
                     f"Input port {port.index} of operation {op.graph_id} is unconnected."
                 )
-            if isinstance(source.operation, DontCare):
+            if not include_dontcare and isinstance(source.operation, DontCare):
                 continue
             if source.latency_offset is None:
                 raise ValueError(
