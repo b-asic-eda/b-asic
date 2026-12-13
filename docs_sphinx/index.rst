@@ -21,12 +21,12 @@ It provides a path from algorithm to RTL code while giving the designer full con
 
 .. note::
 
-   A Qt binding is required for GUIs.
-   This is not installed automatically, so you need to install either `PyQt6
-   <https://pypi.org/project/PyQt6/>`_ or `PySide6
-   <https://pypi.org/project/PySide6/>`_, e.g.::
+   For the GUIs, install one Qt binding and its matching docking library::
 
-      pip install PyQt6
+      pip install "b-asic[pyqt6]"
+
+   Use the ``pyside6`` extra instead if you prefer PySide6. For Linux on ARM64,
+   ``pyside6`` is the only option with published QtADS wheels.
 
 To get started with B-ASIC, head over to the :doc:`tutorial/index`, which
 walks through the core concepts step by step. Once you are comfortable with

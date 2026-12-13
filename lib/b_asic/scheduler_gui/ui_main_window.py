@@ -18,7 +18,7 @@ from qtpy.QtGui import (QAction, QBrush, QColor, QConicalGradient,
     QTransform)
 from qtpy.QtWidgets import (QAbstractItemView, QApplication, QGraphicsView, QHBoxLayout,
     QHeaderView, QMainWindow, QMenu, QMenuBar,
-    QSizePolicy, QSplitter, QStatusBar, QTableWidget,
+    QSizePolicy, QStatusBar, QTableWidget,
     QTableWidgetItem, QToolBar, QWidget)
 
 class Ui_MainWindow(object):
@@ -194,17 +194,13 @@ class Ui_MainWindow(object):
         self.horizontalLayout.setSpacing(0)
         self.horizontalLayout.setObjectName(u"horizontalLayout")
         self.horizontalLayout.setContentsMargins(0, 0, 0, 0)
-        self.splitter = QSplitter(self.centralwidget)
-        self.splitter.setObjectName(u"splitter")
-        self.splitter.setOrientation(Qt.Horizontal)
-        self.splitter.setHandleWidth(0)
-        self.view = QGraphicsView(self.splitter)
+        self.view = QGraphicsView(self.centralwidget)
         self.view.setObjectName(u"view")
         self.view.setAlignment(Qt.AlignLeading|Qt.AlignLeft|Qt.AlignTop)
         self.view.setRenderHints(QPainter.Antialiasing|QPainter.TextAntialiasing)
         self.view.setViewportUpdateMode(QGraphicsView.FullViewportUpdate)
-        self.splitter.addWidget(self.view)
-        self.info_table = QTableWidget(self.splitter)
+        self.horizontalLayout.addWidget(self.view)
+        self.info_table = QTableWidget(self.centralwidget)
         if (self.info_table.columnCount() < 2):
             self.info_table.setColumnCount(2)
         font = QFont()
@@ -248,13 +244,12 @@ class Ui_MainWindow(object):
         self.info_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.info_table.setRowCount(2)
         self.info_table.setColumnCount(2)
-        self.splitter.addWidget(self.info_table)
+        self.horizontalLayout.addWidget(self.info_table)
         self.info_table.horizontalHeader().setHighlightSections(False)
         self.info_table.horizontalHeader().setStretchLastSection(True)
         self.info_table.verticalHeader().setVisible(False)
         self.info_table.verticalHeader().setDefaultSectionSize(24)
 
-        self.horizontalLayout.addWidget(self.splitter)
 
         MainWindow.setCentralWidget(self.centralwidget)
         self.menubar = QMenuBar(MainWindow)

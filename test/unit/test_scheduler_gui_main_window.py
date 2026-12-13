@@ -85,47 +85,62 @@ def test_unfold_action_copies_schedule_and_supports_undo(scheduler_window, monke
     assert not window.actionUnfold.isEnabled()
 
 
-@pytest.mark.parametrize("restore_minimum", [False, True])
-def test_info_table_can_be_hidden_and_restored(
-    scheduler_window, qtbot, restore_minimum
+def test_info_can_float_close_and_reopen(scheduler_window, qtbot):
+    widget = scheduler_window
+    widget.show()
+    qtbot.waitExposed(widget)
+    dock = widget._info_dock
+    assert widget.info_table.isVisible()
+    dock.setFloating()
+    assert dock.isInFloatingContainer()
+
+    dock.closeDockWidget()
+    assert not widget.menu_node_info.isChecked()
+    widget.menu_node_info.trigger()
+    assert widget.menu_node_info.isChecked()
+    assert widget.info_table.isVisible()
+    widget.menu_node_info.trigger()
+    assert dock.isClosed()
+
+
+def test_plots_can_share_a_floating_container_without_tabs(
+    scheduler_window, qtbot, secondorder_iir_schedule_with_execution_times
 ):
     widget = scheduler_window
-    widget.resize(1000, 600)
     widget.show()
     qtbot.waitExposed(widget)
-    _, maximum = widget.splitter.getRange(1)
-    widget.splitter.moveSplitter(maximum - 250, 1)
-    width = widget.splitter.sizes()[1]
-    assert width > 0
+    widget.open(secondorder_iir_schedule_with_execution_times)
+    widget.action_view_variables.trigger()
+    first = widget._panels["variables"]
+    widget.action_view_port_accesses.trigger()
+    second = widget._panels["storage-ports"]
+    assert first.dockAreaWidget() is not second.dockAreaWidget()
+    assert first.dockContainer() is second.dockContainer()
 
-    widget.menu_node_info.trigger()
-    assert not widget.menu_node_info.isChecked()
-    assert widget.splitter.sizes()[1] == 0
+    first.setFloating()
+    container = first.floatingDockContainer()
+    area = main_window.ads.DockWidgetArea
+    widget._dock_manager.addDockWidget(
+        area.RightDockWidgetArea, second, first.dockAreaWidget()
+    )
+    widget._dock_manager.addDockWidget(
+        area.BottomDockWidgetArea, widget._info_dock, second.dockAreaWidget()
+    )
+    assert (
+        first.dockContainer()
+        is second.dockContainer()
+        is widget._info_dock.dockContainer()
+    )
+    assert second.floatingDockContainer() is container
+    for dock in (first, second, widget._info_dock):
+        assert dock.dockAreaWidget().dockWidgetsCount() == 1
+        assert dock.dockAreaWidget().allowedAreas() == area.OuterDockAreas
 
-    if restore_minimum:
-        widget._splitter_pos = 0
-    widget.menu_node_info.trigger()
-    assert widget.menu_node_info.isChecked()
-    if restore_minimum:
-        assert widget.splitter.sizes()[1] >= widget._splitter_min
-    else:
-        assert widget.splitter.sizes()[1] == width
-
-
-def test_moving_splitter_updates_info_table_action(scheduler_window, qtbot):
-    widget = scheduler_window
-    widget.resize(1000, 600)
-    widget.show()
-    qtbot.waitExposed(widget)
-    _, maximum = widget.splitter.getRange(1)
-
-    widget.splitter.moveSplitter(maximum, 1)
-    assert not widget.menu_node_info.isChecked()
-    assert widget.splitter.sizes()[1] == 0
-
-    widget.splitter.moveSplitter(maximum - 250, 1)
-    assert widget.menu_node_info.isChecked()
-    assert widget._splitter_pos == widget.splitter.sizes()[1] == 250
+    widget.action_view_variables.trigger()
+    assert widget._panels["variables"] is first
+    widget.close_schedule()
+    assert not widget._panels
+    assert widget.info_table.isVisible()
 
 
 def test_info_table_updates_selected_operation(scheduler_window):
@@ -218,21 +233,21 @@ def test_exit_with_confirmation_disabled_does_not_show_dialog(
 
 
 @pytest.mark.parametrize(
-    ("action_name", "dialog_name", "title"),
+    ("action_name", "panel_key", "title"),
     [
         (
             "action_view_variables",
-            "_execution_time_for_variables",
+            "variables",
             "Execution times for variables",
         ),
         (
             "action_total_execution_times_of_variables",
-            "_total_execution_time_for_variables",
+            "total-variables",
             "Total execution times for variables",
         ),
         (
             "action_view_port_accesses",
-            "_ports_accesses_for_storage",
+            "storage-ports",
             "Port accesses for storage",
         ),
     ],
@@ -242,25 +257,26 @@ def test_variable_plots_display_refresh_and_close(
     qtbot,
     secondorder_iir_schedule_with_execution_times,
     action_name,
-    dialog_name,
+    panel_key,
     title,
 ):
     widget = scheduler_window
+    widget.show()
     action = getattr(widget, action_name)
     assert not action.isEnabled()
     widget.open(secondorder_iir_schedule_with_execution_times)
     assert action.isEnabled()
     action.trigger()
-    dialog = getattr(widget, dialog_name)
-    qtbot.addWidget(dialog)
+    dock = widget._panels[panel_key]
+    dialog = dock.widget()
     assert dialog.isVisible()
-    assert dialog.windowTitle() == title
+    assert dock.windowTitle() == title
 
     for refresh in (False, True):
         if refresh:
             widget._graph.change_schedule_time(1)
             widget._graph._signals.schedule_time_changed.emit()
-        assert getattr(widget, dialog_name) is dialog
+        assert widget._panels[panel_key].widget() is dialog
         variables = widget.schedule.get_memory_variables()
         if action_name == "action_view_variables":
             assert {text.get_text() for text in dialog.axes.texts} == {
@@ -293,14 +309,11 @@ def test_variable_plots_display_refresh_and_close(
                 _assert_bar_values(axes, values)
                 assert axes.get_xlim() == (-0.5, widget.schedule.schedule_time - 0.5)
 
-    dialog.close()
-    assert getattr(widget, dialog_name) is None
+    dock.closeDockWidget()
+    assert dock.isClosed()
     action.trigger()
-    reopened = getattr(widget, dialog_name)
-    qtbot.addWidget(reopened)
-    assert reopened is not dialog
-    assert reopened.isVisible()
-    reopened.close()
+    assert widget._panels[panel_key] is dock
+    assert dialog.isVisible()
 
 
 @pytest.mark.parametrize("type_name", ["add", "cmul"])
@@ -314,26 +327,27 @@ def test_operation_type_plots_display_refresh_and_close(
 ):
     widget = scheduler_window
     widget.open(secondorder_iir_schedule_with_execution_times)
+    widget.show()
     if total:
         menu = widget.menu_view_total_execution_times_of_type
-        dialogs = widget._total_execution_time_plot_dialogs
+        key = f"total-execution:{type_name}"
         title = f"Total execution times for {type_name}"
     else:
         menu = widget.menu_view_execution_times
-        dialogs = widget._execution_time_plot_dialogs
+        key = f"execution:{type_name}"
         title = f"Execution times for {type_name}"
     action = next(action for action in menu.actions() if action.text() == type_name)
     action.trigger()
-    dialog = dialogs[type_name]
-    qtbot.addWidget(dialog)
+    dock = widget._panels[key]
+    dialog = dock.widget()
     assert dialog.isVisible()
-    assert dialog.windowTitle() == title
+    assert dock.windowTitle() == title
 
     for refresh in (False, True):
         if refresh:
             widget._graph.change_schedule_time(1)
             widget._graph._signals.schedule_time_changed.emit()
-        assert dialogs[type_name] is dialog
+        assert widget._panels[key].widget() is dialog
         operations = widget.schedule.get_operations().get_by_type_name(type_name)
         if total:
             _assert_bar_values(dialog.axes, operations.total_execution_times())
@@ -348,8 +362,8 @@ def test_operation_type_plots_display_refresh_and_close(
             assert len(dialog.axes.texts) == len(operations)
             assert dialog.axes.get_xlim() == (0, widget.schedule.schedule_time)
 
-    dialog.close()
-    assert dialogs[type_name] is None
+    dock.closeDockWidget()
+    assert dock.isClosed()
 
 
 def test_exit_closes_all_plot_windows(
@@ -365,24 +379,15 @@ def test_exit_closes_all_plot_windows(
         widget.menu_view_total_execution_times_of_type,
     ):
         next(action for action in menu.actions() if action.text() == "add").trigger()
-    dialogs = [
-        widget._execution_time_for_variables,
-        widget._total_execution_time_for_variables,
-        widget._ports_accesses_for_storage,
-        widget._execution_time_plot_dialogs["add"],
-        widget._total_execution_time_plot_dialogs["add"],
-    ]
-    for dialog in dialogs:
-        qtbot.addWidget(dialog)
-        assert dialog.isVisible()
+    widget.show()
+    docks = list(widget._panels.values())
+    assert len(docks) == 5
+    docks[0].setFloating()
+    assert all(dock.isVisible() for dock in docks)
 
     assert widget.close()
-    assert all(not dialog.isVisible() for dialog in dialogs)
-    assert widget._execution_time_for_variables is None
-    assert widget._total_execution_time_for_variables is None
-    assert widget._ports_accesses_for_storage is None
-    assert widget._execution_time_plot_dialogs["add"] is None
-    assert widget._total_execution_time_plot_dialogs["add"] is None
+    assert not widget._panels
+    assert all(not dock.isVisible() for dock in docks)
 
 
 def test_status_bar_can_be_toggled(scheduler_window, qtbot):

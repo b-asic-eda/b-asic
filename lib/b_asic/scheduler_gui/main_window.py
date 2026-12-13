@@ -12,7 +12,9 @@ import os
 import pickle
 import sys
 import webbrowser
-from collections import defaultdict, deque
+from collections import deque
+from collections.abc import Callable
+from functools import partial
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
@@ -57,7 +59,7 @@ from b_asic._version import version
 from b_asic.graph_component import GraphComponent, GraphID
 from b_asic.gui_utils.about_window import AboutWindow
 from b_asic.gui_utils.icons import get_icon
-from b_asic.gui_utils.mpl_window import MPLWindow
+from b_asic.gui_utils.mpl_window import MPLWidget
 from b_asic.gui_utils.theme import (
     apply_theme,
     install_theme_menu,
@@ -77,6 +79,12 @@ from b_asic.scheduler_gui.operation_item import OperationItem
 from b_asic.scheduler_gui.preferences_dialog import PreferencesDialog
 from b_asic.scheduler_gui.scheduler_item import SchedulerItem
 from b_asic.scheduler_gui.ui_main_window import Ui_MainWindow
+
+if qtpy.PYSIDE6:
+    import PySide6QtAds as ads
+else:
+    import PyQt6Ads as ads
+    from PyQt6 import sip
 
 if TYPE_CHECKING:
     from logging import Logger
@@ -115,6 +123,21 @@ QCoreApplication.setApplicationName("B-ASIC Scheduling GUI")
 QCoreApplication.setApplicationVersion(version)
 
 
+class SchedulePlot(MPLWidget):
+    """A plot that can be redrawn against the currently active schedule."""
+
+    def __init__(self, draw: Callable, subplots: tuple[int, int]) -> None:
+        super().__init__(subplots)
+        self._draw = draw
+
+    @_with_default_plot_font
+    def refresh(self, schedule: Schedule) -> None:
+        for axis in self._plot_fig.axes:
+            axis.clear()
+        self._draw(schedule, self.axes)
+        self.redraw()
+
+
 class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
     """Schedule of an SFG with scheduled Operations."""
 
@@ -123,8 +146,6 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
     _graph: SchedulerItem | None
     _scale: float
     _debug_rectangles: QGraphicsItemGroup
-    _splitter_pos: int
-    _splitter_min: int
     _color_per_type: ClassVar[dict[str, QColor]] = {}
     _converted_color_per_type: ClassVar[dict[str, str]] = {}
     _changed_operation_colors: dict[str, QColor]
@@ -144,17 +165,12 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
         self._debug_rectangles = None
 
         self.setupUi(self)
+        self._init_docks()
         self._read_settings()
         self._init_ui()
         self._file_name = None
         self._show_incorrect_execution_time = True
         self._show_port_numbers = True
-        self._execution_time_for_variables = None
-        self._total_execution_time_for_variables = None
-        self._execution_time_plot_dialogs = defaultdict(lambda: None)
-        self._total_execution_time_plot_dialogs = defaultdict(lambda: None)
-        self._ports_accesses_for_storage = None
-        self._io_latency_window: IOLatencyWindow | None = None
         self._color_changed_per_type = False
         self._changed_operation_colors = {}
 
@@ -182,7 +198,6 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
         self.actionPreferences.triggered.connect(self.open_preferences_dialog)
         self.menu_quit.triggered.connect(self.close)
         self.menu_quit.setIcon(get_icon("quit"))
-        self.menu_node_info.triggered.connect(self.show_info_table)
         self.menu_node_info.setIcon(get_icon("info"))
         self.menu_exit_dialog.triggered.connect(self.hide_exit_dialog)
         self.actionReorder.triggered.connect(self._action_reorder)
@@ -256,7 +271,6 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
         )
         self.actionUndo.triggered.connect(self._undo)
         self.actionRedo.triggered.connect(self._redo)
-        self.splitter.splitterMoved.connect(self._splitter_moved)
         self.actionDocumentation.setShortcut("F1")
         self.actionDocumentation.triggered.connect(self._open_documentation)
         self.actionDocumentation.setIcon(get_icon("docs"))
@@ -282,12 +296,28 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
         self.info_table.setSpan(0, 0, 1, 2)  # Span 'Schedule' over 2 columns
         self.info_table.setSpan(1, 0, 1, 2)  # Span 'Operator' over 2 columns
 
-        # Init central-widget splitter
-        self._splitter_min = self.splitter.minimumSizeHint().height()
-        self.splitter.setStretchFactor(0, 1)
-        self.splitter.setStretchFactor(1, 0)
-        self.splitter.setCollapsible(0, False)
-        self.splitter.setCollapsible(1, True)
+    def _init_docks(self) -> None:
+        self._panels: dict[str, ads.CDockWidget] = {}
+        self._dock_manager = ads.CDockManager(self)
+        self._dock_manager.dockAreaCreated.connect(self._configure_dock_area)
+
+        self._schedule_dock = ads.CDockWidget(self._dock_manager, "Schedule")
+        self._schedule_dock.setWidget(self.view)
+        self._dock_manager.setCentralWidget(self._schedule_dock)
+
+        self._info_dock = ads.CDockWidget(self._dock_manager, "Info")
+        self._info_dock.setWidget(self.info_table)
+        self._info_dock.setToggleViewAction(self.menu_node_info)
+        self._dock_manager.addDockWidget(
+            ads.DockWidgetArea.RightDockWidgetArea, self._info_dock
+        )
+
+    @staticmethod
+    def _configure_dock_area(area) -> None:
+        # PyQt6Ads delivers a QFrame wrapper for this constructor-time signal.
+        if qtpy.PYQT6:
+            area = sip.cast(area, ads.CDockAreaWidget)
+        area.setAllowedAreas(ads.DockWidgetArea.OuterDockAreas)
 
     def _theme_changed(self) -> None:
         """Refresh custom graphics after the application palette changes."""
@@ -365,26 +395,12 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
     @Slot()
     def _plot_schedule(self) -> None:
         """Plot the schedule using Matplotlib."""
-        if self.schedule is None:
-            return
-        self.schedule.show()
+        self._show_plot("schedule-plot", "Schedule plot", Schedule.plot)
 
     @Slot()
     def _show_io_latency(self) -> None:
         """Show the calculated latency between input/output pairs."""
-        if self.schedule is None:
-            return
-        if self._io_latency_window is None:
-            self._io_latency_window = IOLatencyWindow(self)
-            self._io_latency_window.finished.connect(self._io_latency_window_closed)
-        self._update_io_latency_window()
-        self._io_latency_window.show()
-        self._io_latency_window.raise_()
-        self._io_latency_window.activateWindow()
-
-    @Slot(int)
-    def _io_latency_window_closed(self, _result: int) -> None:
-        self._io_latency_window = None
+        self._show_panel("io-latency", "I/O latency", IOLatencyWindow)
 
     @Slot()
     def _open_documentation(self) -> None:
@@ -630,9 +646,7 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
         SLOT() for SIGNAL(menu_close_schedule.triggered)
         """
         if self._graph:
-            if self._io_latency_window is not None:
-                self._io_latency_window.close()
-                self._io_latency_window = None
+            self._clear_panels()
             self._graph._signals.component_selected.disconnect(
                 self.info_table_update_component
             )
@@ -763,28 +777,6 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
         self._toggle_file_loaded(True)
         self.update_statusbar(self.tr("Schedule loaded successfully"))
 
-    @Slot(bool)
-    def show_info_table(self, checked: bool) -> None:
-        """
-        Show or hide the info table.
-
-        SLOT(bool) for SIGNAL(menu_node_info.triggered)
-        Takes in a boolean and hide or show the info table accordingly with
-        *checked*.
-        """
-        # Note: splitter handler index 0 is a hidden splitter handle far most left,
-        # use index 1
-        # settings = QSettings()
-        _, max_ = self.splitter.getRange(1)  # tuple(min, max)
-
-        if checked:
-            if self._splitter_pos < self._splitter_min:
-                self.splitter.moveSplitter(max_ - self._splitter_min, 1)
-            else:
-                self.splitter.moveSplitter(max_ - self._splitter_pos, 1)
-        else:
-            self.splitter.moveSplitter(max_, 1)
-
     def _toggle_file_loaded(self, enable: bool) -> None:
         self.menu_save.setEnabled(enable)
         self.menu_save_as.setEnabled(enable)
@@ -816,23 +808,6 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
         """
         settings = QSettings()
         settings.setValue("scheduler/hide_exit_dialog", checked)
-
-    @Slot(int, int)
-    def _splitter_moved(self, pos: int, index: int) -> None:
-        """
-        SLOT(int, int) for SIGNAL(splitter.splitterMoved)
-        Callback method used to check if the right widget (info window)
-        has collapsed. Update the checkbutton accordingly.
-        """
-        width = self.splitter.sizes()[1]
-
-        if width == 0:
-            if self.menu_node_info.isChecked() is True:
-                self.menu_node_info.setChecked(False)
-        else:
-            if self.menu_node_info.isChecked() is False:
-                self.menu_node_info.setChecked(True)
-            self._splitter_pos = width
 
     @Slot(str)
     def info_table_update_component(self, graph_id: GraphID) -> None:
@@ -913,18 +888,8 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
                 settings.setValue("scheduler/hide_exit_dialog", checkbox.isChecked())
             self._write_settings()
             log.info("Exit: %s", Path(__file__).name)
-            if self._ports_accesses_for_storage:
-                self._ports_accesses_for_storage.close()
-            if self._execution_time_for_variables:
-                self._execution_time_for_variables.close()
-            if self._total_execution_time_for_variables:
-                self._total_execution_time_for_variables.close()
-            for dialog in self._execution_time_plot_dialogs.values():
-                if dialog:
-                    dialog.close()
-            for dialog in self._total_execution_time_plot_dialogs.values():
-                if dialog:
-                    dialog.close()
+            self._clear_panels()
+            self._info_dock.toggleView(False)
             event.accept()
         else:
             event.ignore()
@@ -1121,8 +1086,7 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
         settings.setValue("scheduler/size", self.size())  # window: size
         settings.setValue("scheduler/state", self.saveState())
         settings.setValue("scheduler/menu/node_info", self.menu_node_info.isChecked())
-        settings.setValue("scheduler/splitter/state", self.splitter.saveState())
-        settings.setValue("scheduler/splitter/pos", self.splitter.sizes()[1])
+        settings.setValue("scheduler/docks/state", self._dock_manager.saveState())
 
         settings.beginGroup("scheduler/preferences")
         write_to_settings(settings)
@@ -1143,13 +1107,11 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
             self.move(settings.value("scheduler/pos", self.pos()))
             self.resize(settings.value("scheduler/size", self.size()))
         self.restoreState(settings.value("scheduler/state", QByteArray()))
-        self.menu_node_info.setChecked(
-            settings.value("scheduler/menu/node_info", True, bool)
-        )
-        self.splitter.restoreState(
-            settings.value("scheduler/splitter/state", QByteArray())
-        )
-        self._splitter_pos = settings.value("scheduler/splitter/pos", 200, int)
+        dock_state = settings.value("scheduler/docks/state", QByteArray())
+        if not dock_state or not self._dock_manager.restoreState(dock_state):
+            self._info_dock.toggleView(
+                settings.value("scheduler/menu/node_info", True, bool)
+            )
         self.menu_exit_dialog.setChecked(
             settings.value("scheduler/hide_exit_dialog", False, bool)
         )
@@ -1282,7 +1244,7 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
             type_action = QAction(self.menu_view_execution_times)
             type_action.setText(type_name)
             type_action.triggered.connect(
-                lambda b=0, x=type_name: self._show_execution_times_for_type(x)
+                lambda b=0, x=type_name: self._execution_time_plot(x)
             )
             self.menu_view_execution_times.addAction(type_action)
 
@@ -1293,7 +1255,7 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
             type_action = QAction(self.menu_view_total_execution_times_of_type)
             type_action.setText(type_name)
             type_action.triggered.connect(
-                lambda b=0, x=type_name: self._show_total_execution_times_for_type(x)
+                lambda b=0, x=type_name: self._total_execution_time_plot(x)
             )
             self.menu_view_total_execution_times_of_type.addAction(type_action)
 
@@ -1407,154 +1369,107 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
             self._color_changed_per_type,
         )
 
+    def _show_panel(
+        self, key: str, title: str, create: Callable[[], SchedulePlot | IOLatencyWindow]
+    ) -> None:
+        if self._schedule is None:
+            return
+
+        dock = self._panels.get(key)
+        if dock is None:
+            content = create()
+            content.refresh(self._schedule)
+            dock = ads.CDockWidget(self._dock_manager, title)
+            dock.setObjectName(key)
+            dock.setWidget(content, ads.CDockWidget.eInsertMode.ForceNoScrollArea)
+            # The first plot goes below the schedule; split subsequent plots
+            # beside the last open one, even if it is now on another screen.
+            for previous in reversed(self._panels.values()):
+                if not previous.isClosed():
+                    self._dock_manager.addDockWidget(
+                        ads.DockWidgetArea.RightDockWidgetArea,
+                        dock,
+                        previous.dockAreaWidget(),
+                    )
+                    break
+            else:
+                self._dock_manager.addDockWidget(
+                    ads.DockWidgetArea.BottomDockWidgetArea,
+                    dock,
+                    self._schedule_dock.dockAreaWidget(),
+                )
+            self._panels[key] = dock
+        elif dock.isClosed():
+            dock.widget().refresh(self._schedule)
+        dock.toggleView(True)
+        dock.raise_()
+
+    def _show_plot(
+        self, key: str, title: str, draw: Callable, subplots: tuple[int, int] = (1, 1)
+    ) -> None:
+        self._show_panel(key, title, partial(SchedulePlot, draw, subplots))
+
+    def _clear_panels(self) -> None:
+        for dock in self._panels.values():
+            dock.deleteDockWidget()
+        self._panels.clear()
+
     @Slot(str)
-    def _show_execution_times_for_type(self, type_name) -> None:
-        self._execution_time_plot(type_name)
-
-    def _closed_execution_times_for_type(self, type_name) -> None:
-        self._execution_time_plot_dialogs[type_name] = None
-
     def _execution_time_plot(self, type_name: str) -> None:
-        self._execution_time_plot_dialogs[type_name] = MPLWindow(
-            f"Execution times for {type_name}"
+        self._show_plot(
+            f"execution:{type_name}",
+            f"Execution times for {type_name}",
+            lambda schedule, axes: (
+                schedule.get_operations().get_by_type_name(type_name).plot(axes)
+            ),
         )
-        self._execution_time_plot_dialogs[type_name].finished.connect(
-            lambda b=0, x=type_name: self._closed_execution_times_for_type(x)
-        )
-        self._update_execution_times_for_type(type_name)
-        self._execution_time_plot_dialogs[type_name].show()
-
-    @_with_default_plot_font
-    def _update_execution_times_for_type(self, type_name) -> None:
-        if self._execution_time_plot_dialogs[type_name]:
-            self._execution_time_plot_dialogs[type_name].axes.clear()
-            self._schedule.get_operations().get_by_type_name(type_name).plot(
-                self._execution_time_plot_dialogs[type_name].axes
-            )
-            self._execution_time_plot_dialogs[type_name].redraw()
 
     @Slot(str)
-    def _show_total_execution_times_for_type(self, type_name) -> None:
-        self._total_execution_time_plot(type_name)
-
-    def _closed_total_execution_times_for_type(self, type_name) -> None:
-        self._total_execution_time_plot_dialogs[type_name] = None
-
     def _total_execution_time_plot(self, type_name: str) -> None:
-        self._total_execution_time_plot_dialogs[type_name] = MPLWindow(
-            f"Total execution times for {type_name}"
+        self._show_plot(
+            f"total-execution:{type_name}",
+            f"Total execution times for {type_name}",
+            lambda schedule, axes: (
+                schedule.get_operations()
+                .get_by_type_name(type_name)
+                .plot_total_execution_times(axes)
+            ),
         )
-        self._total_execution_time_plot_dialogs[type_name].finished.connect(
-            lambda b=0, x=type_name: self._closed_total_execution_times_for_type(x)
-        )
-        self._update_total_execution_times_for_type(type_name)
-        self._total_execution_time_plot_dialogs[type_name].show()
-
-    @_with_default_plot_font
-    def _update_total_execution_times_for_type(self, type_name) -> None:
-        if self._total_execution_time_plot_dialogs[type_name]:
-            self._total_execution_time_plot_dialogs[type_name].axes.clear()
-            self._schedule.get_operations().get_by_type_name(
-                type_name
-            ).plot_total_execution_times(
-                self._total_execution_time_plot_dialogs[type_name].axes
-            )
-            self._total_execution_time_plot_dialogs[type_name].redraw()
 
     def _show_execution_times_for_variables(self) -> None:
-        self._execution_time_for_variables = MPLWindow("Execution times for variables")
-        self._execution_time_for_variables.finished.connect(
-            self._execution_times_for_variables_closed
+        self._show_plot(
+            "variables",
+            "Execution times for variables",
+            lambda schedule, axes: schedule.get_memory_variables().plot(
+                axes, allow_excessive_lifetimes=True
+            ),
         )
-        self._update_execution_times_for_variables()
-        self._execution_time_for_variables.show()
-
-    @_with_default_plot_font
-    def _update_execution_times_for_variables(self) -> None:
-        if self._execution_time_for_variables:
-            self._execution_time_for_variables.axes.clear()
-            self._schedule.get_memory_variables().plot(
-                self._execution_time_for_variables.axes, allow_excessive_lifetimes=True
-            )
-            self._execution_time_for_variables.redraw()
-
-    @Slot()
-    def _execution_times_for_variables_closed(self) -> None:
-        self._execution_time_for_variables = None
 
     def _show_total_execution_times_for_variables(self) -> None:
-        self._total_execution_time_for_variables = MPLWindow(
-            "Total execution times for variables"
+        self._show_plot(
+            "total-variables",
+            "Total execution times for variables",
+            lambda schedule, axes: (
+                schedule.get_memory_variables().plot_total_execution_times(axes)
+            ),
         )
-        self._total_execution_time_for_variables.finished.connect(
-            self._total_execution_times_for_variables_closed
-        )
-        self._update_total_execution_times_for_variables()
-        self._total_execution_time_for_variables.show()
-
-    @_with_default_plot_font
-    def _update_total_execution_times_for_variables(self) -> None:
-        if self._total_execution_time_for_variables:
-            self._total_execution_time_for_variables.axes.clear()
-            self._schedule.get_memory_variables().plot_total_execution_times(
-                self._total_execution_time_for_variables.axes
-            )
-            self._total_execution_time_for_variables.redraw()
-
-    @Slot()
-    def _total_execution_times_for_variables_closed(self) -> None:
-        self._total_execution_time_for_variables = None
 
     def _show_ports_accesses_for_storage(self) -> None:
-        self._ports_accesses_for_storage = MPLWindow(
-            "Port accesses for storage", subplots=(3, 1)
-        )
-        self._ports_accesses_for_storage.finished.connect(
-            self._ports_accesses_for_storage_closed
-        )
-        self._update_ports_accesses_for_storage()
-        self._ports_accesses_for_storage.show()
+        def plot_ports(schedule, axes):
+            _, stored_variables = schedule.get_memory_variables().split_on_length()
+            stored_variables.plot_port_accesses(axes)
 
-    @_with_default_plot_font
-    def _update_ports_accesses_for_storage(self) -> None:
-        if self._ports_accesses_for_storage:
-            for ax in self._ports_accesses_for_storage.axes:
-                ax.clear()
-            mem_vars = self._schedule.get_memory_variables()
-            _, mem_vars = mem_vars.split_on_length()
-            mem_vars.plot_port_accesses(self._ports_accesses_for_storage.axes)
-            self._ports_accesses_for_storage.redraw()
-
-    @Slot()
-    def _ports_accesses_for_storage_closed(self) -> None:
-        self._ports_accesses_for_storage = None
+        self._show_plot(
+            "storage-ports", "Port accesses for storage", plot_ports, (3, 1)
+        )
 
     @Slot()
     @Slot(str)
     def _schedule_changed(self, type_name: str | None = None) -> None:
         self._record_schedule_change()
-        if self._io_latency_window is not None and self.schedule is not None:
-            self._update_io_latency_window()
-        self._update_execution_times_for_variables()
-        self._update_total_execution_times_for_variables()
-        self._update_ports_accesses_for_storage()
-        for key, dialog in self._execution_time_plot_dialogs.items():
-            if dialog:
-                self._update_execution_times_for_type(key)
-
-        for key, dialog in self._total_execution_time_plot_dialogs.items():
-            if dialog:
-                self._update_total_execution_times_for_type(key)
-
-    def _update_io_latency_window(self) -> None:
-        if self._io_latency_window is None or self.schedule is None:
-            return
-        names = {
-            operation.graph_id: operation.name
-            for operation in self.schedule.sfg.operations
-            if operation.name
-        }
-        self._io_latency_window.set_io_latency(self.schedule.get_io_latency(), names)
+        for dock in self._panels.values():
+            if not dock.isClosed():
+                dock.widget().refresh(self._schedule)
 
     def _update_recent_file_list(self) -> None:
         settings = QSettings()

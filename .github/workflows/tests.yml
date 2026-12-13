@@ -38,6 +38,9 @@ jobs:
           - python-version: "3.13t"
           - python-version: "3.14t"
           - python-version: "3.15t"
+          # PyQt6Ads does not publish Linux ARM64 wheels.
+          - os: ubuntu-24.04-arm
+            qt-version: "pyqt6"
 
     runs-on: ${{ matrix.os }}
 
