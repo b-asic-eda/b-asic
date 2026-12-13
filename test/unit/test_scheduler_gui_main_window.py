@@ -44,6 +44,47 @@ def _assert_bar_values(axes, values):
     )
 
 
+def test_unfold_action_copies_schedule_and_supports_undo(scheduler_window, monkeypatch):
+    window = scheduler_window
+    assert not window.actionUnfold.isEnabled()
+    source = Input()
+    schedule = Schedule(
+        SFG([source], [Output(source)]),
+        schedule_time=4,
+        start_times={"in0": 0, "out0": 1},
+        laps={},
+    )
+    window.open(schedule)
+    window.info_table_update_component("out0")
+    assert window.actionUnfold.isEnabled()
+
+    answers = iter([False, True])
+
+    def choose_factor(parent, title, label, default, minimum):
+        assert (default, minimum) == (2, 1)
+        return default, next(answers)
+
+    monkeypatch.setattr(main_window.QInputDialog, "getInt", choose_factor)
+    window.actionUnfold.trigger()
+    assert not window.actionUndo.isEnabled()
+    window.actionUnfold.trigger()
+    assert window.schedule.schedule_time == 8
+    assert window.schedule.start_times == {
+        "in0_0": 0,
+        "out0_0": 1,
+        "in0_1": 4,
+        "out0_1": 5,
+    }
+    assert window._graph.schedule is window.schedule
+    window.info_table_update_component("out0_1")
+    window.actionUndo.trigger()
+    assert window.schedule.start_times == schedule.start_times
+    window.actionRedo.trigger()
+    assert window.schedule.start_times["out0_1"] == 5
+    window.close_schedule()
+    assert not window.actionUnfold.isEnabled()
+
+
 @pytest.mark.parametrize("restore_minimum", [False, True])
 def test_info_table_can_be_hidden_and_restored(
     scheduler_window, qtbot, restore_minimum

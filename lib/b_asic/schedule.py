@@ -35,7 +35,7 @@ from b_asic._preferences import (
     SIGNAL_LINEWIDTH,
     SPLINE_OFFSET,
 )
-from b_asic._scheduler_utils import _execution_count
+from b_asic._scheduler_utils import _execution_count, _get_connections
 from b_asic.core_operations import Constant
 from b_asic.graph_component import GraphID
 from b_asic.operation import Operation
@@ -156,6 +156,49 @@ class Schedule:
     def copy(self) -> "Schedule":
         """Return an independent copy, including the SFG and scheduler state."""
         return deepcopy(self)
+
+    def unfold(self, factor: int) -> "Schedule":
+        """
+        Unfold the scheduled SFG without rescheduling its operations.
+
+        For an original period T, copy i of each operation starts at its
+        original time plus i*T, in a new schedule of period factor*T.
+        """
+        if factor < 1:
+            raise ValueError("The unfolding factor must be positive")
+        if factor == 1:
+            return self.copy()
+
+        sfg = self.sfg.unfold(factor)
+        period = self.schedule_time * factor
+        start_times = {
+            GraphID(f"{graph_id}_{i}"): start + i * self.schedule_time
+            for i in range(factor)
+            for graph_id, start in self.start_times.items()
+        }
+
+        # A delay in the unfolded SFG is a whole unfolded period. A producer
+        # finishing beyond the period already accounts for one such delay in
+        # the schedule's wrapped output time (see _reintroduce_delays).
+        laps = {}
+        operations = (op for op in sfg.operations if not isinstance(op, Delay))
+        for edge in _get_connections(operations, include_dontcare=True):
+            ready = start_times[edge.source.operation.graph_id] + edge.source_offset
+            signal = edge.destination.signals[0]
+            laps[signal.graph_id] = edge.delay_count - int(ready > period)
+
+        unfolded = Schedule(
+            sfg,
+            schedule_time=period,
+            cyclic=self.cyclic,
+            start_times=start_times,
+            laps=laps,
+        )
+        for i in range(factor):
+            for graph_id, row in self._y_locations.items():
+                if row is not None:
+                    unfolded.set_y_location(GraphID(f"{graph_id}_{i}"), row)
+        return unfolded
 
     def __str__(self) -> str:
         """Return a string representation of this Schedule."""
@@ -689,6 +732,7 @@ class Schedule:
 
         new_schedule = start_scheduler(self)
         if inplace:
+            self._sfg = new_schedule._sfg
             self._start_times = new_schedule._start_times
             self._laps = new_schedule._laps
             self._schedule_time = new_schedule._schedule_time

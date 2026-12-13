@@ -268,6 +268,7 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
             self._decrease_time_resolution
         )
         self.actionDecrease_time_resolution.setIcon(get_icon("decrease-timeresolution"))
+        self.actionUnfold.triggered.connect(self._unfold_schedule)
         self.actionIncrease_time_resolution.setShortcut("Ctrl+Shift+Up")
         self.actionIncrease_time_resolution.triggered.connect(
             self._increase_time_resolution
@@ -436,6 +437,18 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
             self._reopen_schedule()
             print("schedule.rotate_backward()")
             self.update_statusbar("Scheduled rotated backward.")
+
+    @Slot()
+    def _unfold_schedule(self) -> None:
+        """Repeat the current schedule on its unfolded SFG."""
+        if self._schedule is None:
+            return
+        factor, ok = QInputDialog.getInt(self, "Unfold schedule", "Factor", 2, 1)
+        if not ok or factor == 1:
+            return
+        self._replace_schedule(self._schedule.unfold(factor))
+        self._schedule_changed()
+        self.update_statusbar(f"Schedule unfolded by a factor of {factor}")
 
     @Slot()
     def _increase_time_resolution(self) -> None:
@@ -787,6 +800,7 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
             self.action_show_port_numbers,
             self.actionIncrease_time_resolution,
             self.actionDecrease_time_resolution,
+            self.actionUnfold,
             self.action_view_io_latency,
         ):
             action.setEnabled(enable)
@@ -1021,15 +1035,24 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
     def _restore_history(self, index: int) -> None:
         if self._graph is None or not 0 <= index < len(self._history):
             return
-        self._graph.removeSceneEventFilters(self._graph.event_items)
-        self._scene.removeItem(self._graph)
-        self._schedule = self._history[index].copy()
         self._history_index = index
-        self._install_graph()
-        if self._selected_graph_id is not None:
-            self.info_table_update_component(self._selected_graph_id)
+        self._replace_schedule(self._history[index].copy())
         self._update_history_actions()
         self._schedule_changed()
+
+    def _replace_schedule(self, schedule: Schedule) -> None:
+        """Install a structurally different schedule without resetting history."""
+        assert self._graph is not None
+        self._graph.removeSceneEventFilters(self._graph.event_items)
+        self._scene.removeItem(self._graph)
+        self._schedule = schedule
+        self._install_graph()
+        if self._selected_graph_id is not None:
+            if self._selected_graph_id in schedule.start_times:
+                self.info_table_update_component(self._selected_graph_id)
+            else:
+                self._selected_graph_id = None
+                self.info_table_clear_component()
 
     @Slot()
     def _undo(self) -> None:

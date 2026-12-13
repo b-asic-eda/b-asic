@@ -13,7 +13,12 @@ import matplotlib.testing.decorators
 import pytest
 from matplotlib.patches import PathPatch
 
-from b_asic.core_operations import Addition, ConstantMultiplication, Subtraction
+from b_asic.core_operations import (
+    Addition,
+    Constant,
+    ConstantMultiplication,
+    Subtraction,
+)
 from b_asic.fft_operations import R2Butterfly
 from b_asic.process import OperatorProcess
 from b_asic.schedule import Schedule
@@ -96,6 +101,52 @@ def test_copy_preserves_graph_and_isolates_edits(clone, precedence_sfg_delays):
     assert operation.latency == 3
     assert schedule.get_y_location(operation.graph_id) == 5
     assert schedule.laps != cloned.laps
+
+
+def test_unfold_preserves_wrapped_results_and_multi_period_dependencies():
+    source = Input(name="input_test")
+    gain = ConstantMultiplication(2, source, latency=2)
+    graph = SFG([source], [Output(gain), Output(gain, name="output_test")])
+    delayed_signal = graph.output_operations[1].input(0).signals[0].graph_id
+    schedule = Schedule(
+        graph,
+        schedule_time=4,
+        cyclic=True,
+        start_times={"in0": 0, "cmul0": 3, "out0": 1, "out1": 1},
+        laps={delayed_signal: 2},
+    )
+    schedule.set_y_location("cmul0", 2)
+
+    unfolded = schedule.unfold(3)
+
+    assert unfolded.cyclic
+    assert unfolded.schedule_time == 12
+    assert unfolded.start_times == {
+        f"{op}_{i}": time + 4 * i
+        for op, time in schedule.start_times.items()
+        for i in range(3)
+    }
+    for i in range(3):
+        assert unfolded.get_y_location(f"cmul0_{i}") == 2
+        for output, distance in (("out0", 1), ("out1", 3)):
+            signal = unfolded._sfg.find_by_id(f"{output}_{i}").input(0).signals[0]
+            assert signal.source_operation.graph_id == f"cmul0_{(i - distance) % 3}"
+            assert unfolded.backward_slack(f"{output}_{i}") == schedule.backward_slack(
+                output
+            )
+    assert schedule.schedule_time == 4
+    assert schedule.start_times["cmul0"] == 3
+
+
+def test_unfold_schedule_without_external_inputs():
+    schedule = Schedule(SFG(outputs=[Output(Constant(7))]), schedule_time=2)
+    unfolded = schedule.unfold(2)
+    assert unfolded.start_times == {
+        f"{op}_{i}": time + 2 * i
+        for op, time in schedule.start_times.items()
+        for i in range(2)
+    }
+    assert unfolded.sfg.evaluate_outputs([]) == [7, 7]
 
 
 class TestInit:

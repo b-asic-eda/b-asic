@@ -3,7 +3,7 @@
 ################################################################################
 ## Form generated from reading UI file 'main_window.ui'
 ##
-## Created by: Qt User Interface Compiler version 6.9.1
+## Created by: Qt User Interface Compiler version 6.9.3
 ##
 ## WARNING! All changes made in this file will be lost when recompiling UI file!
 ################################################################################
@@ -11,10 +11,10 @@
 from qtpy.QtCore import (QCoreApplication, QDate, QDateTime, QLocale,
     QMetaObject, QObject, QPoint, QRect,
     QSize, QTime, QUrl, Qt)
-from qtpy.QtGui import (QAction, QConicalGradient,
+from qtpy.QtGui import (QAction, QBrush, QColor, QConicalGradient,
     QCursor, QFont, QFontDatabase, QGradient,
     QIcon, QImage, QKeySequence, QLinearGradient,
-    QPainter, QPixmap, QRadialGradient,
+    QPainter, QPalette, QPixmap, QRadialGradient,
     QTransform)
 from qtpy.QtWidgets import (QAbstractItemView, QApplication, QGraphicsView, QHBoxLayout,
     QHeaderView, QMainWindow, QMenu, QMenuBar,
@@ -62,53 +62,53 @@ class Ui_MainWindow(object):
         self.menu_node_info.setIconVisibleInMenu(False)
         self.menu_quit = QAction(MainWindow)
         self.menu_quit.setObjectName(u"menu_quit")
-        icon4 = QIcon()
+        icon3 = QIcon()
         iconThemeName = u"application-exit"
+        if QIcon.hasThemeIcon(iconThemeName):
+            icon3 = QIcon.fromTheme(iconThemeName)
+        else:
+            icon3.addFile(u"../../../.designer/backup", QSize(), QIcon.Mode.Normal, QIcon.State.Off)
+
+        self.menu_quit.setIcon(icon3)
+        self.menu_save_as = QAction(MainWindow)
+        self.menu_save_as.setObjectName(u"menu_save_as")
+        self.menu_save_as.setEnabled(False)
+        icon4 = QIcon()
+        iconThemeName = u"document-save-as"
         if QIcon.hasThemeIcon(iconThemeName):
             icon4 = QIcon.fromTheme(iconThemeName)
         else:
             icon4.addFile(u"../../../.designer/backup", QSize(), QIcon.Mode.Normal, QIcon.State.Off)
 
-        self.menu_quit.setIcon(icon4)
-        self.menu_save_as = QAction(MainWindow)
-        self.menu_save_as.setObjectName(u"menu_save_as")
-        self.menu_save_as.setEnabled(False)
+        self.menu_save_as.setIcon(icon4)
+        self.menu_exit_dialog = QAction(MainWindow)
+        self.menu_exit_dialog.setObjectName(u"menu_exit_dialog")
+        self.menu_exit_dialog.setCheckable(True)
+        self.menu_exit_dialog.setChecked(True)
         icon5 = QIcon()
-        iconThemeName = u"document-save-as"
+        iconThemeName = u"view-close"
         if QIcon.hasThemeIcon(iconThemeName):
             icon5 = QIcon.fromTheme(iconThemeName)
         else:
             icon5.addFile(u"../../../.designer/backup", QSize(), QIcon.Mode.Normal, QIcon.State.Off)
 
-        self.menu_save_as.setIcon(icon5)
-        self.menu_exit_dialog = QAction(MainWindow)
-        self.menu_exit_dialog.setObjectName(u"menu_exit_dialog")
-        self.menu_exit_dialog.setCheckable(True)
-        self.menu_exit_dialog.setChecked(True)
-        icon6 = QIcon()
-        iconThemeName = u"view-close"
-        if QIcon.hasThemeIcon(iconThemeName):
-            icon6 = QIcon.fromTheme(iconThemeName)
-        else:
-            icon6.addFile(u"../../../.designer/backup", QSize(), QIcon.Mode.Normal, QIcon.State.Off)
-
-        self.menu_exit_dialog.setIcon(icon6)
+        self.menu_exit_dialog.setIcon(icon5)
         self.menu_close_schedule = QAction(MainWindow)
         self.menu_close_schedule.setObjectName(u"menu_close_schedule")
         self.menu_close_schedule.setEnabled(False)
-        self.menu_close_schedule.setIcon(icon6)
+        self.menu_close_schedule.setIcon(icon5)
         self.actionAbout = QAction(MainWindow)
         self.actionAbout.setObjectName(u"actionAbout")
         self.actionDocumentation = QAction(MainWindow)
         self.actionDocumentation.setObjectName(u"actionDocumentation")
         self.actionReorder = QAction(MainWindow)
         self.actionReorder.setObjectName(u"actionReorder")
-        self.actionShorterConnections = QAction(MainWindow)
-        self.actionShorterConnections.setObjectName(u"actionShorterConnections")
         self.actionPackLeftEdge = QAction(MainWindow)
         self.actionPackLeftEdge.setObjectName(u"actionPackLeftEdge")
         self.actionPackConnections = QAction(MainWindow)
         self.actionPackConnections.setObjectName(u"actionPackConnections")
+        self.actionShorterConnections = QAction(MainWindow)
+        self.actionShorterConnections.setObjectName(u"actionShorterConnections")
         self.actionRotateForward = QAction(MainWindow)
         self.actionRotateForward.setObjectName(u"actionRotateForward")
         self.actionRotateBackward = QAction(MainWindow)
@@ -130,6 +130,8 @@ class Ui_MainWindow(object):
         self.actionRedo = QAction(MainWindow)
         self.actionRedo.setObjectName(u"actionRedo")
         self.actionRedo.setEnabled(False)
+        self.actionUnfold = QAction(MainWindow)
+        self.actionUnfold.setObjectName(u"actionUnfold")
         self.actionIncrease_time_resolution = QAction(MainWindow)
         self.actionIncrease_time_resolution.setObjectName(u"actionIncrease_time_resolution")
         self.actionDecrease_time_resolution = QAction(MainWindow)
@@ -156,27 +158,27 @@ class Ui_MainWindow(object):
         self.action_incorrect_execution_time.setIconVisibleInMenu(False)
         self.menu_open = QAction(MainWindow)
         self.menu_open.setObjectName(u"menu_open")
-        icon7 = QIcon()
+        icon6 = QIcon()
         iconThemeName = u"personal"
         if QIcon.hasThemeIcon(iconThemeName):
-            icon7 = QIcon.fromTheme(iconThemeName)
+            icon6 = QIcon.fromTheme(iconThemeName)
         else:
-            icon7.addFile(u".", QSize(), QIcon.Mode.Normal, QIcon.State.Off)
+            icon6.addFile(u".", QSize(), QIcon.Mode.Normal, QIcon.State.Off)
 
-        self.menu_open.setIcon(icon7)
+        self.menu_open.setIcon(icon6)
         self.actionToggle_full_screen = QAction(MainWindow)
         self.actionToggle_full_screen.setObjectName(u"actionToggle_full_screen")
         self.actionToggle_full_screen.setCheckable(True)
         self.actionPreferences = QAction(MainWindow)
         self.actionPreferences.setObjectName(u"actionPreferences")
-        icon8 = QIcon()
+        icon7 = QIcon()
         iconThemeName = u"preferences-desktop-personal"
         if QIcon.hasThemeIcon(iconThemeName):
-            icon8 = QIcon.fromTheme(iconThemeName)
+            icon7 = QIcon.fromTheme(iconThemeName)
         else:
-            icon8.addFile(u".", QSize(), QIcon.Mode.Normal, QIcon.State.Off)
+            icon7.addFile(u".", QSize(), QIcon.Mode.Normal, QIcon.State.Off)
 
-        self.actionPreferences.setIcon(icon8)
+        self.actionPreferences.setIcon(icon7)
         self.actionZoom_to_fit_ignore_aspect_ratio = QAction(MainWindow)
         self.actionZoom_to_fit_ignore_aspect_ratio.setObjectName(u"actionZoom_to_fit_ignore_aspect_ratio")
         self.actionRestore_aspect_ratio = QAction(MainWindow)
@@ -220,18 +222,27 @@ class Ui_MainWindow(object):
         self.info_table.setVerticalHeaderItem(0, __qtablewidgetitem2)
         __qtablewidgetitem3 = QTableWidgetItem()
         self.info_table.setVerticalHeaderItem(1, __qtablewidgetitem3)
+        brush = QBrush(QColor(255, 255, 255, 255))
+        brush.setStyle(Qt.BrushStyle.SolidPattern)
+        brush1 = QBrush(QColor(160, 160, 164, 255))
+        brush1.setStyle(Qt.BrushStyle.SolidPattern)
         font1 = QFont()
         font1.setBold(False)
         font1.setKerning(True)
         __qtablewidgetitem4 = QTableWidgetItem()
         __qtablewidgetitem4.setFont(font1);
+        __qtablewidgetitem4.setBackground(brush1);
+        __qtablewidgetitem4.setForeground(brush);
         __qtablewidgetitem4.setFlags(Qt.ItemIsSelectable|Qt.ItemIsEditable|Qt.ItemIsDragEnabled|Qt.ItemIsDropEnabled|Qt.ItemIsUserCheckable);
         self.info_table.setItem(0, 0, __qtablewidgetitem4)
         __qtablewidgetitem5 = QTableWidgetItem()
         __qtablewidgetitem5.setFont(font);
+        __qtablewidgetitem5.setBackground(brush1);
+        __qtablewidgetitem5.setForeground(brush);
         __qtablewidgetitem5.setFlags(Qt.ItemIsSelectable|Qt.ItemIsEditable|Qt.ItemIsDragEnabled|Qt.ItemIsDropEnabled|Qt.ItemIsUserCheckable);
         self.info_table.setItem(1, 0, __qtablewidgetitem5)
         self.info_table.setObjectName(u"info_table")
+        self.info_table.setStyleSheet(u"alternate-background-color: #fadefb;background-color: #ebebeb;")
         self.info_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.info_table.setAlternatingRowColors(True)
         self.info_table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -318,6 +329,7 @@ class Ui_MainWindow(object):
         self.menuEdit.addAction(self.actionRotateBackward)
         self.menuEdit.addAction(self.actionIncrease_time_resolution)
         self.menuEdit.addAction(self.actionDecrease_time_resolution)
+        self.menuEdit.addAction(self.actionUnfold)
         self.menuReorder.addAction(self.actionReorder)
         self.menuReorder.addAction(self.actionShorterConnections)
         self.menuReorder.addAction(self.actionPackLeftEdge)
@@ -403,9 +415,9 @@ class Ui_MainWindow(object):
 #if QT_CONFIG(shortcut)
         self.actionReorder.setShortcut(QCoreApplication.translate("MainWindow", u"Ctrl+R", None))
 #endif // QT_CONFIG(shortcut)
-        self.actionShorterConnections.setText(QCoreApplication.translate("MainWindow", u"Shorter connections", None))
         self.actionPackLeftEdge.setText(QCoreApplication.translate("MainWindow", u"Pack rows (left edge)", None))
         self.actionPackConnections.setText(QCoreApplication.translate("MainWindow", u"Pack rows (shorter connections)", None))
+        self.actionShorterConnections.setText(QCoreApplication.translate("MainWindow", u"Shorter connections", None))
         self.actionRotateForward.setText(QCoreApplication.translate("MainWindow", u"Rotate Forward", None))
 #if QT_CONFIG(tooltip)
         self.actionRotateForward.setToolTip(QCoreApplication.translate("MainWindow", u"Rotate the schedule one step forward", None))
@@ -438,6 +450,7 @@ class Ui_MainWindow(object):
 #if QT_CONFIG(shortcut)
         self.actionRedo.setShortcut(QCoreApplication.translate("MainWindow", u"Ctrl+Y, Ctrl+Shift+Z", None))
 #endif // QT_CONFIG(shortcut)
+        self.actionUnfold.setText(QCoreApplication.translate("MainWindow", u"Unfold schedule...", None))
         self.actionIncrease_time_resolution.setText(QCoreApplication.translate("MainWindow", u"Increase time resolution...", None))
         self.actionDecrease_time_resolution.setText(QCoreApplication.translate("MainWindow", u"Decrease time resolution...", None))
         self.actionZoom_to_fit.setText(QCoreApplication.translate("MainWindow", u"Zoom to &fit, keep aspect ratio", None))
@@ -507,3 +520,4 @@ class Ui_MainWindow(object):
         self.toolBar.setWindowTitle(QCoreApplication.translate("MainWindow", u"toolBar", None))
         pass
     # retranslateUi
+
