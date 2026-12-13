@@ -166,13 +166,14 @@ class SchedulerEvent:
         )
         row_height = OPERATION_GAP + OPERATION_HEIGHT
         dy = round(2 * delta.y() / row_height) / 2
+        current_row = self._schedule.get_y_location(item.graph_id)
+        self._insert_at_top = current_row + dy < 0
+        dy = max(dy, -current_row)
         if dx or dy:
             movement = QPointF(dx, dy * row_height)
             item.setPos(item.pos() + movement)
             self._current_pos += movement
-            self._schedule.set_y_location(
-                item.graph_id, self._schedule.get_y_location(item.graph_id) + dy
-            )
+            self._schedule.set_y_location(item.graph_id, current_row + dy)
             self._redraw_lines(item)
 
     def operation_mousePressEvent(self, event: QGraphicsSceneMouseEvent) -> None:
@@ -186,6 +187,7 @@ class SchedulerEvent:
         """
         item: OperationItem = self.scene().mouseGrabberItem()
         if event.button() == Qt.MouseButton.LeftButton:
+            self._insert_at_top = False
             self._old_op_position = self._schedule.get_y_location(
                 item.operation.graph_id
             )
@@ -207,8 +209,8 @@ class SchedulerEvent:
         self.set_item_inactive(item)
         pos_y = self._schedule.get_y_location(item.operation.graph_id)
         # Check move in y-direction
-        if pos_y != self._old_op_position:
-            insert = (pos_y % 1) != 0 or pos_y < 0
+        if pos_y != self._old_op_position or self._insert_at_top:
+            insert = (pos_y % 1) != 0 or self._insert_at_top
             pos_y = max(math.ceil(pos_y), 0)
             self._schedule.move_y_location(
                 item.operation.graph_id,

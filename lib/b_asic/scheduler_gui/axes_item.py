@@ -356,11 +356,14 @@ class AxesItem(QGraphicsItemGroup):
             self._x_scale[index + 1].setX(self._x_scale[index + 1].x() + 1)
 
     def _update_yaxis(self) -> None:
+        height = self._height_indent + self._height + self._height_padding
+        for ledger in self._x_ledger:
+            ledger.setLine(0, 0, 0, -height)
         self._y_axis.setLine(
             0,
             0,
             0,
-            -(self._height_indent + self._height + self._height_padding + 0.05),
+            -(height + 0.05),
         )
         self._y_axis.setPen(self._base_pen)
 
