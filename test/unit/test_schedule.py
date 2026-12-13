@@ -1216,6 +1216,122 @@ class TestProcesses:
 
 
 class TestFigureGeneration:
+    @pytest.mark.parametrize(
+        ("shorter_connections", "lap"), [(False, 0), (True, 0), (True, 1)]
+    )
+    def test_packed_row_choice(self, shorter_connections, lap):
+        source = Input()
+        independent = Addition(source, source, latency=1)
+        producer = ConstantMultiplication(2, source, latency=1)
+        consumer = Subtraction(producer, source, latency=1)
+        schedule = Schedule(
+            SFG([source], [Output(independent), Output(consumer)]),
+            schedule_time=6,
+            start_times={
+                "in0": 0,
+                "add0": 0,
+                "cmul0": 0,
+                "sub0": 2,
+                "out0": 3,
+                "out1": 3,
+            },
+            laps={},
+        )
+        times = schedule.start_times.copy()
+        if shorter_connections:
+            signal = schedule._sfg.find_by_id("sub0").input(0).signals[0]
+            schedule.laps[signal.graph_id] = lap
+            schedule.sort_y_locations_on_connections(pack_rows=True)
+            expected_neighbor = "add0" if lap else "cmul0"
+        else:
+            schedule.sort_y_locations_on_start_times(pack_rows=True)
+            expected_neighbor = "add0"
+        assert schedule.get_y_location("add0") != schedule.get_y_location("cmul0")
+        assert schedule.get_y_location("sub0") == schedule.get_y_location(
+            expected_neighbor
+        )
+        assert schedule.start_times == times
+
+    @pytest.mark.parametrize(
+        "sort",
+        [
+            Schedule.sort_y_locations_on_start_times,
+            Schedule.sort_y_locations_on_connections,
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("start", "execution_time", "shares_row"),
+        [(2, 1, False), (3, 1, True), (4, 1, True), (4, 2, False)],
+    )
+    def test_packed_gap_at_cycle_boundary(
+        self, sort, start, execution_time, shares_row
+    ):
+        source = Input()
+        first = Addition(source, source, latency=1, execution_time=2)
+        last = ConstantMultiplication(
+            2, source, latency=1, execution_time=execution_time
+        )
+        schedule = Schedule(
+            SFG([source], [Output(first), Output(last)]),
+            schedule_time=5,
+            cyclic=True,
+            start_times={"in0": 0, "add0": 0, "cmul0": start, "out0": 5, "out1": 5},
+            laps={},
+        )
+        sort(schedule, pack_rows=True)
+        assert (
+            schedule.get_y_location("add0") == schedule.get_y_location("cmul0")
+        ) == shares_row
+
+    @pytest.mark.parametrize("port_index", [0, 1])
+    @pytest.mark.parametrize("lap", [0, 1])
+    def test_connections_prefer_input_port_side(self, port_index, lap):
+        source = Input()
+        producer = ConstantMultiplication(2, source, latency=1)
+        operands = [source, source]
+        operands[port_index] = producer
+        consumer = Addition(*operands, latency=1)
+        schedule = Schedule(SFG([source], [Output(consumer)]))
+        # Start on the wrong side; swapping cannot shorten the sole internal edge.
+        schedule.set_y_location("cmul0", 1 - port_index)
+        schedule.set_y_location("add0", port_index)
+        signal = schedule._sfg.find_by_id("add0").input(port_index).signals[0]
+        schedule.laps[signal.graph_id] = lap
+
+        schedule.sort_y_locations_on_connections()
+
+        producer_below = schedule.get_y_location("cmul0") > schedule.get_y_location(
+            "add0"
+        )
+        # A wrapped signal gives no reason to reverse the initial order.
+        assert producer_below == (port_index != lap)
+
+    def test_shorter_connections(self, secondorder_iir_schedule):
+        schedule = secondorder_iir_schedule
+        start_times = schedule.start_times.copy()
+        laps = schedule.laps.copy()
+        edges = [
+            (op.graph_id, dest.graph_id)
+            for op in schedule._sfg.operations
+            for dest in op.subsequent_operations
+        ]
+
+        def span():
+            return sum(
+                abs(schedule.get_y_location(src) - schedule.get_y_location(dest))
+                for src, dest in edges
+            )
+
+        schedule.sort_y_locations_on_start_times()
+        initial_span = span()
+        schedule.reset_y_locations()
+        schedule.sort_y_locations_on_connections()
+
+        assert span() < initial_span
+        assert sorted(schedule._y_locations.values()) == list(range(len(start_times)))
+        assert schedule.start_times == start_times
+        assert schedule.laps == laps
+
     @pytest.mark.parametrize("cyclic", [False, True])
     def test_placeholder_ports_are_crossed_without_placeholder_rows(self, cyclic):
         source = Input()

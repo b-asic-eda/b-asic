@@ -266,10 +266,19 @@
     <property name="title">
      <string>&amp;Edit</string>
     </property>
+    <widget class="QMenu" name="menuReorder">
+     <property name="title">
+      <string>Reorder</string>
+     </property>
+     <addaction name="actionReorder"/>
+     <addaction name="actionShorterConnections"/>
+     <addaction name="actionPackLeftEdge"/>
+     <addaction name="actionPackConnections"/>
+    </widget>
     <addaction name="actionUndo"/>
     <addaction name="actionRedo"/>
     <addaction name="separator"/>
-    <addaction name="actionReorder"/>
+    <addaction name="menuReorder"/>
     <addaction name="actionRotateForward"/>
     <addaction name="actionRotateBackward"/>
     <addaction name="actionIncrease_time_resolution"/>
@@ -455,13 +464,31 @@
   </action>
   <action name="actionReorder">
    <property name="text">
+    <string>Start time</string>
+   </property>
+   <property name="iconText">
     <string>Reorder</string>
    </property>
    <property name="toolTip">
-    <string>Reorder schedule based on start time</string>
+    <string>Reorder by start time; press and hold for other row orders</string>
    </property>
    <property name="shortcut">
     <string>Ctrl+R</string>
+   </property>
+  </action>
+  <action name="actionPackLeftEdge">
+   <property name="text">
+    <string>Pack rows (left edge)</string>
+   </property>
+  </action>
+  <action name="actionPackConnections">
+   <property name="text">
+    <string>Pack rows (shorter connections)</string>
+   </property>
+  </action>
+  <action name="actionShorterConnections">
+   <property name="text">
+    <string>Shorter connections</string>
    </property>
   </action>
   <action name="actionRotateForward">

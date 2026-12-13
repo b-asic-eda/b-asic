@@ -128,7 +128,8 @@ def test_unused_ports_are_marked_without_placeholder_operations(qtbot, cyclic):
     assert schedule.start_times == start_times
     assert schedule.laps == laps
 
-    graph._redraw_from_start()
+    graph.reorder()
+    graph.reorder(shorter_connections=True)
     graph.refresh()
     assert set(schedule._y_locations) == set(graph._operation_items)
     assert item._ports["in1"]["item"].toolTip() == "DontCare"
@@ -673,6 +674,26 @@ def test_fast_operation_drag_stops_at_slack_limits(
     assert graph.schedule.get_y_location(item.graph_id) == old_row + dy
     qtbot.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=end)
     assert graph.schedule.start_times[item.graph_id] == expected_start
+
+
+def test_drag_above_top_inserts_at_row_zero(qtbot, drag_view):
+    graph, view = drag_view
+    item = max(graph.components, key=lambda component: component.y())
+    old_top = min(component.y() for component in graph.components)
+    start = view.mapFromScene(
+        item._label_item.mapToScene(item._label_item.boundingRect().center())
+    )
+    end = start - QPoint(0, round(75 * (item.y() - old_top + 1)))
+    qtbot.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=start)
+    _mouse_move_with_left_button(view, end)
+    assert item.y() == pytest.approx(old_top)
+    qtbot.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=end)
+    assert graph.schedule.get_y_location(item.graph_id) == 0
+    assert all(
+        graph.schedule.get_y_location(other.graph_id) > 0
+        for other in graph.components
+        if other is not item
+    )
 
 
 @pytest.mark.parametrize(("dx", "expected_time"), [(-5, 8), (-2, 8), (3, 13)])
@@ -1257,6 +1278,44 @@ def test_undo_redo_swap_and_resolution(qtbot, monkeypatch):
     assert input_signals() == swapped_inputs
     widget.actionRedo.trigger()
     assert widget.schedule.schedule_time == 4
+
+
+def test_shorter_connections_reorder_menu(qtbot):
+    a, b = Input(), Input()
+    schedule = Schedule(
+        SFG([a, b], [Output(a), Output(b)]),
+        schedule_time=1,
+        start_times=dict.fromkeys(("in0", "in1", "out0", "out1"), 0),
+        laps={},
+    )
+    for row, graph_id in enumerate(("in0", "in1", "out0", "out1")):
+        schedule.set_y_location(graph_id, row)
+    widget = ScheduleMainWindow()
+    qtbot.addWidget(widget)
+    button = widget.toolBar.widgetForAction(widget.actionReorder)
+    assert not button.isEnabled()
+    widget.open(schedule)
+    initial = dict(widget.schedule._y_locations)
+
+    assert button.menu() == widget.menuReorder
+    assert widget.menuReorder.actions() == [
+        widget.actionReorder,
+        widget.actionShorterConnections,
+        widget.actionPackLeftEdge,
+        widget.actionPackConnections,
+    ]
+    widget.actionShorterConnections.trigger()
+    shorter = dict(widget.schedule._y_locations)
+    for op in widget.schedule._sfg.find_by_type(Input):
+        dest = op.subsequent_operations[0]
+        assert abs(shorter[op.graph_id] - shorter[dest.graph_id]) == 1
+    widget.actionUndo.trigger()
+    assert widget.schedule._y_locations == initial
+    widget.actionRedo.trigger()
+    assert widget.schedule._y_locations == shorter
+
+    button.click()
+    assert "start time" in widget.statusBar().currentMessage()
 
 
 def test_undo_redo_vertical_drag_and_reorder(qtbot):

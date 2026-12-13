@@ -10,6 +10,7 @@ import tempfile
 from collections import defaultdict
 from collections.abc import Sequence
 from copy import copy, deepcopy
+from statistics import median
 from typing import cast
 
 import matplotlib.pyplot as plt
@@ -45,7 +46,7 @@ from b_asic.scheduler import ASAPScheduler, Scheduler
 from b_asic.sfg import SFG
 from b_asic.special_operations import Delay, Input, Output
 from b_asic.types import TypeName
-from b_asic.utility_operations import DontCare, Sink
+from b_asic.utility_operations import DontCare, Probe, Sink
 
 # Need RGB from 0 to 1
 _EXECUTION_TIME_COLOR: tuple[float, ...] = tuple(
@@ -876,23 +877,15 @@ class Schedule:
         """
         if insert:
             for gid in self._y_locations:
-                if self.get_y_location(gid) >= new_y:
-                    self.set_y_location(gid, self.get_y_location(gid) + 1)
+                row = self.get_y_location(gid)
+                if row is not None and row >= new_y:
+                    self.set_y_location(gid, row + 1)
         self.set_y_location(graph_id, new_y)
-        used_locations = {*self._y_locations.values()}
-        possible_locations = set(range(round(max(used_locations)) + 1))
-        if not possible_locations - used_locations:
-            return
-        remapping = {}
-        offset = 0
-        for loc in possible_locations:
-            if loc in used_locations:
-                remapping[loc] = loc - offset
-            else:
-                offset += 1
-
-        for gid in self._y_locations:
-            self._y_locations[gid] = remapping[self._y_locations[gid]]
+        used = sorted({row for row in self._y_locations.values() if row is not None})
+        remapping = {row: index for index, row in enumerate(used)}
+        for gid, row in self._y_locations.items():
+            if row is not None:
+                self._y_locations[gid] = remapping[row]
 
     def get_y_location(self, graph_id: GraphID) -> int:
         """
@@ -1472,18 +1465,26 @@ class Schedule:
             self._y_locations[graph_id] = y_location
         return operation_gap + y_location * (operation_height + operation_gap)
 
-    def sort_y_locations_on_start_times(self) -> None:
+    def sort_y_locations_on_start_times(self, *, pack_rows: bool = False) -> None:
         """
         Sort the y-locations of the schedule based on start times of the operations.
 
-        Inputs, outputs, dontcares, and sinks are located adjacent to the operations that
-        they are connected to.
+        Inputs, constants, dontcares, outputs, probes, and sinks are placed next
+        to the operations they are connected to.
+
+        With `pack_rows=True`, place each non-endpoint operation in the first
+        available row in left-edge order, leaving at least one time unit free
+        between operation outlines. No gap is required at the cycle boundary.
 
         See Also
         --------
         move_y_location
         set_y_location
         """
+        if pack_rows:
+            rows = self._pack_operation_rows(self._row_operations())
+            self._apply_operation_rows(rows)
+            return
 
         def sort_key(graph_id):
             op = self._sfg.find_by_id(graph_id)
@@ -1495,10 +1496,13 @@ class Schedule:
         for i, graph_id in enumerate(sorted(self._start_times, key=sort_key)):
             self.set_y_location(graph_id, i)
 
+        self._position_endpoint_rows()
+
+    def _position_endpoint_rows(self) -> None:
+        """Insert source and destination endpoints next to their connected rows."""
         for graph_id in self._start_times:
             op = cast(Operation, self._sfg.find_by_id(graph_id))
-            # Position Outputs and Sinks adjacent to the operation generating them
-            if isinstance(op, (Output, Sink)):
+            if isinstance(op, (Output, Probe, Sink)):
                 gen_op: Operation = op.preceding_operations[0]
                 if (
                     gen_op.output_count == 1
@@ -1518,20 +1522,20 @@ class Schedule:
                         self.get_y_location(gen_op.graph_id),
                         True,
                     )
-            # Position DontCares and Inputs adjacent to the operation using them
-            if isinstance(op, (DontCare, Input)):
-                # Find the "top" connected operation (for DontCare there is always one, but use general case there as well)
-                # TODO: Only check conconnected operations that do not have a lap
-                dest_ops = {
-                    sub_op: self.get_y_location(sub_op.graph_id)
-                    for sub_op in op.subsequent_operations
-                }
-                dest_op = min(dest_ops, key=dest_ops.get)
-                if (
-                    dest_op.input_count == 1
-                    or op.output(0).signals[0].destination.index
-                    < dest_op.input_count / 2
-                ):
+            elif isinstance(op, (Constant, DontCare, Input)):
+                port = min(
+                    (
+                        dest
+                        for signal in op.output(0).signals
+                        if (dest := signal.destination) is not None
+                    ),
+                    key=lambda port: self.get_y_location(port.operation.graph_id),
+                    default=None,
+                )
+                if port is None:
+                    continue
+                dest_op = port.operation
+                if dest_op.input_count == 1 or port.index < dest_op.input_count / 2:
                     # For single input operation consuming or upper half, position above
                     self.move_y_location(
                         graph_id,
@@ -1545,6 +1549,184 @@ class Schedule:
                         self.get_y_location(dest_op.graph_id) + 1,
                         True,
                     )
+
+    def _row_operations(self) -> list[Operation]:
+        """Return operations whose rows are assigned before endpoint placement."""
+        return [
+            op
+            for op in self._sfg.operations
+            if not isinstance(op, (Constant, DontCare, Input, Output, Probe, Sink))
+        ]
+
+    def _pack_operation_rows(
+        self,
+        operations: list[Operation],
+        connections: dict[GraphID, list[tuple[GraphID, int]]] | None = None,
+    ) -> dict[GraphID, int]:
+        """Pack from left to right, optionally preferring rows near placed neighbors."""
+        intervals = []
+        period = self.schedule_time if self.cyclic else 0
+        for op in operations:
+            xs = [x for polygon in op.get_plot_coordinates() for x, _ in polygon]
+            start = self._start_times[op.graph_id] + min(xs)
+            if period:
+                start %= period
+            intervals.append((start, -(max(xs) - min(xs)), op.graph_id))
+
+        rows: dict[GraphID, int] = {}
+        # In left-edge order, only the last end and next cycle's first start
+        # can constrain an insertion into an existing row.
+        bounds: list[tuple[float, float]] = []
+        for start, negative_width, graph_id in sorted(intervals):
+            end = start - negative_width
+            available = (
+                i
+                for i, (first, last) in enumerate(bounds)
+                if last + 1 <= start
+                and (not period or end <= period or end + 1 <= first + period)
+            )
+            if connections is not None:
+                neighbor_rows = [
+                    rows[neighbor]
+                    for neighbor, _ in connections[graph_id]
+                    if neighbor in rows
+                ]
+                row = min(
+                    available,
+                    key=lambda i: sum(abs(i - n) for n in neighbor_rows),
+                    default=len(bounds),
+                )
+            else:
+                row = next(available, len(bounds))
+            if row == len(bounds):
+                bounds.append((start, end))
+            else:
+                bounds[row] = (bounds[row][0], end)
+            rows[graph_id] = row
+        return rows
+
+    def sort_y_locations_on_connections(self, *, pack_rows: bool = False) -> None:
+        """
+        Reorder visible operations to reduce the sum of signal lengths in rows.
+
+        Start from the current row order, or the start-time order if rows have not
+        been assigned. Try swapping rows near the median of their neighbors' rows.
+        Keep operations sharing a row together. Minimize total vertical span;
+        at equal span, prefer producers above upper input ports and below lower
+        input ports. A centered port has no directional preference.
+        Wrapped signals are ignored; parallel non-wrapping signals count separately.
+        Inputs, constants, dontcares, outputs,
+        probes, and sinks are placed next to their neighbors after the swaps.
+        With `pack_rows=True`, first pack operations in left-edge order, choosing
+        the available row with the shortest total distance to already placed
+        neighbors. The same one-time-unit gap as in start-time packing applies.
+        """
+        operations = self._row_operations()
+        connections: dict[GraphID, list[tuple[GraphID, int]]] = {
+            op.graph_id: [] for op in operations
+        }
+
+        def port_time(port: InputPort | OutputPort) -> int:
+            time = self._start_times[port.operation.graph_id] + cast(
+                int, port.latency_offset
+            )
+            if self.schedule_time and time > self.schedule_time:
+                time %= self.schedule_time
+            return time
+
+        for op in operations:
+            for port in op.inputs:
+                offset = 2 * port.index - (op.input_count - 1)
+                direction = (offset > 0) - (offset < 0)
+                for signal in port.signals:
+                    source = signal.source
+                    if source is None or source.operation.graph_id not in connections:
+                        continue
+                    # A boundary-split wire has no vertical segment between its rows.
+                    if self._laps.get(signal.graph_id, 0) > 0 or port_time(
+                        port
+                    ) < port_time(source):
+                        continue
+                    other = source.operation.graph_id
+                    connections[op.graph_id].append((other, direction))
+                    connections[other].append((op.graph_id, -direction))
+
+        if pack_rows:
+            original_row = self._pack_operation_rows(operations, connections)
+        else:
+            if any(self._y_locations.get(op.graph_id) is None for op in operations):
+                self.sort_y_locations_on_start_times()
+            original_row = {
+                op.graph_id: self.get_y_location(op.graph_id) for op in operations
+            }
+        order = sorted(set(original_row.values()))
+        positions = {row: index for index, row in enumerate(order)}
+        # Each incident edge records the neighbor and its preferred direction
+        # relative to this row (+1 below, -1 above, 0 for a centered port).
+        neighbors: dict[int, list[tuple[int, int]]] = {row: [] for row in order}
+        for graph_id, edges in connections.items():
+            row = original_row[graph_id]
+            neighbors[row].extend(
+                (original_row[other], direction)
+                for other, direction in edges
+                if original_row[other] != row
+            )
+
+        def swap_gain(row: int, partner: int) -> tuple[int, int]:
+            span_gain = alignment_gain = 0
+            for moving, target in ((row, partner), (partner, row)):
+                for neighbor, direction in neighbors[moving]:
+                    before = positions[neighbor] - positions[moving]
+                    if neighbor == target:
+                        # Both ends move: count this edge once, with reversed direction.
+                        if moving == partner:
+                            continue
+                        after = -before
+                    else:
+                        after = positions[neighbor] - positions[target]
+                    span_gain += abs(before) - abs(after)
+                    alignment_gain += (after * direction > 0) - (before * direction > 0)
+            return span_gain, alignment_gain
+
+        for sweep in range(8):
+            improved = False
+            visit_order = order[::-1] if sweep % 2 else order.copy()
+            for row in visit_order:
+                if not neighbors[row]:
+                    continue
+                middle = int(median(positions[n] for n, _ in neighbors[row]))
+                position = positions[row]
+                best_target, best_gain = position, (0, 0)
+                for target in range(max(0, middle - 1), min(len(order), middle + 2)):
+                    partner = order[target]
+                    gain = swap_gain(row, partner)
+                    if gain > best_gain:
+                        best_target, best_gain = target, gain
+                if best_target != position:
+                    partner = order[best_target]
+                    order[position], order[best_target] = partner, row
+                    positions[partner], positions[row] = position, best_target
+                    improved = True
+            if not improved:
+                break
+
+        self._apply_operation_rows(
+            {gid: positions[r] for gid, r in original_row.items()}
+        )
+
+    def _apply_operation_rows(self, rows: dict[GraphID, int]) -> None:
+        """Apply contiguous operation rows and insert the endpoints."""
+        self.reset_y_locations()
+        for graph_id, row in rows.items():
+            self.set_y_location(graph_id, row)
+        # Give endpoints provisional rows so even endpoint-to-endpoint connections
+        # have a row to refer to during placement.
+        next_row = max(rows.values(), default=-1) + 1
+        for graph_id in self._start_times:
+            if graph_id not in rows:
+                self.set_y_location(graph_id, next_row)
+                next_row += 1
+        self._position_endpoint_rows()
 
     def _plot_schedule(
         self,

@@ -47,6 +47,7 @@ from qtpy.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QTableWidgetItem,
+    QToolButton,
 )
 
 # B-ASIC
@@ -186,6 +187,20 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
         self.menu_exit_dialog.triggered.connect(self.hide_exit_dialog)
         self.actionReorder.triggered.connect(self._action_reorder)
         self.actionReorder.setIcon(get_icon("reorder"))
+        self.actionShorterConnections.triggered.connect(
+            lambda: self._action_reorder(shorter_connections=True)
+        )
+        self.actionPackLeftEdge.triggered.connect(
+            lambda: self._action_reorder(pack_rows=True)
+        )
+        self.actionPackConnections.triggered.connect(
+            lambda: self._action_reorder(shorter_connections=True, pack_rows=True)
+        )
+        reorder_button = cast(
+            QToolButton, self.toolBar.widgetForAction(self.actionReorder)
+        )
+        reorder_button.setMenu(self.menuReorder)
+        reorder_button.setPopupMode(QToolButton.ToolButtonPopupMode.DelayedPopup)
         self.actionRotateForward.setShortcut("Ctrl+Right")
         self.actionRotateForward.triggered.connect(self._rotate_forward)
         self.actionRotateBackward.setShortcut("Ctrl+Left")
@@ -376,14 +391,23 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
         webbrowser.open_new_tab("https://b-asic.org/")
 
     @Slot()
-    def _action_reorder(self) -> None:
-        """Reorder all operations vertically based on start time."""
+    def _action_reorder(
+        self, *, shorter_connections: bool = False, pack_rows: bool = False
+    ) -> None:
+        """Apply the requested row order without changing schedule timing."""
         if self.schedule is None:
             return
         if self._graph is not None:
-            self._graph._redraw_from_start()
+            self._graph.reorder(
+                shorter_connections=shorter_connections, pack_rows=pack_rows
+            )
+            self._sync_scene_rect()
             self._record_schedule_change()
-            self.update_statusbar("Operations reordered based on start time")
+            self.update_statusbar(
+                "Operations reordered for shorter connections"
+                if shorter_connections
+                else "Operations reordered based on start time"
+            )
 
     @Slot()
     def _rotate_forward(self) -> None:
@@ -753,7 +777,12 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
         self.menu_save_as.setEnabled(enable)
 
     def _set_schedule_actions_enabled(self, enable: bool) -> None:
+        self.menuReorder.setEnabled(enable)
         for action in (
+            self.actionReorder,
+            self.actionShorterConnections,
+            self.actionPackLeftEdge,
+            self.actionPackConnections,
             self.action_incorrect_execution_time,
             self.action_show_port_numbers,
             self.actionIncrease_time_resolution,
@@ -1023,6 +1052,8 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
         bounds = self._scene.itemsBoundingRect()
         assert self.schedule is not None
         graph_x = self._graph.scenePos().x()
+        # Group bounds can retain the old height after rows have been packed.
+        bounds.setTop(self._graph.axes._y_axis.sceneBoundingRect().top())
         bounds.setLeft(graph_x - self._graph.axes._width_padding)
         bounds.setRight(
             graph_x

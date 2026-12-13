@@ -497,9 +497,15 @@ class SchedulerItem(SchedulerEvent, QGraphicsItemGroup):
         )
         op_item._update_cycle_paths()
 
-    def _redraw_from_start(self) -> None:
-        self.schedule.reset_y_locations()
-        self.schedule.sort_y_locations_on_start_times()
+    def reorder(
+        self, *, shorter_connections: bool = False, pack_rows: bool = False
+    ) -> None:
+        """Reorder operation rows and redraw their signals."""
+        if shorter_connections:
+            self.schedule.sort_y_locations_on_connections(pack_rows=pack_rows)
+        else:
+            self.schedule.reset_y_locations()
+            self.schedule.sort_y_locations_on_start_times(pack_rows=pack_rows)
         self._compact_y_locations()
         for graph_id in self._operation_items:
             self._set_position(graph_id)
