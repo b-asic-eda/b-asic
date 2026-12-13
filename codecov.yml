@@ -1,0 +1,7 @@
+# Two Linux coverage matrix jobs and three VHDL jobs (YAVS, NVC, GHDL).
+codecov:
+  notify:
+    after_n_builds: 5
+
+comment:
+  after_n_builds: 5
