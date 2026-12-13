@@ -887,14 +887,14 @@ def test_view_io_latency(qtbot, sfg_simple_filter):
 
     widget.action_view_io_latency.trigger()
 
-    assert widget._io_latency_window is not None
-    table = widget._io_latency_window.table
+    assert "io-latency" in widget._panels
+    table = widget._panels["io-latency"].widget().table
     assert table.horizontalHeaderItem(0).text() == "OUT"
     assert table.verticalHeaderItem(0).text() == "IN"
     assert table.item(0, 0).text() == "9"
 
     widget.close_schedule()
-    assert widget._io_latency_window is None
+    assert "io-latency" not in widget._panels
 
 
 def test_io_latency_shortcut(qtbot, sfg_simple_filter):
@@ -908,13 +908,13 @@ def test_io_latency_shortcut(qtbot, sfg_simple_filter):
     qtbot.waitActive(widget)
 
     qtbot.keyClick(widget, Qt.Key.Key_L, Qt.KeyboardModifier.ControlModifier)
-    assert widget._io_latency_window is None
+    assert "io-latency" not in widget._panels
 
     widget.open(Schedule(sfg_simple_filter, ASAPScheduler()))
     QApplication.processEvents()
     qtbot.keyClick(widget, Qt.Key.Key_L, Qt.KeyboardModifier.ControlModifier)
-    assert widget._io_latency_window is not None
-    assert widget._io_latency_window.isVisible()
+    assert "io-latency" in widget._panels
+    assert widget._panels["io-latency"].widget().isVisible()
 
 
 def test_plot_schedule_shortcut(qtbot, monkeypatch, sfg_simple_filter):
@@ -922,10 +922,10 @@ def test_plot_schedule_shortcut(qtbot, monkeypatch, sfg_simple_filter):
     sfg_simple_filter.set_latency_of_type_name(ConstantMultiplication.type_name(), 4)
     plotted = []
 
-    def record_plot(schedule):
+    def record_plot(schedule, axes):
         plotted.append(schedule)
 
-    monkeypatch.setattr(Schedule, "show", record_plot)
+    monkeypatch.setattr(Schedule, "plot", record_plot)
     widget = ScheduleMainWindow()
     qtbot.addWidget(widget)
     widget.show()
@@ -1072,7 +1072,7 @@ def test_view_io_latency_uses_and_refreshes_operation_names(qtbot):
     widget.open(Schedule(SFG([source], [output])))
     widget.action_view_io_latency.trigger()
 
-    table = widget._io_latency_window.table
+    table = widget._panels["io-latency"].widget().table
     assert table.verticalHeaderItem(0).text() == "A[0,0]"
     assert table.horizontalHeaderItem(0).text() == "result"
     widget.schedule._sfg.find_by_id("in0").name = "A[0,1]"
@@ -1244,7 +1244,7 @@ def test_undo_redo_drag_and_shortcuts(qtbot):
     qtbot.waitActive(widget)
     widget.open(schedule)
     widget.action_view_io_latency.trigger()
-    latency_window = widget._io_latency_window
+    latency_window = widget._panels["io-latency"].widget()
     graph = widget._graph
     item = graph._operation_items["cmul0"]
     viewport = widget.view.viewport()
@@ -1263,14 +1263,14 @@ def test_undo_redo_drag_and_shortcuts(qtbot):
     assert widget.actionUndo.shortcut() == QKeySequence("Ctrl+Z")
     widget.actionUndo.trigger()
     assert widget.schedule.start_times["cmul0"] == 0
-    assert widget._io_latency_window is latency_window
+    assert widget._panels["io-latency"].widget() is latency_window
     assert widget._graph._operation_items["cmul0"].x() == pytest.approx(
         widget._graph._x_axis_indent
     )
     assert QKeySequence("Ctrl+Shift+Z") in widget.actionRedo.shortcuts()
     widget.actionRedo.trigger()
     assert widget.schedule.start_times["cmul0"] == 1
-    assert widget._io_latency_window is latency_window
+    assert widget._panels["io-latency"].widget() is latency_window
     widget.actionUndo.trigger()
     widget._graph._operation_items["cmul0"]._move_asap()
     assert widget.actionRedo.isEnabled()
@@ -2155,12 +2155,12 @@ def test_execution_time_plot_font(qtbot, secondorder_iir_schedule):
     qtbot.addWidget(widget)
     widget.open(secondorder_iir_schedule)
     widget._show_execution_times_for_variables()
-    axes = widget._execution_time_for_variables.axes
+    axes = widget._panels["variables"].widget().axes
     assert axes.xaxis.label.get_fontfamily() == ["DejaVu Serif"]
     assert all(text.get_fontfamily() == ["DejaVu Serif"] for text in axes.texts)
-    widget._update_execution_times_for_variables()
+    widget._schedule_changed()
     assert axes.xaxis.label.get_fontfamily() == ["DejaVu Serif"]
-    widget._execution_time_for_variables.close()
+    widget._panels["variables"].toggleView(False)
     widget.exit_app()
 
 

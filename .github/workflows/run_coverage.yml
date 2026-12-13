@@ -39,7 +39,7 @@ jobs:
           python -m pip install gcovr ninja "meson-python>=0.16" "setuptools_scm>=8.1" \
             "numpy>=2" "scipy>=1.9" "qtpy>=2" "graphviz>=0.21" "matplotlib>=3.11" "networkx>=3" \
             "pulp[highs]>=4.2" "cpmpy>=1.1" "ortools>=9.15,<9.16" "highspy>=1.12,<1.13" \
-            qtawesome natsort "apytypes>=0.5" PyQt6 \
+            qtawesome natsort "apytypes>=0.5" PyQt6 "PyQt6Ads>=5.1" \
             lxml "pyEDAA.IPXACT>=0.6.6" pytest pytest-cov pytest-qt pytest-timeout pytest-xvfb pytest-xdist sympy
       - name: Install optional dependencies
         if: matrix.optional-dependencies

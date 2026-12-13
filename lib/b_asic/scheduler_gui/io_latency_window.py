@@ -7,32 +7,21 @@ from qtpy.QtCore import Qt
 from qtpy.QtWidgets import (
     QAbstractItemView,
     QAbstractScrollArea,
-    QDialog,
     QHeaderView,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
+    QWidget,
 )
 
 from b_asic.graph_component import GraphID
 
 
-class IOLatencyWindow(QDialog):
+class IOLatencyWindow(QWidget):
     """Display the calculated latency between input/output pairs."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.setWindowTitle("I/O latency")
-        self.setWindowFlags(
-            Qt.WindowType.Window
-            | Qt.WindowType.WindowSystemMenuHint
-            | Qt.WindowType.WindowTitleHint
-            | Qt.WindowType.WindowCloseButtonHint
-            | Qt.WindowType.WindowMinimizeButtonHint
-            | Qt.WindowType.WindowMaximizeButtonHint
-        )
-
         self._table = QTableWidget(self)
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -46,6 +35,15 @@ class IOLatencyWindow(QDialog):
 
         layout = QVBoxLayout(self)
         layout.addWidget(self._table)
+
+    def refresh(self, schedule) -> None:
+        """Show the current schedule's I/O latencies and operation names."""
+        names = {
+            operation.graph_id: operation.name
+            for operation in schedule.sfg.operations
+            if operation.name
+        }
+        self.set_io_latency(schedule.get_io_latency(), names)
 
     @property
     def table(self) -> QTableWidget:

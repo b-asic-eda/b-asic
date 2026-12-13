@@ -56,8 +56,8 @@ classifiers = [
 dynamic = ["version"]
 
 [project.optional-dependencies]
-pyqt6 = ["PyQt6"]
-pyside6 = ["PySide6>=6.10"]
+pyqt6 = ["PyQt6", "PyQt6Ads>=5.1"]
+pyside6 = ["PySide6>=6.10", "PySide6-QtAds>=5.1"]
 llvm = ["llvmlite>=0.46"]
 symbolic = ["sympy"]
 test = [
