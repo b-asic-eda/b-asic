@@ -130,23 +130,30 @@ class SchedulerItem(SchedulerEvent, QGraphicsItemGroup):
         pos : float
             The x-position to check.
         """
-        if self.schedule is None:
-            raise ValueError("No schedule installed.")
-        new_start_time, move_time = self._operation_move(item, pos)
-        slacks = self.schedule.slacks(item.graph_id)
-        if not -slacks[0] <= move_time <= slacks[1]:
-            return False
-        if self.schedule.cyclic:
-            if new_start_time < -1:
-                # Moving one position before left edge => wrap
-                return False
-        else:
-            if new_start_time < 0:
-                return False
-            if new_start_time + item.operation.latency > self.schedule.schedule_time:
-                return False
+        earliest, latest = self._component_start_bounds(item)
+        return earliest <= round(pos - self._x_axis_indent) <= latest
 
-        return True
+    def _component_start_bounds(self, item: OperationItem) -> tuple[int, int]:
+        """Return the inclusive range of permitted displayed start times."""
+        origin = self._display_start_time(item.graph_id)
+        backward, forward = self.schedule.slacks(item.graph_id)
+        earliest, latest = origin - backward, origin + forward
+        if self.schedule.cyclic:
+            # One position before the left edge allows wrapping.
+            return max(-1, earliest), latest
+        return max(0, earliest), min(
+            latest, self.schedule.schedule_time - item.operation.latency
+        )
+
+    def _clamp_component_steps(self, item: OperationItem, steps: int) -> int:
+        """Intersect the cursor movement with the legal range, without scanning slots."""
+        current = round(item.x() - self._x_axis_indent)
+        earliest, latest = self._component_start_bounds(item)
+        low = max(earliest - current, min(0, steps))
+        high = min(latest - current, max(0, steps))
+        if low > high:
+            return 0
+        return high if steps > 0 else low
 
     def _operation_move(
         self, item: OperationItem, pos: float | None = None

@@ -54,7 +54,7 @@ class SchedulerEvent:
         super().__init__(parent=parent)
         self._signals = self.Signals()
 
-    def is_component_valid_pos(self, item: OperationItem, pos: float) -> bool:
+    def _clamp_component_steps(self, item: OperationItem, steps: int) -> int:
         raise NotImplementedError
 
     def is_valid_delta_time(self, delta_time: int) -> bool:
@@ -144,26 +144,32 @@ class SchedulerEvent:
     #################################
 
     @staticmethod
+    def _snap_steps(delta: float) -> int:
+        return round(delta) if abs(delta) > 0.505 else 0
+
+    @staticmethod
     def _drag_delta(delta: float, is_valid: Callable[[int], bool]) -> int:
         """Snap a cursor movement and stop at the nearest permitted position."""
-        steps = round(delta) if abs(delta) > 0.505 else 0
+        steps = SchedulerEvent._snap_steps(delta)
         direction = 1 if steps > 0 else -1
         while steps and not is_valid(steps):
             steps -= direction
         return steps
 
     def operation_mouseMoveEvent(self, event: QGraphicsSceneMouseEvent) -> None:
-        """
-        Set the position of the graphical element in the graphic scene.
-
-        This translates coordinates of the cursor within the graphic element in the
-        coordinate system of the parent object.
-        """
+        """Preview the operation and its wires at the snapped cursor position."""
         item: OperationItem = self.scene().mouseGrabberItem()
-        delta = item.mapToParent(event.pos()) - self._current_pos
-        dx = self._drag_delta(
-            delta.x(), lambda steps: self.is_component_valid_pos(item, item.x() + steps)
-        )
+        if self._move_operation_to_cursor(item, event):
+            self._redraw_lines(item)
+
+    def _move_operation_to_cursor(
+        self, item: OperationItem, event: QGraphicsSceneMouseEvent
+    ) -> bool:
+        # Use the scheduler's coordinates, not the moving item's local origin.
+        delta = self.mapFromScene(event.scenePos()) - self._current_pos
+        dx = self._snap_steps(delta.x())
+        if dx:
+            dx = self._clamp_component_steps(item, dx)
         row_height = OPERATION_GAP + OPERATION_HEIGHT
         dy = round(2 * delta.y() / row_height) / 2
         current_row = self._schedule.get_y_location(item.graph_id)
@@ -174,7 +180,8 @@ class SchedulerEvent:
             item.setPos(item.pos() + movement)
             self._current_pos += movement
             self._schedule.set_y_location(item.graph_id, current_row + dy)
-            self._redraw_lines(item)
+            return True
+        return False
 
     def operation_mousePressEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         """
@@ -192,7 +199,7 @@ class SchedulerEvent:
                 item.operation.graph_id
             )
             self._signals.component_selected.emit(item.graph_id)
-            self._current_pos = item.mapToParent(event.pos())
+            self._current_pos = self.mapFromScene(event.scenePos())
             self.set_item_active(item)
             event.accept()
         else:  # Right-button
@@ -205,6 +212,8 @@ class SchedulerEvent:
             return
 
         item: OperationItem = self.scene().mouseGrabberItem()
+        # A fast drag can deliver a release beyond the last move event.
+        self._move_operation_to_cursor(item, event)
         self.set_new_start_time(item)
         self.set_item_inactive(item)
         pos_y = self._schedule.get_y_location(item.operation.graph_id)

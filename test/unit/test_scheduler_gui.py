@@ -717,6 +717,48 @@ def test_drag_above_top_inserts_at_row_zero(qtbot, drag_view):
     )
 
 
+def test_operation_drop_uses_release_position(qtbot, drag_view):
+    graph, view = drag_view
+    item = graph._operation_items["cmul0"]
+    start = view.mapFromScene(
+        item._label_item.mapToScene(item._label_item.boundingRect().center())
+    )
+    qtbot.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=start)
+    for steps in (2, 1):
+        _mouse_move_with_left_button(view, start + QPoint(75 * steps, 0))
+        assert item.x() == pytest.approx(graph._x_axis_indent + 3 + steps)
+    # The last move delivered to the scene is not necessarily at the drop point.
+    qtbot.mouseRelease(
+        view.viewport(), Qt.MouseButton.LeftButton, pos=start + QPoint(225, 0)
+    )
+    assert graph.schedule.start_times[item.graph_id] == 6
+
+
+def test_drag_past_slack_limit_does_not_scan_time_slots(qtbot, drag_view, monkeypatch):
+    graph, view = drag_view
+    item = graph._operation_items["cmul0"]
+    start = view.mapFromScene(
+        item._label_item.mapToScene(item._label_item.boundingRect().center())
+    )
+    qtbot.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=start)
+    _mouse_move_with_left_button(view, start + QPoint(300, 0))
+    # Already at the forward limit; a larger overshoot should need at most one check.
+    calls = 0
+    slacks = graph.schedule.slacks
+
+    def count_slacks(graph_id):
+        nonlocal calls
+        calls += 1
+        return slacks(graph_id)
+
+    monkeypatch.setattr(graph.schedule, "slacks", count_slacks)
+    end = start + QPoint(7500, 0)
+    _mouse_move_with_left_button(view, end)
+    assert calls <= 1
+    qtbot.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=end)
+    assert graph.schedule.start_times[item.graph_id] == 7
+
+
 @pytest.mark.parametrize(("dx", "expected_time"), [(-5, 8), (-2, 8), (3, 13)])
 def test_fast_timeline_drag_stops_at_minimum_time(qtbot, drag_view, dx, expected_time):
     graph, view = drag_view
