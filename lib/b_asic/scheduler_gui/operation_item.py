@@ -478,13 +478,15 @@ class OperationItem(QGraphicsItemGroup):
         )
         latency_path = self._create_path(latency)
         self._latency_path = latency_path
-        self._latency_item = QGraphicsPathItem(latency_path)
+        # addToGroup preserves scene coordinates. Parent new graphics here so
+        # their coordinates stay local even when refreshing a positioned operation.
+        self._latency_item = QGraphicsPathItem(latency_path, self)
         self._latency_item.setPen(latency_outline_pen)
 
         if execution_time:
             execution_time_path = self._create_path(execution_time)
             self._execution_time_path = execution_time_path
-            self._execution_time_item = QGraphicsPathItem(execution_time_path)
+            self._execution_time_item = QGraphicsPathItem(execution_time_path, self)
             self._execution_time_item.setPen(execution_time_pen)
             self._execution_time_item.setBrush(QBrush())
 
@@ -497,7 +499,7 @@ class OperationItem(QGraphicsItemGroup):
                 pos = QPointF(x, y * self._height)
                 key = f"{prefix}{i}"
                 new_port = QGraphicsEllipseItem(
-                    -port_size / 2, -port_size / 2, port_size, port_size
+                    -port_size / 2, -port_size / 2, port_size, port_size, self
                 )
                 new_port.setPen(self._port_outline_pen)
                 new_port.setBrush(self._port_filling_brush)
@@ -512,7 +514,7 @@ class OperationItem(QGraphicsItemGroup):
                     marker = QGraphicsPathItem(marker_path, new_port)
                     marker.setPen(self._port_outline_pen)
                 # Add port numbers
-                port_item = QGraphicsSimpleTextItem(str(i))
+                port_item = QGraphicsSimpleTextItem(str(i), self)
                 port_item.setScale(port_item.scale() / self._scale)
                 port_item.setBrush(current_theme().text)
                 self._ports[key] = {"pos": pos, "item": new_port, "number": port_item}
@@ -521,7 +523,7 @@ class OperationItem(QGraphicsItemGroup):
         create_ports(output_coordinates, "out")
 
         # op-id/label
-        self._label_item = QGraphicsSimpleTextItem(self._operation.graph_id)
+        self._label_item = QGraphicsSimpleTextItem(self._operation.graph_id, self)
         self._label_item.setBrush(
             FONT.color if FONT.changed else QColor(current_theme().text)
         )

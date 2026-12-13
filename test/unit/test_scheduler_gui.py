@@ -1814,7 +1814,25 @@ def test_internal_edits_preserve_schedule_and_items(qtbot, action):
         )
 
 
+def _assert_resolution_geometry_matches_fresh_view(qtbot, widget):
+    fresh = ScheduleMainWindow()
+    qtbot.addWidget(fresh)
+    fresh.open(widget.schedule)
+    actual = widget._graph._operation_items["add0"]
+    expected = fresh._graph._operation_items["add0"]
+    for drawn, reference in (
+        (actual._latency_item, expected._latency_item),
+        (actual._execution_time_item, expected._execution_time_item),
+    ):
+        assert drawn.mapToScene(drawn.path()) == reference.mapToScene(reference.path())
+    assert actual._label_item.scenePos() == expected._label_item.scenePos()
+    for key, port in actual._ports.items():
+        assert port["item"].scenePos() == expected._ports[key]["item"].scenePos()
+        assert port["number"].scenePos() == expected._ports[key]["number"].scenePos()
+
+
 def test_increase_time_resolution(qtbot, monkeypatch, sfg_simple_filter):
+    sfg_simple_filter.set_execution_time_of_type_name(Addition.type_name(), 2)
     sfg_simple_filter.set_latency_of_type_name(Addition.type_name(), 5)
     sfg_simple_filter.set_latency_of_type_name(ConstantMultiplication.type_name(), 4)
     schedule = Schedule(sfg_simple_filter, ASAPScheduler())
@@ -1837,6 +1855,7 @@ def test_increase_time_resolution(qtbot, monkeypatch, sfg_simple_filter):
     widget._increase_time_resolution()
 
     assert gui_schedule.schedule_time == original_schedule_time * 2
+    _assert_resolution_geometry_matches_fresh_view(qtbot, widget)
     assert widget.schedule is gui_schedule
     assert widget._graph is graph
     assert graph._operation_items["cmul0"] is operation
@@ -1900,6 +1919,7 @@ def test_tick_labels_follow_view_zoom(qtbot):
 
 
 def test_decrease_time_resolution(qtbot, monkeypatch, sfg_simple_filter):
+    sfg_simple_filter.set_execution_time_of_type_name(Addition.type_name(), 2)
     sfg_simple_filter.set_latency_of_type_name(Addition.type_name(), 5)
     sfg_simple_filter.set_latency_of_type_name(ConstantMultiplication.type_name(), 4)
     schedule = Schedule(sfg_simple_filter, ASAPScheduler())
@@ -1925,6 +1945,7 @@ def test_decrease_time_resolution(qtbot, monkeypatch, sfg_simple_filter):
     widget._decrease_time_resolution()
 
     assert gui_schedule.schedule_time * 2 == increased_schedule_time
+    _assert_resolution_geometry_matches_fresh_view(qtbot, widget)
     assert widget.schedule is gui_schedule
     assert widget._graph is graph
     assert graph._operation_items["cmul0"] is operation
