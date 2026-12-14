@@ -10,10 +10,12 @@ import tempfile
 from collections import defaultdict
 from collections.abc import Sequence
 from copy import copy, deepcopy
+from math import gcd, isqrt
 from statistics import median
 from typing import cast
 
 import matplotlib.pyplot as plt
+import networkx as nx
 import numpy as np
 from graphviz.backend.viewing import view as _view
 from matplotlib.axes import Axes
@@ -356,23 +358,12 @@ class Schedule:
         """
         if graph_id not in self._start_times:
             raise ValueError(f"No operation with graph_id {graph_id!r} in schedule")
-        output_slacks = self._forward_slacks(graph_id)
-        return cast(
-            int,
-            min(
-                sum(
-                    (
-                        [
-                            slack
-                            for signal, slack in signal_slacks.items()
-                            if not isinstance(signal.destination_operation, Sink)
-                        ]
-                        for signal_slacks in output_slacks.values()
-                    ),
-                    [sys.maxsize],
-                )
-            ),
-        )
+        minimum = sys.maxsize
+        for signal_slacks in self._forward_slacks(graph_id).values():
+            for signal, slack in signal_slacks.items():
+                if not isinstance(signal.destination_operation, Sink):
+                    minimum = min(minimum, slack)
+        return minimum
 
     def _forward_slacks(
         self, graph_id: GraphID
@@ -427,23 +418,12 @@ class Schedule:
         """
         if graph_id not in self._start_times:
             raise ValueError(f"No operation with graph_id {graph_id!r} in schedule")
-        input_slacks = self._backward_slacks(graph_id)
-        return cast(
-            int,
-            min(
-                sum(
-                    (
-                        [
-                            slack
-                            for signal, slack in signal_slacks.items()
-                            if not isinstance(signal.source_operation, DontCare)
-                        ]
-                        for signal_slacks in input_slacks.values()
-                    ),
-                    [sys.maxsize],
-                )
-            ),
-        )
+        minimum = sys.maxsize
+        for signal_slacks in self._backward_slacks(graph_id).values():
+            for signal, slack in signal_slacks.items():
+                if not isinstance(signal.source_operation, DontCare):
+                    minimum = min(minimum, slack)
+        return minimum
 
     def _backward_slacks(self, graph_id: GraphID) -> dict[InputPort, dict[Signal, int]]:
         ret = {}
@@ -777,16 +757,17 @@ class Schedule:
 
     def get_possible_time_resolution_decrements(self) -> list[int]:
         """Return a list with possible factors to reduce time resolution."""
-        vals = self._get_all_times()
-        max_loop = min(val for val in vals if val)
-        ret = [1]
-        if max_loop >= 2:
-            ret.extend(
-                candidate
-                for candidate in range(2, max_loop + 1)
-                if not any(val % candidate for val in vals)
-            )
-        return ret
+        times = self._get_all_times()
+        if any(time < 0 for time in times):
+            return [1]
+        common = gcd(*times)
+        if not common:
+            raise ValueError("Cannot determine resolution factors from all-zero times")
+        factors = set()
+        for divisor in range(1, isqrt(common) + 1):
+            if common % divisor == 0:
+                factors.update((divisor, common // divisor))
+        return sorted(factors)
 
     def decrease_time_resolution(self, factor: int) -> "Schedule":
         """
@@ -1353,29 +1334,28 @@ class Schedule:
             del self._laps[delay_input_id]
             delay_list = self._sfg.find_by_type(Delay)
 
+    def _signal_delay_count(self, signal: Signal) -> int:
+        """Count whole laps, including a delay when the producing port wraps."""
+        if signal.graph_id not in self._laps:
+            return 0
+        source = cast(OutputPort, signal.source)
+        end = self._start_times[source.operation.graph_id] + cast(
+            int, source.latency_offset
+        )
+        return max(0, self._laps[signal.graph_id] + (end > self._schedule_time))
+
     def _reintroduce_delays(self) -> SFG:
         """
         Reintroduce delay elements to each signal according to the ``_laps`` variable.
         """
         new_sfg = self._sfg()
         destination_laps = []
-        for signal_id, lap in self._laps.items():
-            port = new_sfg.find_by_id(signal_id).destination
-
-            # if an operation lies across the scheduling time, place a delay after it
-            source_port = port.signals[0].source
-            source_op = source_port.operation
-            source_port_start_time = self._start_times[source_op.graph_id]
-            source_port_latency_offset = source_op.latency_offsets[
-                f"out{source_port.index}"
-            ]
-            if (
-                source_port_start_time + source_port_latency_offset
-                > self._schedule_time
-            ):
-                lap += 1
-
-            destination_laps.append((port.operation.graph_id, port.index, lap))
+        for signal_id in self._laps:
+            signal = cast(Signal, self._sfg.find_by_id(signal_id))
+            port = cast(InputPort, signal.destination)
+            destination_laps.append(
+                (port.operation.graph_id, port.index, self._signal_delay_count(signal))
+            )
 
         for op, port, lap in destination_laps:
             for _ in range(lap):
@@ -1463,38 +1443,35 @@ class Schedule:
             Mapping of latency from each :class:`~b_asic.special_operations.Input`
             to each :class:`~b_asic.special_operations.Output`, as a dict of dicts.
         """
-        sfg = self.sfg
-        inputs = [op for op in sfg.operations if isinstance(op, Input)]
-        outputs = [op for op in sfg.operations if isinstance(op, Output)]
+        # Parallel signals can have different delay counts (e.g. two inputs
+        # of the same adder). Dijkstra uses the cheapest parallel edge.
+        graph = nx.MultiDiGraph()
+        graph.add_nodes_from(self._start_times)
+        for op in self._sfg.operations:
+            for signal in op.output_signals:
+                destination = cast(InputPort, signal.destination)
+                graph.add_edge(
+                    op.graph_id,
+                    destination.operation.graph_id,
+                    weight=self._signal_delay_count(signal) + isinstance(op, Delay),
+                )
 
+        outputs = [op.graph_id for op in self._sfg.operations if isinstance(op, Output)]
         result: dict[GraphID, dict[GraphID, int]] = {}
-
-        for out_op in outputs:
-            best: dict[GraphID, int] = {}
-            from collections import deque  # noqa: PLC0415
-
-            queue: deque[tuple] = deque([(out_op, 0)])
-            while queue:
-                op, d = queue.popleft()
-                if best.get(op.graph_id, float("inf")) <= d:
-                    continue
-                best[op.graph_id] = d
-                if isinstance(op, Input):
-                    continue
-                for in_port in op.inputs:
-                    for signal in in_port.signals:
-                        src = signal.source.operation
-                        queue.append((src, d + (1 if isinstance(src, Delay) else 0)))
-
-            out_start = self._start_times[out_op.graph_id]
-            for in_op in inputs:
-                if in_op.graph_id in best:
-                    in_start = self._start_times[in_op.graph_id]
-                    latency = best[in_op.graph_id] * self._schedule_time + (
-                        out_start - in_start
-                    )
-                    result.setdefault(in_op.graph_id, {})[out_op.graph_id] = latency
-
+        for op in self._sfg.operations:
+            if not isinstance(op, Input):
+                continue
+            distances = nx.single_source_dijkstra_path_length(graph, op.graph_id)
+            start = self._start_times[op.graph_id]
+            latencies = {
+                out: distances[out] * self._schedule_time
+                + self._start_times[out]
+                - start
+                for out in outputs
+                if out in distances
+            }
+            if latencies:
+                result[op.graph_id] = latencies
         return result
 
     def _get_y_plot_location(

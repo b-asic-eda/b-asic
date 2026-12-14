@@ -1589,6 +1589,31 @@ class TestYLocations:
 
 
 class TestGetIoLatency:
+    @pytest.mark.parametrize(("start", "latency"), [(2, 4), (3, 5)])
+    def test_producing_port_at_or_across_boundary(self, start, latency):
+        source = Input()
+        product = ConstantMultiplication(2, source, latency=2)
+        sfg = SFG([source], [Output(product)])
+        schedule = Schedule(
+            sfg,
+            cyclic=True,
+            schedule_time=4,
+            start_times={
+                "in0": 0,
+                "cmul0": start,
+                "out0": latency if latency == 4 else 1,
+            },
+            laps={},
+        )
+        assert schedule.get_io_latency() == {"in0": {"out0": latency}}
+
+    def test_parallel_signals_use_shortest_delay(self):
+        source = Input()
+        total = Addition(Delay(Delay(source)), Delay(source), latency=1)
+        schedule = Schedule(SFG([source], [Output(total)]), schedule_time=4)
+        offset = schedule.start_times["out0"] - schedule.start_times["in0"]
+        assert schedule.get_io_latency() == {"in0": {"out0": 4 + offset}}
+
     def test_simple_filter(self, sfg_simple_filter):
         sfg_simple_filter.set_latency_of_type_name(Addition.type_name(), 5)
         sfg_simple_filter.set_latency_of_type_name(
