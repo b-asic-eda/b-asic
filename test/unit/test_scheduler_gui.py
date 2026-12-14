@@ -32,6 +32,27 @@ except ImportError:
     pytestmark = pytest.mark.skip("Qt not setup")
 
 
+def test_multi_period_ghosts_show_full_signal_lifetime(qtbot):
+    source = Input()
+    schedule = Schedule(
+        SFG([source], [Output(source)]),
+        cyclic=True,
+        schedule_time=4,
+        start_times={"in0": 1, "out0": 2},
+        laps={"s0": 3},
+    )
+    graph = SchedulerItem(schedule)
+    producer = graph._operation_items["in0"]
+    consumer = graph._operation_items["out0"]
+    for selected, expected_x in (
+        (producer, consumer.x() + 12),
+        (consumer, producer.x() - 12),
+    ):
+        graph.set_item_active(selected)
+        assert graph._wrap_ghosts[0].x() == pytest.approx(expected_x)
+        graph.set_item_inactive(selected)
+
+
 def _mouse_move_with_left_button(view, pos):
     viewport = view.viewport()
     QApplication.sendEvent(

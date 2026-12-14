@@ -346,18 +346,23 @@ class SchedulerItem(SchedulerEvent, QGraphicsItemGroup):
                 continue
             outgoing = signal._src_operation is item
             other = signal._dest_operation if outgoing else signal._src_operation
-            offset = period if outgoing else -period
             port_key = signal._dest_key if outgoing else signal._src_key
             selected_port_key = signal._src_key if outgoing else signal._dest_key
             raw_endpoint = raw_start + item._ports[selected_port_key]["pos"].x()
+            other_start = other.x() - self._x_axis_indent
+            other_endpoint = other_start + other._ports[port_key]["pos"].x()
+            # Place the neighbor in the cycle that preserves the full signal
+            # lifetime, using unwrapped port positions even during a drag.
+            lifetime = signal._lifetime if outgoing else -signal._lifetime
+            cycles = round((raw_endpoint + lifetime - other_endpoint) / period)
             operation_crossed = raw_endpoint < 0 or raw_endpoint > period
-            if not signal._wraps and not operation_crossed:
+            if not cycles and not signal._wraps and not operation_crossed:
                 continue
 
             # Use the canonical, unwrapped body and port coordinates. Current
             # display fragments can represent another cycle after prior movement.
             body = QGraphicsPathItem(other._latency_path, self)
-            body.setPos(other.x() + offset, other.y())
+            body.setPos(other.x() + cycles * period, other.y())
             fill = QColor(colors.selection)
             fill.setAlpha(55)
             body.setBrush(QBrush(fill))
@@ -386,7 +391,7 @@ class SchedulerItem(SchedulerEvent, QGraphicsItemGroup):
 
             connector = QGraphicsPathItem(self)
             ghost_endpoint = ghost_port.mapToItem(self, ghost_port.rect().center())
-            if operation_crossed:
+            if operation_crossed or not signal._wraps:
                 endpoint = item.mapToItem(self, item._ports[selected_port_key]["pos"])
             else:
                 endpoint = signal._wrap_end if outgoing else signal._wrap_start
