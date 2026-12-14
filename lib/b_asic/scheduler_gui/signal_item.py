@@ -89,12 +89,12 @@ class SignalItem(QGraphicsPathItem):
         # Boundary aliases (an input at T drawn at 0, or an output at 0 drawn
         # at T) change the displayed lap count. Preserve the signal's lifetime
         # rather than using the stored laps with different endpoint coordinates.
-        lifetime = schedule._input_slacks(self._signal.destination)[self._signal]
+        self._lifetime = schedule._input_slacks(self._signal.destination)[self._signal]
         displayed_gap = dest_x - source_x
         wraps = displayed_gap < -1e-9 or (
             schedule.cyclic
             and schedule.schedule_time > 0
-            and lifetime - displayed_gap >= schedule.schedule_time - 1e-9
+            and self._lifetime - displayed_gap >= schedule.schedule_time - 1e-9
         )
         self._wraps = wraps
         if wraps:
