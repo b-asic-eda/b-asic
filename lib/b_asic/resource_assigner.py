@@ -1501,9 +1501,7 @@ def _ilp_min_mux_multiport(
             problem += lpSum(indicators) <= 1
 
     connections = {}
-    witnesses = defaultdict(list)
     incoming = defaultdict(list)
-    use_count = 0
     for src, dst, src_port, dst_port in links:
         for physical_src, source_used in endpoint_options(src, src_port):
             for physical_dst, destination_used in endpoint_options(dst, dst_port):
@@ -1514,23 +1512,16 @@ def _ilp_min_mux_multiport(
                     )
                     connections[edge] = connection
                     incoming[physical_dst].append(connection)
-                witness = problem.add_variable(f"use_{use_count}", cat=LpBinary)
-                use_count += 1
-                problem += witness <= source_used
-                problem += witness <= destination_used
-                problem += witness >= source_used + destination_used - 1
-                witnesses[edge].append(witness)
-                problem += connections[edge] >= witness
-                if complete_start:
-                    witness.setInitialValue(
-                        int(value(source_used) == value(destination_used) == 1)
-                    )
-    for edge, connection in connections.items():
-        problem += connection <= lpSum(witnesses[edge])
-        if complete_start:
-            connection.setInitialValue(
-                int(any(value(witness) for witness in witnesses[edge]))
-            )
+                    if complete_start:
+                        connection.setInitialValue(0)
+                connection = connections[edge]
+                # The objective minimizes connections; only the lower bound is needed.
+                problem += connection >= source_used + destination_used - 1
+                if (
+                    complete_start
+                    and value(source_used) == value(destination_used) == 1
+                ):
+                    connection.setInitialValue(1)
     if max_mux_size is not None:
         for inputs in incoming.values():
             problem += lpSum(inputs) <= max_mux_size
@@ -1633,40 +1624,24 @@ def _ilp_min_mux(
     mem_to_pe_vars = _create_mem_to_pe_connection_variables(
         problem, max_mems, op_groups, max_pes, pe_in_cnt
     )
-    pe_to_pe_vars, pe_to_pe_vars_used = _create_pe_to_pe_connection_variables(
-        problem, op_groups, max_pes, pe_out_cnt, pe_in_cnt
+    pe_to_pe_vars = {}
+    relays = [var for var in mem_vars if isinstance(var.write_port, MemoryOutputPort)]
+    mem_to_mem_vars = (
+        _create_mem_to_mem_connection_variables(problem, max_mems) if relays else {}
     )
-    mem_to_mem_vars = _create_mem_to_mem_connection_variables(problem, max_mems)
 
-    problem += lpSum(
-        [
-            lpSum(
-                pe_to_mem_vars[src_pe_port][mem_idx]
-                for src_pe_port in pe_to_mem_vars
-                for mem_idx in pe_to_mem_vars[src_pe_port]
-            ),
-            lpSum(
-                var
-                for mem_idx in mem_to_pe_vars
-                for var in mem_to_pe_vars[mem_idx].values()
-            ),
-            lpSum(
-                var for dst_vars in pe_to_pe_vars.values() for var in dst_vars.values()
-            ),
-            lpSum(
-                mem_to_mem_vars[src][dst]
-                for src in range(max_mems)
-                for dst in range(max_mems)
-            ),
-        ]
-    )
+    writers = {}
+    for var in mem_vars:
+        port = var.write_port
+        if not isinstance(port, MemoryOutputPort):
+            writers.setdefault((port.operation.graph_id, port.index), var)
 
     log.info("Adding PE->Memory constraints")
     pe_to_mem_constraints = 0
     for op_type_name, op_group in op_groups.items():
         for pe_node in op_group:
             for src_port_idxs in range(pe_out_cnt[op_type_name]):
-                mem_node = _get_mem_node(pe_node, src_port_idxs, mem_vars)
+                mem_node = writers.get((pe_node.operation.graph_id, src_port_idxs))
                 if mem_node is None:
                     continue
                 log.debug(
@@ -1690,33 +1665,41 @@ def _ilp_min_mux(
 
     log.info("Adding Memory->PE constraints")
     mem_to_pe_constraints = 0
+    consumers = defaultdict(list)
+    for op_type_name, op_group in op_groups.items():
+        for pe_node in op_group:
+            for port in pe_node.operation.inputs:
+                source = port.connected_source
+                if source is not None:
+                    consumers[source.operation.graph_id, source.index].append(
+                        (op_type_name, pe_node, port.index)
+                    )
     for mem_node in mem_vars:
         if mem_node.execution_time == 0:
             continue
-        for op_type_name, op_group in op_groups.items():
-            pe_pairs = _get_pe_nodes(mem_node, list(op_group))
-            for pe_node, in_port_idx in pe_pairs:
-                if not any(mem_node.reads.get(p) for p in pe_node.operation.inputs):
-                    continue
-                log.debug(
-                    "  memory:%s -> %s:in%d", mem_node.name, pe_node.name, in_port_idx
-                )
-                for pe_idx in range(max_pes[op_type_name]):
-                    for mem_idx in range(max_mems):
-                        problem += (
-                            mem_to_pe_vars[mem_idx][(op_type_name, pe_idx, in_port_idx)]
-                            >= pe_x[op_type_name][pe_node][pe_idx]
-                            + mem_x[mem_node][mem_idx]
-                            - 1
-                        )
-                        mem_to_pe_constraints += 1
+        root = mem_node.root_write_port
+        for op_type_name, pe_node, in_port_idx in consumers[
+            root.operation.graph_id, root.index
+        ]:
+            if not any(mem_node.reads.get(p) for p in pe_node.operation.inputs):
+                continue
+            log.debug(
+                "  memory:%s -> %s:in%d", mem_node.name, pe_node.name, in_port_idx
+            )
+            for pe_idx in range(max_pes[op_type_name]):
+                for mem_idx in range(max_mems):
+                    problem += (
+                        mem_to_pe_vars[mem_idx][(op_type_name, pe_idx, in_port_idx)]
+                        >= pe_x[op_type_name][pe_node][pe_idx]
+                        + mem_x[mem_node][mem_idx]
+                        - 1
+                    )
+                    mem_to_pe_constraints += 1
     log.info("Total Memory->PE constraints: %d", mem_to_pe_constraints)
 
     log.info("Adding Memory->Memory constraints")
     mem_to_mem_constraints = 0
-    for var in mem_vars:
-        if not isinstance(var.write_port, MemoryOutputPort):
-            continue
+    for var in relays:
         source_var = var.write_port.source_variable
         for src_mem_idx in range(max_mems):
             for dst_mem_idx in range(max_mems):
@@ -1751,47 +1734,37 @@ def _ilp_min_mux(
                 dest_port.operation.graph_id,
                 dest_port.index,
             )
-            if max_pes[src_op_type] == 1 and max_pes[dst_op_type] == 1:
-                # problem += (pe_to_pe_vars[(src_op_type, 0, source_port.index)][(dst_op_type, 0, dest_port.index)] == 1)
-                pe_to_pe_vars[(src_op_type, 0, source_port.index)][
-                    (dst_op_type, 0, dest_port.index)
-                ].setInitialValue(1)
-                pe_to_pe_vars[(src_op_type, 0, source_port.index)][
-                    (dst_op_type, 0, dest_port.index)
-                ].fixValue()
-                pe_to_pe_vars_used[(src_op_type, 0, source_port.index)][
-                    (dst_op_type, 0, dest_port.index)
-                ] = True
-            else:
-                for src_pe_idx in range(max_pes[src_op_type]):
-                    for dst_pe_idx in range(max_pes[dst_op_type]):
-                        # If source op assigned to src_pe_idx AND dest op assigned to dst_pe_idx,
-                        # there must be a PE->PE connection between them
+            for src_pe_idx in range(max_pes[src_op_type]):
+                src = (src_op_type, src_pe_idx, source_port.index)
+                for dst_pe_idx in range(max_pes[dst_op_type]):
+                    dst = (dst_op_type, dst_pe_idx, dest_port.index)
+                    edge = src, dst
+                    if edge not in pe_to_pe_vars:
+                        pe_to_pe_vars[edge] = problem.add_variable(
+                            f"pe_to_pe_{src_op_type}_{src_pe_idx}_{source_port.index}_"
+                            f"{dst_op_type}_{dst_pe_idx}_{dest_port.index}",
+                            cat=LpBinary,
+                        )
+                    connection = pe_to_pe_vars[edge]
+                    if max_pes[src_op_type] == max_pes[dst_op_type] == 1:
+                        connection.setInitialValue(1)
+                        connection.fixValue()
+                    else:
                         problem += (
-                            pe_to_pe_vars[(src_op_type, src_pe_idx, source_port.index)][
-                                (dst_op_type, dst_pe_idx, dest_port.index)
-                            ]
+                            connection
                             >= pe_x[src_op_type][src_proc][src_pe_idx]
                             + pe_x[dst_op_type][dst_proc][dst_pe_idx]
                             - 1
                         )
-                        pe_to_pe_vars_used[
-                            (src_op_type, src_pe_idx, source_port.index)
-                        ][(dst_op_type, dst_pe_idx, dest_port.index)] = True
                         pe_to_pe_constraints += 1
     log.info("Total PE->PE constraints: %d", pe_to_pe_constraints)
 
-    for src_pe_port, dst_vars in pe_to_pe_vars_used.items():
-        for dst_pe_port, used in dst_vars.items():
-            if not used:
-                log.info(
-                    "PE->PE connection variable %s -> %s is not used in any constraint, fixing to 0",
-                    src_pe_port,
-                    dst_pe_port,
-                )
-                # If the connection variable is not used in any constraint, fix it to 0 to reduce the solution space
-                pe_to_pe_vars[src_pe_port][dst_pe_port].setInitialValue(0)
-                pe_to_pe_vars[src_pe_port][dst_pe_port].fixValue()
+    problem += lpSum(
+        var
+        for table in (pe_to_mem_vars, mem_to_pe_vars, mem_to_mem_vars)
+        for row in table.values()
+        for var in row.values()
+    ) + lpSum(pe_to_pe_vars.values())
 
     # Optional constraints to limit maximum mux fan-in
     if max_mux_size is not None:
@@ -1804,36 +1777,20 @@ def _ilp_min_mux(
                     for pe_idx in range(max_pes[op_type_name])
                     for out_port in range(pe_out_cnt[op_type_name])
                 )
-                + lpSum(mem_to_mem_vars[src][mem_idx] for src in range(max_mems))
+                + lpSum(row[mem_idx] for row in mem_to_mem_vars.values())
                 <= max_mux_size
             )
 
         # A PE input mux can be fed by memory outputs and/or direct PE outputs.
         # Use one shared fan-in bound across both source types.
-        for dst_op_type in op_groups:
-            for dst_pe_idx in range(max_pes[dst_op_type]):
-                for in_port in range(pe_in_cnt[dst_op_type]):
-                    problem += (
-                        lpSum(
-                            [
-                                *[
-                                    mem_to_pe_vars[mem_idx][
-                                        (dst_op_type, dst_pe_idx, in_port)
-                                    ]
-                                    for mem_idx in range(max_mems)
-                                ],
-                                *[
-                                    pe_to_pe_vars[(src_op_type, src_pe_idx, out_port)][
-                                        (dst_op_type, dst_pe_idx, in_port)
-                                    ]
-                                    for src_op_type in op_groups
-                                    for src_pe_idx in range(max_pes[src_op_type])
-                                    for out_port in range(pe_out_cnt[src_op_type])
-                                ],
-                            ]
-                        )
-                        <= max_mux_size
-                    )
+        incoming = defaultdict(list)
+        for (_, dst), connection in pe_to_pe_vars.items():
+            incoming[dst].append(connection)
+        for row in mem_to_pe_vars.values():
+            for dst, connection in row.items():
+                incoming[dst].append(connection)
+        for inputs in incoming.values():
+            problem += lpSum(inputs) <= max_mux_size
 
     log.info("Adding base PE assignment constraints")
     # Memory assignment constraints:
@@ -1929,8 +1886,6 @@ def _ilp_min_mux(
                 pe_x[op_type_name][proc][pe_idx].fixValue()
                 pe_c[op_type_name][pe_idx].setInitialValue(1)
                 pe_c[op_type_name][pe_idx].fixValue()
-            for pe_idx in range(1, max_pes[op_type_name]):
-                problem += pe_c[op_type_name][pe_idx] <= pe_c[op_type_name][pe_idx - 1]
 
     if pe_warm_start is not None or mem_warm_start is not None:
         _apply_warm_start(
@@ -1975,21 +1930,9 @@ def _ilp_min_mux(
         log.info("  memory%d -> %s%d:in%d", mem_idx, op_type_name, pe_idx, in_port)
 
     active_pe_to_pe = [
-        (src_op_type, src_pe_idx, out_port, dst_op_type, dst_pe_idx, in_port)
-        for src_op_type in op_groups
-        for src_pe_idx in range(max_pes[src_op_type])
-        for out_port in range(pe_out_cnt[src_op_type])
-        for dst_op_type in op_groups
-        for dst_pe_idx in range(max_pes[dst_op_type])
-        for in_port in range(pe_in_cnt[dst_op_type])
-        if round(
-            value(
-                pe_to_pe_vars[(src_op_type, src_pe_idx, out_port)][
-                    (dst_op_type, dst_pe_idx, in_port)
-                ]
-            )
-        )
-        == 1
+        (*src, *dst)
+        for (src, dst), connection in pe_to_pe_vars.items()
+        if round(value(connection)) == 1
     ]
     log.info("PE->PE connections: %d", len(active_pe_to_pe))
     for (
@@ -2044,45 +1987,10 @@ def _get_assignment_from_coloring(
         assignment[res_idx].add_process(process)
 
     if isinstance(x, _MemoryAssignment):
-        for res_idx, collection in assignment.items():
-            collection._memory_port_assignment = {
-                access: port
-                for access, port in x.ports.items()
-                if proc_res[access[0]] == res_idx
-            }
+        for access, port in x.ports.items():
+            assignment[proc_res[access[0]]]._memory_port_assignment[access] = port
 
     return assignment
-
-
-def _get_mem_node(
-    pe_node: Process, pe_port_index: int, mem_nodes: list[Process]
-) -> Process | None:
-    for mem_process in mem_nodes:
-        if isinstance(mem_process.write_port, MemoryOutputPort):
-            continue
-        if (
-            mem_process.write_port.operation.graph_id == pe_node.operation.graph_id
-            and mem_process.write_port.index == pe_port_index
-        ):
-            return mem_process
-    return None
-
-
-def _get_pe_nodes(
-    mem_node: Process, pe_nodes: list[Process]
-) -> list[tuple[Process, int]]:
-    root_port = mem_node.root_write_port
-    src_op = root_port.operation
-    src_port_index = root_port.index
-    return [
-        (pe_process, input_port.index)
-        for pe_process in pe_nodes
-        for input_port in pe_process.operation.inputs
-        if (
-            input_port.connected_source.operation.graph_id == src_op.graph_id
-            and input_port.connected_source.index == src_port_index
-        )
-    ]
 
 
 def _create_memory_variables(
@@ -2141,36 +2049,6 @@ def _create_mem_to_pe_connection_variables(
                         var_name, cat=LpBinary
                     )
     return mem_to_pe_vars
-
-
-def _create_pe_to_pe_connection_variables(
-    problem: LpProblem,
-    op_groups: dict[TypeName, ProcessCollection],
-    max_pes: dict[TypeName, int],
-    pe_output_count: dict[TypeName, int],
-    pe_input_count: dict[TypeName, int],
-) -> dict:
-    pe_to_pe_vars = {}
-    pe_to_pe_vars_used = {}
-    cnt = 0
-    for src_op_type_name in op_groups:
-        for src_pe_idx in range(max_pes[src_op_type_name]):
-            for out_port_idx in range(pe_output_count[src_op_type_name]):
-                src_pe_port = (src_op_type_name, src_pe_idx, out_port_idx)
-                pe_to_pe_vars[src_pe_port] = {}
-                pe_to_pe_vars_used[src_pe_port] = {}
-                for dst_op_type_name in op_groups:
-                    for dst_pe_idx in range(max_pes[dst_op_type_name]):
-                        for in_port_idx in range(pe_input_count[dst_op_type_name]):
-                            dst_pe_port = (dst_op_type_name, dst_pe_idx, in_port_idx)
-                            var_name = f"pe_to_pe_{src_op_type_name}_{src_pe_idx}_{out_port_idx}_{dst_op_type_name}_{dst_pe_idx}_{in_port_idx}"
-                            pe_to_pe_vars[src_pe_port][dst_pe_port] = (
-                                problem.add_variable(var_name, cat=LpBinary)
-                            )
-                            pe_to_pe_vars_used[src_pe_port][dst_pe_port] = False
-                            cnt += 1
-    log.info("PE->PE connection variables created: %d", cnt)
-    return pe_to_pe_vars, pe_to_pe_vars_used
 
 
 def _create_mem_to_mem_connection_variables(problem: LpProblem, max_mems: int) -> dict:

@@ -1256,11 +1256,11 @@ class ListScheduler(_AutomaticScheduler):
             prio_table = self._get_priority_table(ready)
             if not prio_table:
                 period = self._resource_period()
-                release = max(
-                    self._data_available_time(self._operations[op_id])
+                release_times = {
+                    op_id: self._data_available_time(self._operations[op_id])
                     for op_id in ready
-                )
-                if period and self._current_time >= release:
+                }
+                if period and self._current_time >= max(release_times.values()):
                     phase = self._current_time % period
                     if phase in idle_phases:
                         raise ValueError(
@@ -1269,7 +1269,7 @@ class ListScheduler(_AutomaticScheduler):
                     idle_phases.add(phase)
                 else:
                     idle_phases.clear()
-                self._current_time = self._next_scheduling_time(ready)
+                self._current_time = self._next_scheduling_time(release_times)
                 continue
 
             next_op_id = self._get_next_op_id(prio_table)
@@ -1314,12 +1314,11 @@ class ListScheduler(_AutomaticScheduler):
             )
         return available
 
-    def _next_scheduling_time(self, ready: set["GraphID"]) -> int:
+    def _next_scheduling_time(self, release_times: dict["GraphID", int]) -> int:
         """Advance to a data release, fixed output time, or resource release."""
         events = []
         available = []
-        for op_id in ready:
-            time = self._data_available_time(self._operations[op_id])
+        for op_id, time in release_times.items():
             if op_id in self._output_times:
                 time = max(time, self._output_times[op_id])
             if time > self._current_time:
@@ -1367,10 +1366,7 @@ class ListScheduler(_AutomaticScheduler):
                         for op_id, start in self._schedule.start_times.items()
                         for port in self._operations[op_id].outputs
                     ),
-                    *(
-                        self._data_available_time(self._operations[op_id])
-                        for op_id in ready
-                    ),
+                    *release_times.values(),
                 ],
                 default=0,
             )
@@ -1508,8 +1504,8 @@ class RecursiveListScheduler(ListScheduler):
             if isinstance(source_op, (Delay, DontCare)):
                 continue
             if (
-                source_op.graph_id in self._recursive_ops
-                and source_op.graph_id in self._remaining_ops
+                source_op.graph_id in self._recursive_ops_set
+                and source_op.graph_id in self._remaining_ops_set
             ):
                 return False
         return True
