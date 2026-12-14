@@ -6,13 +6,14 @@
 
 name: VHDL tests
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.number }}-${{ github.event.ref }}
+  group: hdl-tests-${{ github.workflow }}-${{ github.event.number }}-${{ github.event.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
 on:
+  workflow_call:
   push:
     branches: ["main"]
   pull_request:
