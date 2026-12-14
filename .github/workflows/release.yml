@@ -49,6 +49,18 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
 
+  unit-tests:
+    needs: source
+    uses: ./.github/workflows/tests.yml
+
+  hdl-tests:
+    needs: source
+    uses: ./.github/workflows/hdl-tests.yml
+
+  wheel-smoke-test:
+    needs: source
+    uses: ./.github/workflows/wheel-test.yml
+
   wheels:
     needs: source
     strategy:
@@ -85,7 +97,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: wheels
+    needs: [wheels, unit-tests, hdl-tests, wheel-smoke-test]
     runs-on: ubuntu-latest
     environment:
       name: pypi
