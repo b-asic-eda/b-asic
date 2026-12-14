@@ -520,4 +520,3 @@ class Ui_MainWindow(object):
         self.toolBar.setWindowTitle(QCoreApplication.translate("MainWindow", u"toolBar", None))
         pass
     # retranslateUi
-
