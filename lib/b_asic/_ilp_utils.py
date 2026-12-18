@@ -14,6 +14,10 @@ import b_asic.logger
 log = b_asic.logger.getLogger()
 
 
+class _ILPInfeasibleError(ValueError):
+    """The solver proved infeasibility, rather than stopping without a solution."""
+
+
 def _resolve_solver(
     solver: LpSolver | None = None,
     warm_start: bool = False,
@@ -85,6 +89,10 @@ def _solve_ilp_problem(
             "No feasible ILP solution was found before the solver stopped."
         )
 
+    if status == LpSolveStatus.Infeasible:
+        raise _ILPInfeasibleError(
+            "Solution could not be found via ILP, use another method."
+        )
     if status not in (LpSolveStatus.Optimal, LpSolveStatus.NotSolved):
         raise ValueError("Solution could not be found via ILP, use another method.")
 

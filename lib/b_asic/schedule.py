@@ -88,8 +88,9 @@ class Schedule:
     scheduler : :class:`~b_asic.scheduler.Scheduler`, optional
         The automatic scheduler to be used.
     schedule_time : int, optional
-        The schedule time. If not provided, it will be determined by the scheduling
-        algorithm.
+        The schedule time. With ``minimize_schedule_time=True`` on a CP or ILP
+        scheduler, this is an upper bound instead. If omitted, the scheduler
+        determines the time.
     cyclic : bool, default: False
         If the schedule is cyclic.
     start_times : dict, optional
