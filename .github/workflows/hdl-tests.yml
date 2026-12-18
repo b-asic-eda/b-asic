@@ -76,7 +76,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install vunit-yavs -r /dev/stdin <<< "$HDL_DEPENDENCIES"
+          python -m pip install vunit-yavs cocotbext-yavs -r /dev/stdin <<< "$HDL_DEPENDENCIES"
       - name: Install B-ASIC
         run: |
           git fetch --tags
