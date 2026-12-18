@@ -221,6 +221,7 @@ class SFGMainWindow(QMainWindow):
         self._ui.save_menu.triggered.connect(self.save_work)
         self._ui.save_menu.setIcon(get_icon("save"))
         self._ui.save_menu.setShortcut(QKeySequence("Ctrl+S"))
+        self._ui.export_svg.triggered.connect(self.export_svg)
         self._ui.load_menu.triggered.connect(self.load_work)
         self._ui.load_menu.setIcon(get_icon("open"))
         self._ui.load_menu.setShortcut(QKeySequence("Ctrl+O"))
@@ -440,6 +441,29 @@ class SFGMainWindow(QMainWindow):
 
         # Wait for input to dialog.
         self.sfg_widget.ok.connect(self._save_work)
+
+    def export_svg(self, event=None) -> None:
+        """Export the entire editor scene independently of the current view."""
+        if not self._drag_buttons:
+            self.update_statusbar("No operations to export")
+            return
+
+        filename, _ = QFileDialog.getSaveFileName(
+            self, "Export as SVG", "sfg.svg", "Scalable Vector Graphics (*.svg)"
+        )
+        if not filename:
+            return
+        if not filename.lower().endswith(".svg"):
+            filename += ".svg"
+
+        self._reroute_pending_arrows()
+        try:
+            self._scene.export_svg(filename)
+        except OSError as error:
+            self._logger.error("Failed to export SVG to %s: %s", filename, error)
+            self.update_statusbar(f"Failed to export SVG: {error}")
+            return
+        self.update_statusbar(f"Exported SVG to path: {filename}")
 
     def load_work(self, event=None) -> None:
         module, accepted = QFileDialog().getOpenFileName()
