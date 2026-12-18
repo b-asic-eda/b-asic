@@ -10,13 +10,14 @@ from abc import ABC, abstractmethod
 from collections import Counter, defaultdict
 from fractions import Fraction
 from functools import cmp_to_key
+from graphlib import TopologicalSorter
 from typing import TYPE_CHECKING, cast
 
 import pulp
 
 import b_asic.logger
-from b_asic._cp_utils import _solve_cp_problem
-from b_asic._ilp_utils import _solve_ilp_problem
+from b_asic._cp_utils import _CPInfeasibleError, _solve_cp_problem
+from b_asic._ilp_utils import _ILPInfeasibleError, _solve_ilp_problem
 from b_asic._scheduler_utils import (
     _Connection,
     _constant_start_candidates,
@@ -40,6 +41,35 @@ if TYPE_CHECKING:
 log = b_asic.logger.getLogger()
 
 PriorityTableType = list[tuple["GraphID", int, int, int, int]]
+
+
+def _normalize_max_resources(
+    max_resources: dict[str | type[Operation], int] | None,
+) -> dict[TypeName, int]:
+    """Accept the same PE limits in the list and optimization schedulers."""
+    if max_resources is None:
+        return {}
+    if not isinstance(max_resources, dict):
+        raise ValueError("Provided max_resources must be a dictionary.")
+    normalized: dict[TypeName, int] = {}
+    for key, value in max_resources.items():
+        if isinstance(key, type) and hasattr(key, "type_name"):
+            key = key.type_name()
+        if not isinstance(key, str):
+            raise ValueError(
+                "Provided max_resources keys must be strings or operation types."
+            )
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise ValueError("Provided max_resources values must be integers.")
+        if value <= 0:
+            raise ValueError("Provided max_resources values must be positive.")
+        normalized[TypeName(key)] = value
+    return normalized
+
+
+def _end_offset(op: Operation) -> int:
+    """Match Schedule.get_max_end_time: latency, not resource occupancy."""
+    return max((cast(int, port.latency_offset) for port in op.outputs), default=0)
 
 
 class Scheduler(ABC):
@@ -450,7 +480,8 @@ class _AutomaticScheduler(Scheduler):
         # constant. For an optimized schedule, retain the peaks it achieved.
         occupancy = Counter()
         if resource_limit or (
-            isinstance(self, _OptimizationScheduler) and self._resource_weight
+            isinstance(self, _OptimizationScheduler)
+            and (self._resource_weight or Constant.type_name() in self._max_resources)
         ):
             for op in constants:
                 occupancy.update(
@@ -818,25 +849,7 @@ class ListScheduler(_AutomaticScheduler):
         )
         self._sort_order = sort_order
 
-        if max_resources is not None:
-            if not isinstance(max_resources, dict):
-                raise ValueError("Provided max_resources must be a dictionary.")
-            normalized: dict[TypeName, int] = {}
-            for key, value in max_resources.items():
-                if isinstance(key, type) and hasattr(key, "type_name"):
-                    key = key.type_name()
-                if not isinstance(key, str):
-                    raise ValueError(
-                        "Provided max_resources keys must be strings or operation types."
-                    )
-                if not isinstance(value, int):
-                    raise ValueError("Provided max_resources values must be integers.")
-                if value <= 0:
-                    raise ValueError("Provided max_resources values must be positive.")
-                normalized[TypeName(key)] = value
-            self._max_resources = normalized
-        else:
-            self._max_resources = {}
+        self._max_resources = _normalize_max_resources(max_resources)
 
         if max_concurrent_reads is not None:
             if not isinstance(max_concurrent_reads, int):
@@ -1762,6 +1775,9 @@ class _OptimizationScheduler(_AutomaticScheduler):
         output_times: dict["GraphID", int] | None = None,
         sort_y_location: bool = True,
         *,
+        max_resources: dict[str | type[Operation], int] | None = None,
+        minimize_schedule_time: bool = False,
+        warm_start: "Schedule | None" = None,
         resource_weight: float = 1,
         read_weight: float = 0,
         write_weight: float = 0,
@@ -1773,6 +1789,16 @@ class _OptimizationScheduler(_AutomaticScheduler):
             output_times=output_times,
             sort_y_location=sort_y_location,
         )
+        self._max_resources = _normalize_max_resources(max_resources)
+        if not isinstance(minimize_schedule_time, bool):
+            raise TypeError("minimize_schedule_time must be a boolean.")
+        self._minimize_schedule_time = minimize_schedule_time
+        if warm_start is not None:
+            from b_asic.schedule import Schedule  # noqa: PLC0415
+
+            if not isinstance(warm_start, Schedule):
+                raise TypeError("warm_start must be a Schedule.")
+        self._warm_start = warm_start
         for name, weight in (
             ("resource_weight", resource_weight),
             ("read_weight", read_weight),
@@ -2053,16 +2079,211 @@ class _OptimizationScheduler(_AutomaticScheduler):
                 if not isinstance(op, (Delay, DontCare, Sink))
             }.values()
         )
+        for name in self._max_resources.keys() - {op.type_name() for op in operations}:
+            raise ValueError(
+                f"Provided max resource of type {name} cannot be found in the provided SFG."
+            )
         self._connections = _get_connections(operations)
         for op in operations:
             if op.execution_time is None:
                 raise ValueError(f"Operation {op.graph_id} has no execution time.")
         return operations
 
+    def _initial_starts(
+        self,
+        ops: list[Operation],
+        lower: dict["GraphID", int],
+        upper: dict["GraphID", int],
+    ) -> dict["GraphID", int]:
+        """Prefer the supplied placement to the default ASAP candidate."""
+        seed = self._warm_start
+        if seed is not None and all(op.graph_id in seed.start_times for op in ops):
+            starts = seed.start_times.copy()
+            if seed.cyclic:
+                # Undo folding: each lap in excess of the original delays
+                # advances the consumer one stage relative to the producer.
+                neighbors = defaultdict(list)
+                for edge in self._connections:
+                    src = edge.source.operation.graph_id
+                    dst = edge.destination.operation.graph_id
+                    signal = edge.destination.signals[0].graph_id
+                    wrapped = starts[src] + edge.source_offset > seed.schedule_time
+                    delta = seed.laps.get(signal, 0) + wrapped - edge.delay_count
+                    neighbors[src].append((dst, delta))
+                    neighbors[dst].append((src, -delta))
+                remaining = {op.graph_id for op in ops}
+                while remaining:
+                    root = remaining.pop()
+                    stages = {root: 0}
+                    pending = [root]
+                    while pending:
+                        src = pending.pop()
+                        for dst, delta in neighbors[src]:
+                            if dst in remaining:
+                                remaining.remove(dst)
+                                stages[dst] = stages[src] + delta
+                                pending.append(dst)
+                    base = min(stages.values())
+                    for op_id, stage in stages.items():
+                        starts[op_id] += (stage - base) * seed.schedule_time
+            return starts
+
+        starts = lower.copy()
+        if self._output_delta_times and not self._schedule.cyclic:
+            # Shift unspecified outputs too, preserving their spacing.
+            outputs = [op.graph_id for op in ops if isinstance(op, Output)]
+            shift = min(upper[key] - lower[key] for key in outputs)
+            for key in outputs:
+                starts[key] += shift
+        return starts
+
+    def _time_coefficient(self, ops: list[Operation]) -> Fraction:
+        """One cycle must outweigh every possible noncyclic secondary cost."""
+        # Each operation uses at most one PE. Each edge accounts for at most
+        # one read, one write and one stored value (multicast can reduce these).
+        return (
+            1
+            + len(ops) * Fraction(str(self._resource_weight))
+            + len(self._connections)
+            * sum(
+                Fraction(str(weight))
+                for weight in (
+                    self._read_weight,
+                    self._write_weight,
+                    self._storage_weight,
+                )
+            )
+        )
+
+    def _solve_shortest(
+        self, schedule: "Schedule", ops: list[Operation]
+    ) -> tuple[int, int]:
+        """Minimize makespan directly, or search for the first feasible period."""
+        deadline = schedule.schedule_time
+        if self._max_time is not None and not schedule.cyclic:
+            raise ValueError("max_time is only supported for cyclic scheduling.")
+        if deadline is not None and (not isinstance(deadline, int) or deadline <= 0):
+            raise ValueError("A positive schedule time is required.")
+        if deadline is None:
+            # Serial execution after the last fixed event leaves room for
+            # every latency, PE reservation and relative output offset.
+            deadline = (
+                max([0, *self._input_times.values(), *self._output_times.values()])
+                + max(self._output_delta_times.values(), default=0)
+                + sum(max(_end_offset(op), op.execution_time) for op in ops)
+            )
+            deadline = max(1, deadline, self._max_time or 0)
+
+        # Propagate only within-iteration dependencies. These windows hold
+        # for every candidate period, including graphs with feedback.
+        predecessors = defaultdict(list)
+        order = TopologicalSorter()
+        for edge in self._connections:
+            if not edge.delay_count:
+                src = edge.source.operation.graph_id
+                dst = edge.destination.operation.graph_id
+                order.add(dst, src)
+                predecessors[dst].append(
+                    (src, edge.source_offset - edge.destination_offset)
+                )
+        ordered = list(order.static_order())
+        lower = {op.graph_id: self._input_times.get(op.graph_id, 0) for op in ops}
+        for dst in ordered:
+            for src, gap in predecessors[dst]:
+                lower[dst] = max(lower[dst], lower[src] + gap)
+
+        earliest = max([1, *self._output_times.values()])
+        last_start = max(lower.values(), default=0)
+        if last_start > (self._max_time or 0):
+            earliest = max(earliest, last_start)
+        if self._is_recursive:
+            earliest = max(earliest, math.ceil(schedule._sfg.iteration_period_bound()))
+        if schedule.cyclic:
+            for name, limit in self._max_resources.items():
+                work = sum(op.execution_time for op in ops if op.type_name() == name)
+                earliest = max(earliest, math.ceil(work / limit))
+
+        # Modulo occupancy and delayed memory lifetimes depend on a
+        # concrete period. Feasibility need not be monotone (fixed phases),
+        # so only skip periods that are provably infeasible.
+        search = schedule.cyclic or (
+            bool(self._read_weight or self._write_weight or self._storage_weight)
+            and any(edge.delay_count for edge in self._connections)
+        )
+        periods = range(earliest, deadline + 1) if search else [deadline]
+        for period in periods:
+            horizon = max(period, self._max_time or 0)
+            upper = {
+                op.graph_id: horizon if schedule.cyclic else horizon - _end_offset(op)
+                for op in ops
+            }
+            if not schedule.cyclic:
+                upper.update(self._output_times)
+            for dst in reversed(ordered):
+                for src, gap in predecessors[dst]:
+                    upper[src] = min(upper[src], upper[dst] - gap)
+            if any(lower[key] > value for key, value in upper.items()):
+                continue
+            try:
+                self._solve_model(
+                    schedule,
+                    ops,
+                    lower,
+                    upper,
+                    period,
+                    horizon,
+                    minimize_time=not search,
+                    search_period=search,
+                )
+            except (_CPInfeasibleError, _ILPInfeasibleError):
+                if not search:
+                    raise
+                continue
+            if not search:
+                period = max(1, schedule.get_max_end_time())
+            return period, horizon
+        raise ValueError(f"No feasible schedule with schedule time at most {deadline}.")
+
+    def _schedule_operations(self, schedule: "Schedule") -> None:
+        ops = self._initialize_optimization(schedule)
+        minimize = self._minimize_schedule_time or (
+            schedule.schedule_time is None and bool(self._max_resources)
+        )
+        if minimize:
+            period, horizon = self._solve_shortest(schedule, ops)
+            schedule._schedule_time = period
+        else:
+            lower, upper, period, horizon = self._get_timing_bounds(schedule)
+            self._solve_model(schedule, ops, lower, upper, period, horizon)
+
+        self._prepare_start_times(schedule, period)
+        if schedule.cyclic and (
+            minimize or self._is_recursive or isinstance(self, CPScheduler)
+        ):
+            self._finish_cyclic_schedule(schedule, period, horizon)
+        else:
+            self._finish_schedule(schedule, period)
+
+    @abstractmethod
+    def _solve_model(
+        self,
+        schedule: "Schedule",
+        ops: list[Operation],
+        lower: dict["GraphID", int],
+        upper: dict["GraphID", int],
+        Ts: int,
+        horizon: int,
+        *,
+        minimize_time: bool = False,
+        search_period: bool = False,
+    ) -> None: ...
+
     def _compact_recursive_io(self, schedule: "Schedule", period: int) -> None:
         """Remove boundary slack in absolute time, before folding cyclic laps."""
         if (
             self._output_times
+            or Input.type_name() in self._max_resources
+            or Output.type_name() in self._max_resources
             or self._read_weight
             or self._write_weight
             or self._storage_weight
@@ -2365,7 +2586,7 @@ class ILPScheduler(_OptimizationScheduler):
     graphs use the full scheduling horizon and validate the iteration period
     bound, allowing periods shorter than the ASAP schedule length. Each
     connection contributes one period of available time per intervening Delay.
-    Unless output times are fixed or memory costs are enabled, recursive I/O
+    Unless I/O limits, fixed outputs or memory costs apply, recursive I/O
     slack is compacted after solving while preserving relative output offsets.
 
     Parameters
@@ -2389,6 +2610,17 @@ class ILPScheduler(_OptimizationScheduler):
         The time horizon to schedule for in cyclic scheduling.
     sort_y_location : bool, default: True
         If the y-location should be sorted based on start time of operations.
+    max_resources : dict, optional
+        Hard PE limits by operation class or type name, e.g. ``{Addition: 2,
+        "cmul": 1}``. Unlisted types are unrestricted. Limits apply even when
+        ``resource_weight=0``. With limits and no schedule time, minimize time.
+    minimize_schedule_time : bool, default: False
+        Minimize schedule length (iteration period if cyclic), using the
+        weighted costs to break ties. A supplied ``schedule_time`` is then an
+        upper bound instead of a fixed length.
+    warm_start : :class:`~b_asic.schedule.Schedule`, optional
+        Candidate placement by operation ID. Only feasible candidates are
+        hinted to supporting solvers; starts are never fixed by the hint.
     resource_weight : float, default: 1
         Weight of the sum of peak resource counts per operation type, including I/O.
     read_weight : float, default: 0
@@ -2401,8 +2633,8 @@ class ILPScheduler(_OptimizationScheduler):
         Weight of the peak number of simultaneously stored values. A value is
         stored from production until its last read, including overlapping cyclic
         iterations. All weights must be finite and non-negative. Zero weights
-        omit the corresponding variables and constraints; all-zero weights seek
-        any feasible schedule.
+        omit costs not needed for hard bounds. All-zero weights seek
+        feasibility unless minimizing time.
     """
 
     def __init__(
@@ -2414,6 +2646,9 @@ class ILPScheduler(_OptimizationScheduler):
         max_time: int | None = None,
         sort_y_location: bool = True,
         *,
+        max_resources: dict[str | type[Operation], int] | None = None,
+        minimize_schedule_time: bool = False,
+        warm_start: "Schedule | None" = None,
         resource_weight: float = 1,
         read_weight: float = 0,
         write_weight: float = 0,
@@ -2425,6 +2660,9 @@ class ILPScheduler(_OptimizationScheduler):
             output_delta_times=output_delta_times,
             output_times=output_times,
             sort_y_location=sort_y_location,
+            max_resources=max_resources,
+            minimize_schedule_time=minimize_schedule_time,
+            warm_start=warm_start,
             resource_weight=resource_weight,
             read_weight=read_weight,
             write_weight=write_weight,
@@ -2434,19 +2672,30 @@ class ILPScheduler(_OptimizationScheduler):
             raise ValueError("max_time must be a positive integer.")
         self._max_time = max_time
 
-    def _schedule_operations(self, schedule: "Schedule") -> None:
+    def _solve_model(
+        self,
+        schedule: "Schedule",
+        ops: list[Operation],
+        lower: dict["GraphID", int],
+        upper: dict["GraphID", int],
+        Ts: int,
+        horizon: int,
+        *,
+        minimize_time: bool = False,
+        search_period: bool = False,
+    ) -> None:
         # Inspired by K.K. Parhi https://doi.org/10.1109/CICC.1993.590480
-
-        ops = self._initialize_optimization(schedule)
-        LB, UB, Ts, horizon = self._get_timing_bounds(schedule)
-
-        op_types = list({op.type_name() for op in ops}) if self._resource_weight else []
+        op_types = (
+            list({op.type_name() for op in ops})
+            if self._resource_weight
+            else list(self._max_resources)
+        )
 
         problem = pulp.LpProblem()
         X = {}
         for op in ops:
             op_id = op.graph_id
-            times = range(max(0, LB[op_id]), min(horizon, UB[op_id]) + 1)
+            times = range(max(0, lower[op_id]), min(horizon, upper[op_id]) + 1)
             if op_id in self._input_times:
                 times = [time for time in times if time == self._input_times[op_id]]
             if op_id in self._output_times:
@@ -2463,13 +2712,16 @@ class ILPScheduler(_OptimizationScheduler):
                     )
                 ]
             if not times:
-                raise ValueError(
+                raise _ILPInfeasibleError(
                     "Solution could not be found via ILP, use another method."
                 )
             X[op] = problem.add_variable_dicts(f"X_{op_id}", times, cat=pulp.LpBinary)
         R_used = problem.add_variable_dicts(
             "R_used", op_types, lowBound=0, cat=pulp.LpInteger
         )
+
+        for name, limit in self._max_resources.items():
+            R_used[name].upBound = limit
 
         # I/O timing constraints already determine resource requirements.
         # Partial timing maps give lower bounds; complete maps give exact
@@ -2479,7 +2731,7 @@ class ILPScheduler(_OptimizationScheduler):
             (Output, (self._output_times, self._output_delta_times)),
         ):
             io_ops = [op for op in ops if isinstance(op, io_type)]
-            if not io_ops or not self._resource_weight:
+            if not io_ops or io_type.type_name() not in R_used:
                 continue
             resource = R_used[io_type.type_name()]
             for timings in timing_maps:
@@ -2494,6 +2746,10 @@ class ILPScheduler(_OptimizationScheduler):
                     for offset in range(op.execution_time)
                 )
                 required = max(io_occupancy.values(), default=0)
+                if resource.upBound is not None and required > resource.upBound:
+                    raise _ILPInfeasibleError(
+                        "Solution could not be found via ILP, use another method."
+                    )
                 resource.lowBound = max(resource.lowBound or 0, required)
                 if all(op.graph_id in timings for op in io_ops):
                     resource.upBound = min(
@@ -2501,15 +2757,7 @@ class ILPScheduler(_OptimizationScheduler):
                         required,
                     )
 
-        initial_start_times = LB.copy()
-        if self._output_delta_times and not schedule.cyclic:
-            # Keep the computation ASAP but place outputs at the end of the
-            # horizon. Shift all outputs together, including unspecified ones,
-            # to preserve their spacing and avoid increasing output resources.
-            outputs = [op for op in ops if isinstance(op, Output)]
-            output_shift = min(UB[op.graph_id] - LB[op.graph_id] for op in outputs)
-            for op in outputs:
-                initial_start_times[op.graph_id] += output_shift
+        initial_start_times = self._initial_starts(ops, lower, upper)
         initial_values = {
             X[op][time]: int(time == initial_start_times[op.graph_id])
             for op in ops
@@ -2517,6 +2765,21 @@ class ILPScheduler(_OptimizationScheduler):
         }
 
         objective = self._resource_weight * pulp.lpSum(R_used.values())
+        if minimize_time:
+            length = problem.add_variable(
+                "schedule_time", lowBound=1, upBound=Ts, cat=pulp.LpInteger
+            )
+            for op in ops:
+                problem += (
+                    pulp.lpSum(
+                        (time + _end_offset(op)) * var for time, var in X[op].items()
+                    )
+                    <= length
+                )
+            initial_values[length] = max(
+                1, *(initial_start_times[op.graph_id] + _end_offset(op) for op in ops)
+            )
+            objective += float(self._time_coefficient(ops)) * length
 
         # (1) - Each operation should have one and only one start time
         for op in ops:
@@ -2565,7 +2828,7 @@ class ILPScheduler(_OptimizationScheduler):
                 default=0,
             )
 
-        if self._is_recursive and schedule.cyclic:
+        if schedule.cyclic and (self._is_recursive or search_period):
             stages = {
                 op: pulp.lpSum(
                     (max(time - 1, 0) // Ts if isinstance(op, Output) else time // Ts)
@@ -2600,7 +2863,7 @@ class ILPScheduler(_OptimizationScheduler):
                         )
                         <= 1
                     )
-            if self._is_recursive and schedule.cyclic:
+            if schedule.cyclic and (self._is_recursive or search_period):
                 # Folding a feedback graph must leave every signal lap non-negative.
                 problem += (
                     edge.delay_count
@@ -2617,7 +2880,7 @@ class ILPScheduler(_OptimizationScheduler):
             initial_values,
         )
 
-        # Check the ASAP candidate against the complete model before passing
+        # Check the candidate against the complete model before passing
         # it to the solver. Fixed output times or additional resource limits
         # may rule it out even when its data dependencies are satisfied.
         warm_start = all(
@@ -2651,12 +2914,6 @@ class ILPScheduler(_OptimizationScheduler):
                     schedule.start_times[op.graph_id] = time
                     break
 
-        self._prepare_start_times(schedule, Ts)
-        if self._is_recursive and schedule.cyclic:
-            self._finish_cyclic_schedule(schedule, Ts, horizon)
-        else:
-            self._finish_schedule(schedule, Ts)
-
 
 class CPScheduler(_OptimizationScheduler):
     """
@@ -2670,8 +2927,8 @@ class CPScheduler(_OptimizationScheduler):
 
     Feedback is detected through the SFG's ``is_recursive`` property. Recursive
     graphs use the full scheduling horizon, validate the iteration period bound,
-    and preserve dependencies when folding successive iterations. Unless output
-    times are fixed or memory costs are enabled, recursive I/O slack is compacted
+    and preserve dependencies when folding successive iterations. Unless I/O
+    limits, fixed outputs or memory costs apply, recursive I/O slack is compacted
     after solving while preserving relative output offsets.
 
     Parameters
@@ -2693,6 +2950,17 @@ class CPScheduler(_OptimizationScheduler):
         period is specified by the Schedule's ``schedule_time`` parameter.
     sort_y_location : bool, default: True
         If the y-location should be sorted based on start time of operations.
+    max_resources : dict, optional
+        Hard PE limits by operation class or type name, e.g. ``{Addition: 2,
+        "cmul": 1}``. Unlisted types are unrestricted. Limits apply even when
+        ``resource_weight=0``. With limits and no schedule time, minimize time.
+    minimize_schedule_time : bool, default: False
+        Minimize schedule length (iteration period if cyclic), using the
+        weighted costs to break ties. A supplied ``schedule_time`` is then an
+        upper bound instead of a fixed length.
+    warm_start : :class:`~b_asic.schedule.Schedule`, optional
+        Candidate placement by operation ID. Only feasible candidates are
+        hinted to supporting solvers; starts are never fixed by the hint.
     resource_weight : float, default: 1
         Weight of the sum of peak resource counts per operation type, including I/O.
     read_weight : float, default: 0
@@ -2705,8 +2973,8 @@ class CPScheduler(_OptimizationScheduler):
         Weight of the peak number of simultaneously stored values. A value is
         stored from production until its last read, including overlapping cyclic
         iterations. All weights must be finite and non-negative. Zero weights
-        omit the corresponding variables and constraints; all-zero weights seek
-        any feasible schedule. Fractional weights are scaled together to integer
+        omit costs not needed for hard bounds. All-zero weights seek
+        feasibility unless minimizing time. Fractional weights are scaled together to integer
         coefficients for CP solvers, preserving their ratios.
     **kwargs : Any
         Options passed to the CPMpy solver's ``solve()`` method, for example
@@ -2732,6 +3000,9 @@ class CPScheduler(_OptimizationScheduler):
         max_time: int | None = None,
         sort_y_location: bool = True,
         *,
+        max_resources: dict[str | type[Operation], int] | None = None,
+        minimize_schedule_time: bool = False,
+        warm_start: "Schedule | None" = None,
         resource_weight: float = 1,
         read_weight: float = 0,
         write_weight: float = 0,
@@ -2743,6 +3014,9 @@ class CPScheduler(_OptimizationScheduler):
             output_delta_times=output_delta_times,
             output_times=output_times,
             sort_y_location=sort_y_location,
+            max_resources=max_resources,
+            minimize_schedule_time=minimize_schedule_time,
+            warm_start=warm_start,
             resource_weight=resource_weight,
             read_weight=read_weight,
             write_weight=write_weight,
@@ -2754,7 +3028,18 @@ class CPScheduler(_OptimizationScheduler):
         self._max_time = max_time
         self._solver_options = kwargs
 
-    def _schedule_operations(self, schedule: "Schedule") -> None:
+    def _solve_model(
+        self,
+        schedule: "Schedule",
+        ops: list[Operation],
+        lower: dict["GraphID", int],
+        upper: dict["GraphID", int],
+        Ts: int,
+        horizon: int,
+        *,
+        minimize_time: bool = False,
+        search_period: bool = False,
+    ) -> None:
         import cpmpy as cp  # noqa: PLC0415
         from cpmpy.solvers.solver_interface import SolverInterface  # noqa: PLC0415
 
@@ -2763,8 +3048,6 @@ class CPScheduler(_OptimizationScheduler):
         ):
             raise TypeError("CPScheduler requires a CPMpy solver name or instance")
 
-        ops = self._initialize_optimization(schedule)
-        lower, upper, Ts, horizon = self._get_timing_bounds(schedule)
         model = cp.Model()
         starts = {}
         groups = defaultdict(list)
@@ -2781,14 +3064,7 @@ class CPScheduler(_OptimizationScheduler):
             model += starts[op_id] >= lower[op_id]
             groups[op.type_name()].append(op)
 
-        initial_starts = lower.copy()
-        if self._output_delta_times and not schedule.cyclic:
-            # Shift every output together, including unspecified outputs, so
-            # their spacing and resource requirements are preserved.
-            outputs = [op for op in ops if isinstance(op, Output)]
-            shift = min(upper[op.graph_id] - lower[op.graph_id] for op in outputs)
-            for op in outputs:
-                initial_starts[op.graph_id] += shift
+        initial_starts = self._initial_starts(ops, lower, upper)
         initial_values = {
             starts[op_id]: time
             for op_id, time in initial_starts.items()
@@ -2845,11 +3121,15 @@ class CPScheduler(_OptimizationScheduler):
                 )
 
         capacities = []
-        for op_type, group in groups.items() if self._resource_weight else ():
+        for op_type, group in groups.items():
+            if not self._resource_weight and op_type not in self._max_resources:
+                continue
             capacity_lower = 0
             capacity_upper = sum(
                 max(1, math.ceil(op.execution_time / Ts)) for op in group
             )
+            if op_type in self._max_resources:
+                capacity_upper = min(capacity_upper, self._max_resources[op_type])
             timing_maps = ()
             if isinstance(group[0], Input):
                 timing_maps = (self._input_times,)
@@ -2873,7 +3153,7 @@ class CPScheduler(_OptimizationScheduler):
                 if all(op.graph_id in timings for op in group):
                     capacity_upper = min(capacity_upper, required)
             if capacity_lower > capacity_upper:
-                raise ValueError(
+                raise _CPInfeasibleError(
                     "Solution could not be found via CP, use another method."
                 )
             capacity = cp.intvar(
@@ -2945,8 +3225,25 @@ class CPScheduler(_OptimizationScheduler):
                 if weight
             ]
         )
-        if any(weights):
+        if minimize_time:
+            length = cp.intvar(1, Ts, name="schedule_time")
+            for op in ops:
+                model += starts[op.graph_id] + _end_offset(op) <= length
+            initial_values[length] = max(
+                1, *(initial_starts[op.graph_id] + _end_offset(op) for op in ops)
+            )
+            objective += int(self._time_coefficient(ops) * scale) * length
+        if minimize_time or any(weights):
             model.minimize(objective)
+        if search_period and isinstance(self._solver, SolverInterface):
+            # A supplied solver accumulates constraints in place. Probe on a
+            # fresh instance so rejected periods cannot poison the final solve.
+            _solve_cp_problem(
+                cp.Model(model.constraints),
+                self._solver.name,
+                initial_values=initial_values,
+                **self._solver_options,
+            )
         _solve_cp_problem(
             model,
             self._solver,
@@ -2955,8 +3252,3 @@ class CPScheduler(_OptimizationScheduler):
         )
         for op_id, start in starts.items():
             schedule.start_times[op_id] = int(start.value())
-        self._prepare_start_times(schedule, Ts)
-        if schedule.cyclic:
-            self._finish_cyclic_schedule(schedule, Ts, horizon)
-        else:
-            self._finish_schedule(schedule, Ts)

@@ -25,6 +25,10 @@ if TYPE_CHECKING:
 log = b_asic.logger.getLogger()
 
 
+class _CPInfeasibleError(ValueError):
+    """The solver proved infeasibility, rather than stopping without a solution."""
+
+
 @dataclass(frozen=True)
 class _CPSolveStats:
     """Outcome of a successful solve, including a recovered feasible solution."""
@@ -269,4 +273,8 @@ def _solve_cp_problem(
 
     for var in variables:
         var.clear()
+    if status == ExitStatus.UNSATISFIABLE:
+        raise _CPInfeasibleError(
+            "Solution could not be found via CP, use another method."
+        )
     raise ValueError("Solution could not be found via CP, use another method.")
