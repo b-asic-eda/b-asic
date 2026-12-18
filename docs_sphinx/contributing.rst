@@ -56,15 +56,14 @@ The shared VHDL simulation checks honor ``SIM=ghdl``, ``SIM=nvc`` or
 order. Tests requiring an unavailable simulator are skipped.
 
 To run with `YAVS <https://github.com/ru551n/yavs>`_, install YAVS 0.22.1 or
-later on ``PATH`` and install its VUnit integration::
+later on ``PATH`` and install its cocotb and VUnit integrations::
 
-   pip install vunit-yavs
+   pip install cocotbext-yavs vunit-yavs
    SIM=yavs pytest -m vhdl -rs
    VUNIT_SIMULATOR=yavs python lib/b_asic/code_printer/testbench/test.py
 
 ``vunit-yavs`` installs the VUnit prerelease needed for simulator packages.
-Cocotb currently has no YAVS runner, so its tests are skipped for ``SIM=yavs``.
-The generated cocotb testbench smoke tests support GHDL and NVC. They prefer
+The generated cocotb testbench smoke tests support GHDL, NVC and YAVS. They prefer
 the supported simulator selected by ``SIM`` and fall back to whichever is
 available; an unsupported ``SIM`` is reported as a skip.
 

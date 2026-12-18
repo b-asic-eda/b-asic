@@ -26,6 +26,8 @@ def hdl_simulator():
     if simulator is None:
         pytest.skip("GHDL, NVC, or YAVS simulator not available")
     pytest.importorskip("cocotb_tools.runner")
+    if simulator == "yavs":
+        pytest.importorskip("cocotbext.yavs")
     return simulator
 
 

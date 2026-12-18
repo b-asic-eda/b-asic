@@ -1,6 +1,5 @@
 """Module for generating cocotb test benches."""
 
-import shutil
 from collections import defaultdict
 from pathlib import Path
 from pprint import pformat
@@ -99,6 +98,7 @@ class CocotbPrinter:
             or the current directory if neither call supplies it.
         simulator : str, default "ghdl"
             The simulator to use (e.g., "ghdl", "nvc", "yavs").
+            Running with YAVS requires the ``cocotbext-yavs`` package.
         waves : bool, default False
             Whether to dump waveforms when running the testbench.
         gui : bool, default False
@@ -249,25 +249,23 @@ class CocotbPrinter:
             "ENABLE_PIN = True", f"ENABLE_PIN = {enable_pin!s}"
         )
 
-        if simulator == "yavs":
-            shutil.copyfile(
-                template_path.with_name("yavs_runner.py"), path / "yavs_runner.py"
-            )
-
         with Path.open(path / "tb.py", "w") as output_file:
             output_file.write(tb_content)
 
         with Path.open(path / "Makefile", "w") as makefile:
-            makefile.write("SIM ?= ghdl\n")
+            makefile.write(f"SIM ?= {simulator}\n")
             makefile.write("TOPLEVEL_LANG ?= vhdl\n\n")
-            makefile.write("PWD := $(shell pwd)\n\n")
-
-            vhdl_sources = " ".join(f'"$(PWD)/{file}"' for file in compile_order)
+            # Make treats quotes in prerequisites as part of the filename.
+            vhdl_sources = " ".join(f"$(CURDIR)/{file}" for file in compile_order)
             makefile.write(f"VHDL_SOURCES := {vhdl_sources}\n\n")
 
             makefile.write(f"COCOTB_TOPLEVEL ?= {arch.entity_name}\n")
             makefile.write("COCOTB_TEST_MODULES ?= tb\n\n")
+            makefile.write("ifeq ($(SIM),yavs)\n")
+            makefile.write("include $(shell python -m cocotbext.yavs --makefile)\n")
+            makefile.write("else\n")
             makefile.write("include $(shell cocotb-config --makefiles)/Makefile.sim\n")
+            makefile.write("endif\n")
 
     def _get_compile_order(self, arch: Architecture, path: Path) -> list[str]:
         order = []

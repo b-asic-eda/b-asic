@@ -28,9 +28,7 @@ def get_runner():
 
         sim = os.getenv("SIM", "ghdl")
         if sim == "yavs":
-            from b_asic.tb_printer.cocotb.yavs_runner import YavsRunner  # noqa: PLC0415
-
-            return YavsRunner()
+            return pytest.importorskip("cocotbext.yavs").Yavs()
         runner = get_runner(sim)
     except ImportError:
         pytest.skip("cocotb is not available")

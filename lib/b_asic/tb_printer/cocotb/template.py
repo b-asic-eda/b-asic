@@ -14,9 +14,9 @@ from cocotb_tools.runner import get_runner
 
 def test_start():
     if SIMULATOR == "yavs":
-        from yavs_runner import YavsRunner  # noqa: PLC0415
+        from cocotbext.yavs import Yavs  # noqa: PLC0415
 
-        runner = YavsRunner()
+        runner = Yavs()
     else:
         runner = get_runner(SIMULATOR)
     runner.build(sources=SOURCES, hdl_toplevel=ENTITY_NAME)

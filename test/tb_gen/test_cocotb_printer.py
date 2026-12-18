@@ -62,11 +62,16 @@ def test_constructor_defaults_and_overrides(tmp_path, arch_simple_loop, sim_resu
     printer = CocotbPrinter(
         arch=arch_simple_loop, sim_results=sim_results, path=tmp_path, **defaults
     )
+    (tmp_path / "types.vhdl").touch()
     printer.print()
     original = (tmp_path / "tb.py").read_text()
     original_makefile = (tmp_path / "Makefile").read_text()
     settings = read_settings(tmp_path)
-    assert (tmp_path / "yavs_runner.py").is_file()
+    assert not (tmp_path / "yavs_runner.py").exists()
+    assert "from cocotbext.yavs import Yavs" in original
+    assert "SIM ?= yavs" in original_makefile
+    assert "VHDL_SOURCES := $(CURDIR)/types.vhdl" in original_makefile
+    assert "python -m cocotbext.yavs --makefile" in original_makefile
     for name in ("simulator", "waves", "gui", "csv", "asserts", "enable_pin"):
         assert settings[name.upper()] == defaults[name]
 
