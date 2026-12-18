@@ -41,6 +41,14 @@ Custom functions must accept named parameters and return an SFG. Their type
 annotations determine the parameter editors. Subclasses can override
 ``generate(**configuration)`` for custom construction.
 
+Exporting as SVG
+----------------
+
+Choose **File → Export as SVG** to save the entire canvas as a vector image.
+The export preserves the current layout, theme, and label visibility, even for
+operations outside the view. It omits the placement grid and unfinished wires.
+You can export before creating or saving an SFG.
+
 Editing graphs
 --------------
 

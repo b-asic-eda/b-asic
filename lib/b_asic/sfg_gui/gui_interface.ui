@@ -119,6 +119,7 @@ QGroupBox::title {
     </widget>
     <addaction name="load_menu"/>
     <addaction name="save_menu"/>
+    <addaction name="export_svg"/>
     <addaction name="load_operations"/>
     <addaction name="separator"/>
     <addaction name="recent_sfg"/>
@@ -158,6 +159,9 @@ QGroupBox::title {
   </action>
   <action name="save_menu">
    <property name="text"><string>&amp;Save SFG</string></property>
+  </action>
+  <action name="export_svg">
+   <property name="text"><string>&amp;Export as SVG...</string></property>
   </action>
   <action name="load_operations">
    <property name="text"><string>Load &amp;operations</string></property>

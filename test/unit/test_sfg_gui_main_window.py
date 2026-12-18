@@ -2,6 +2,7 @@
 
 import gc
 import weakref
+from xml.etree import ElementTree as ET
 
 import numpy as np
 import pytest
@@ -9,8 +10,9 @@ from graphviz import Digraph
 
 pytest.importorskip("qtpy.QtWidgets", exc_type=ImportError)
 
-from qtpy.QtCore import QEvent, QRectF, QSettings, Qt, QThread
+from qtpy.QtCore import QEvent, QPointF, QRectF, QSettings, Qt, QThread
 from qtpy.QtGui import QImage, QPainter
+from qtpy.QtSvg import QSvgRenderer
 from qtpy.QtWidgets import QDialog, QPushButton
 
 from b_asic.data_type import NumRepresentation
@@ -129,6 +131,7 @@ def _assert_selected(widget, selected):
     [
         ("select_all", "No operations to select"),
         ("unselect_all", "No operations to unselect"),
+        ("export_svg", "No operations to export"),
         ("actionSimulateSFG", "No SFG to simulate"),
         ("actionShowPC", "No SFG to show"),
     ],
@@ -141,6 +144,84 @@ def test_actions_without_operations(sfg_window, action_name, message):
     assert not sfg_window._plot
     assert not hasattr(sfg_window, "_simulation_dialog")
     assert not hasattr(sfg_window, "_precedence_graph_dialog")
+
+
+def test_export_svg_renders_whole_canvas(sfg_window, monkeypatch, tmp_path):
+    source = Input(name="Left")
+    destination = SFGOutput(name="Right")
+    sfg_window.add_operation(source, position=(-900, -100))
+    sfg_window.add_operation(destination, position=(900, -100))
+    port = sfg_window._drag_buttons[source].port_list[0]
+    sfg_window._connect_button(port, sfg_window._drag_buttons[destination].port_list[0])
+    sfg_window._graphics_view.scale(3, 3)
+    sfg_window._grid_action.setChecked(True)
+    sfg_window._port_clicked(port)
+    sfg_window._preview_connection(QPointF(5000, 5000))
+    monkeypatch.setattr(
+        main_window.QFileDialog,
+        "getSaveFileName",
+        lambda *_: (str(tmp_path / "drawing"), "*.svg"),
+    )
+
+    action = sfg_window._ui.export_svg
+    assert action in sfg_window._ui.file_menu.actions()
+    action.trigger()
+
+    path = tmp_path / "drawing.svg"
+    renderer = QSvgRenderer(str(path))
+    assert renderer.isValid()
+    assert 1800 < renderer.viewBox().width() < 2500
+    svg = ET.parse(path).getroot()
+    labels = "".join(svg.itertext())
+    assert "Left" in labels
+    assert "Right" in labels
+    # Only the connecting wire crosses the middle of the drawing.
+    image = QImage(renderer.viewBox().size(), QImage.Format_ARGB32)
+    painter = QPainter(image)
+    renderer.render(painter)
+    painter.end()
+    middle = image.width() // 2
+    assert any(
+        image.pixel(middle, y) != image.pixel(middle, 0) for y in range(image.height())
+    )
+    assert sfg_window._connection_preview.isVisible()
+    assert sfg_window._graphics_view.transform().m11() == 3
+    assert str(path) in sfg_window._statusbar.currentMessage()
+
+
+def test_export_svg_respects_hidden_labels(sfg_window, monkeypatch, tmp_path):
+    source = Input(name="InputLabel")
+    graph = SFG([source], [SFGOutput(source)], name="GraphLabel")
+    sfg_window.add_operation(graph)
+    sfg_window._check_show_names.trigger()
+    sfg_window._check_show_port_names.trigger()
+    path = tmp_path / "drawing.SVG"
+    monkeypatch.setattr(
+        main_window.QFileDialog, "getSaveFileName", lambda *_: (str(path), "*.svg")
+    )
+    sfg_window._ui.export_svg.trigger()
+    svg = ET.parse(path).getroot()
+    labels = "".join(svg.itertext())
+    assert "GraphLabel" not in labels
+    assert "InputLabel" not in labels
+    assert svg.find(".//{*}path") is not None
+
+
+def test_export_svg_cancelled(loaded_sfg_window, monkeypatch):
+    monkeypatch.setattr(main_window.QFileDialog, "getSaveFileName", lambda *_: ("", ""))
+    loaded_sfg_window.update_statusbar("Ready")
+    loaded_sfg_window._ui.export_svg.trigger()
+    assert loaded_sfg_window._statusbar.currentMessage() == "Ready"
+
+
+def test_export_svg_write_failure(loaded_sfg_window, monkeypatch, tmp_path):
+    path = tmp_path / "missing" / "drawing.svg"
+    monkeypatch.setattr(
+        main_window.QFileDialog, "getSaveFileName", lambda *_: (str(path), "*.svg")
+    )
+    loaded_sfg_window._ui.export_svg.trigger()
+    assert not path.exists()
+    assert "Failed to export SVG" in loaded_sfg_window._statusbar.currentMessage()
 
 
 def test_click_selects_operation_and_replaces_previous_selection(
