@@ -507,11 +507,7 @@ class _AutomaticScheduler(Scheduler):
         for op in sorted(constants, key=lambda op: -schedule.start_times[op.graph_id]):
             port = op.output(0)
             old_start = schedule.start_times[op.graph_id]
-            slacks = {
-                sig: slack
-                for sig, slack in schedule._output_slacks(port).items()
-                if not isinstance(sig.destination_operation, Sink)
-            }
+            slacks = schedule._output_slacks(port)
             if not slacks:
                 continue
             offset = cast(int, port.latency_offset)
@@ -973,25 +969,23 @@ class ListScheduler(_AutomaticScheduler):
 
     def _calculate_deadlines(self) -> dict["GraphID", int]:
         deadlines = {}
-        for op_id, start_time in self._alap_start_times.items():
-            op = cast(Operation, self._schedule._sfg.find_by_id(op_id))
+        for op_id, start_time in self._output_slacks.items():
+            op = self._operations[op_id]
             output_offsets = [cast(int, output.latency_offset) for output in op.outputs]
-            start_time += self._alap_op_laps[op_id] * self._alap_schedule_time
             deadlines[op_id] = start_time + min(output_offsets, default=0)
         return deadlines
 
     def _calculate_alap_output_slacks(self) -> dict["GraphID", int]:
         return {
-            op_id: start_time + self._alap_op_laps[op_id] * self._alap_schedule_time
-            for op_id, start_time in self._alap_start_times.items()
+            op_id: self._alap_start_times[op_id]
+            + self._alap_op_laps[op_id] * self._alap_schedule_time
+            for op_id in self._remaining_ops
         }
 
     def _calculate_fan_outs(self) -> dict["GraphID", int]:
         return {
-            op_id: len(
-                cast(Operation, self._schedule._sfg.find_by_id(op_id)).output_signals
-            )
-            for op_id in self._alap_start_times
+            op_id: len(self._operations[op_id].output_signals)
+            for op_id in self._remaining_ops
         }
 
     def _calculate_memory_reads(
@@ -1235,8 +1229,10 @@ class ListScheduler(_AutomaticScheduler):
                 )
 
         self._remaining_ops_set = set(self._remaining_ops)
-        self._deadlines = self._calculate_deadlines()
+        # Only queued operations need priorities. Sinks have ALAP start times
+        # but no lap counts, since they follow their producers.
         self._output_slacks = self._calculate_alap_output_slacks()
+        self._deadlines = self._calculate_deadlines()
         self._fan_outs = self._calculate_fan_outs()
 
         self._schedule.start_times = {}

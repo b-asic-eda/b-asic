@@ -1,4 +1,9 @@
-project('apytypes-core', 'cpp', version: '0.5.1', default_options: ['cpp_std=c++17'])
+project(
+  'apytypes-core', 'cpp',
+  version: '0.5.1',
+  meson_version: '>=1.1',
+  default_options: ['cpp_std=c++17'],
+)
 
 apytypes_license = files('LICENSE.txt')
 

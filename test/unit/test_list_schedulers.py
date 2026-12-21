@@ -29,9 +29,43 @@ from b_asic.sfg_generators import (
 from b_asic.signal_generator import Constant, Impulse
 from b_asic.simulation import Simulation
 from b_asic.special_operations import Delay, Input, Output
+from b_asic.utility_operations import DontCare, Probe, Sink
+
+
+@pytest.mark.parametrize(
+    "scheduler",
+    [EarliestDeadlineScheduler(), RecursiveListScheduler(sort_order=((1, True),))],
+)
+def test_list_scheduling_with_probe_and_dontcare(scheduler):
+    source = Input()
+    delay = Delay()
+    value = Addition(source, delay, latency=2, execution_time=1)
+    butterfly = R2Butterfly(value, DontCare(), latency=2, execution_time=1)
+    delay.input(0).connect(butterfly.output(0))
+    Probe(butterfly.output(1), name="unused")
+    graph = SFG(source, Output(butterfly.output(0)))
+
+    # Leave room for the recursive scheduler to retime the loop.
+    schedule = Schedule(graph, scheduler, cyclic=True, schedule_time=6)
+
+    assert graph.has_probes
+    assert not schedule.sfg.has_probes
+    assert schedule.start_times["dontcare0"] == schedule.start_times["r2bfly0"]
+    assert schedule.backward_slack("sink0") == 0
 
 
 class TestEarliestDeadlineScheduler:
+    def test_sink_follows_producer(self):
+        source = Input()
+        operation = ConstantMultiplication(0.5, source, latency=2, execution_time=1)
+        Sink(operation)
+        sfg = SFG([source], [Output(operation)])
+
+        schedule = Schedule(sfg, scheduler=EarliestDeadlineScheduler())
+
+        assert schedule.start_times["sink0"] == schedule.start_times["cmul0"] + 2
+        assert schedule.schedule_time == 2
+
     def test_empty_sfg(self, sfg_empty):
         with pytest.raises(
             ValueError, match=r"Empty signal flow graph cannot be scheduled."
