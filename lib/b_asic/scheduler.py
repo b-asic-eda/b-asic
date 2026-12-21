@@ -11,6 +11,7 @@ from collections import Counter, defaultdict
 from fractions import Fraction
 from functools import cmp_to_key
 from graphlib import TopologicalSorter
+from heapq import heappush, heapreplace
 from typing import TYPE_CHECKING, cast
 
 import pulp
@@ -2083,15 +2084,11 @@ class _OptimizationScheduler(_AutomaticScheduler):
         for op in operations:
             if op.execution_time is None:
                 raise ValueError(f"Operation {op.graph_id} has no execution time.")
+        self._seed_starts = self._warm_start_times(operations)
         return operations
 
-    def _initial_starts(
-        self,
-        ops: list[Operation],
-        lower: dict["GraphID", int],
-        upper: dict["GraphID", int],
-    ) -> dict["GraphID", int]:
-        """Prefer the supplied placement to the default ASAP candidate."""
+    def _warm_start_times(self, ops: list[Operation]) -> dict["GraphID", int] | None:
+        """Recover absolute times once, before bounding or hinting the model."""
         seed = self._warm_start
         if seed is not None and all(op.graph_id in seed.start_times for op in ops):
             starts = seed.start_times.copy()
@@ -2123,6 +2120,80 @@ class _OptimizationScheduler(_AutomaticScheduler):
                     for op_id, stage in stages.items():
                         starts[op_id] += (stage - base) * seed.schedule_time
             return starts
+        return None
+
+    def _valid_warm_start(self, ops: list[Operation], period: int) -> bool:
+        """Check feasibility at the seed period under the *current* constraints."""
+        starts = self._seed_starts
+        if starts is None or period <= 0:
+            return False
+        cyclic = self._schedule.cyclic
+        horizon = max(period, self._max_time or 0)
+        occupancy = defaultdict(Counter)
+        stages = {}
+        for op in ops:
+            key = op.graph_id
+            start = starts[key]
+            if not isinstance(start, int) or not 0 <= start <= horizon:
+                return False
+            if not cyclic and start + _end_offset(op) > period:
+                return False
+            if key in self._input_times and start != self._input_times[key]:
+                return False
+            if key in self._output_times:
+                time = self._output_times[key]
+                if cyclic:
+                    if (
+                        time > period
+                        or start % period != time % period
+                        or (time == period and not start)
+                    ):
+                        return False
+                elif start != time:
+                    return False
+            if cyclic:
+                stages[key] = (
+                    max(0, start - 1) if isinstance(op, Output) else start
+                ) // period
+            name = op.type_name()
+            if name in self._max_resources:
+                occupancy[name].update(
+                    _execution_occupancy(
+                        start, op.execution_time, period if cyclic else None
+                    )
+                )
+        if any(
+            max(slots.values(), default=0) > self._max_resources[name]
+            for name, slots in occupancy.items()
+        ):
+            return False
+        bases = {starts[key] - delta for key, delta in self._output_delta_times.items()}
+        if len(bases) > 1 or min(bases, default=0) < 0:
+            return False
+        for edge in self._connections:
+            src = edge.source.operation.graph_id
+            dst = edge.destination.operation.graph_id
+            produced = starts[src] + edge.source_offset
+            if (
+                produced
+                > starts[dst] + edge.destination_offset + edge.delay_count * period
+            ):
+                return False
+            if cyclic:
+                wrapped = starts[src] % period + edge.source_offset > period
+                if edge.delay_count + stages[dst] - stages[src] < wrapped:
+                    return False
+        return True
+
+    def _initial_starts(
+        self,
+        ops: list[Operation],
+        lower: dict["GraphID", int],
+        upper: dict["GraphID", int],
+    ) -> dict["GraphID", int]:
+        """Prefer the supplied placement to the default ASAP candidate."""
+        if self._seed_starts is not None:
+            return self._seed_starts
 
         starts = lower.copy()
         if self._output_delta_times and not self._schedule.cyclic:
@@ -2151,6 +2222,117 @@ class _OptimizationScheduler(_AutomaticScheduler):
             )
         )
 
+    def _timing_order(
+        self, ops: list[Operation], *, reverse: bool = False
+    ) -> dict["GraphID", list[tuple["GraphID", int]]]:
+        """Topologically ordered dependencies independent of the period."""
+        incoming: dict[GraphID, list[tuple[GraphID, int]]] = {
+            op.graph_id: [] for op in ops
+        }
+        order = TopologicalSorter()
+        for op_id in incoming:
+            order.add(op_id)
+        for edge in self._connections:
+            if edge.delay_count:
+                continue
+            src = edge.source.operation.graph_id
+            dst = edge.destination.operation.graph_id
+            if reverse:
+                src, dst = dst, src
+            order.add(dst, src)
+            incoming[dst].append((src, edge.source_offset - edge.destination_offset))
+        return {key: incoming[key] for key in order.static_order()}
+
+    def _propagate_bounds(
+        self,
+        ops: list[Operation],
+        incoming: dict["GraphID", list[tuple["GraphID", int]]],
+        bounds: dict["GraphID", int],
+    ) -> None:
+        """Tighten earliest starts, or negated latest starts on the reversed DAG."""
+        counts = Counter(op.type_name() for op in ops if op.execution_time)
+        limited = {
+            op.graph_id: (op.type_name(), op.execution_time)
+            for op in ops
+            if op.execution_time
+            and op.type_name() in self._max_resources
+            and counts[op.type_name()] > self._max_resources[op.type_name()]
+        }
+        if not limited:
+            for dst, edges in incoming.items():
+                for src, gap in edges:
+                    bounds[dst] = max(bounds[dst], bounds[src] + gap)
+            return
+        # Retain only the frontier of the transitive closure. A shared
+        # ancestor counts once, with its strongest start-to-start separation.
+        uses = Counter(src for edges in incoming.values() for src, _ in edges)
+        ancestors = {}
+        for dst, edges in incoming.items():
+            distances = {}
+            for src, gap in edges:
+                bounds[dst] = max(bounds[dst], bounds[src] + gap)
+                for key, distance in ancestors[src].items():
+                    candidate = distance + gap
+                    distances[key] = max(distances.get(key, candidate), candidate)
+                uses[src] -= 1
+                if not uses[src]:
+                    del ancestors[src]
+
+            groups = defaultdict(list)
+            for key, gap in distances.items():
+                name, duration = limited[key]
+                groups[name].append((gap, bounds[key], duration))
+            for name, group in groups.items():
+                limit = self._max_resources[name]
+                if len(group) <= limit:
+                    continue
+                # Each prefix must start at least 'gap' before dst. At
+                # most 'limit' starts fit in any 'duration' consecutive
+                # slots (using the shortest reservation in that prefix).
+                # This remains true in reverse and before modulo folding.
+                group.sort(reverse=True)
+                _, release, duration = group[0]
+                for i, (gap, start, busy) in enumerate(group):
+                    release = min(release, start)
+                    duration = min(duration, busy)
+                    bounds[dst] = max(
+                        bounds[dst], release + i // limit * duration + gap
+                    )
+            if uses[dst]:
+                if dst in limited:
+                    distances[dst] = 0
+                ancestors[dst] = distances
+
+    def _greedy_deadline(
+        self,
+        ops: list[Operation],
+        incoming: dict["GraphID", list[tuple["GraphID", int]]],
+    ) -> int | None:
+        """Bound makespan by a feasible placement, not by individual greedy starts."""
+        operations = {op.graph_id: op for op in ops}
+        fixed = self._input_times | self._output_times
+        starts = {}
+        available = defaultdict(list)
+        deadline = 1
+        for key, edges in incoming.items():
+            op = operations[key]
+            start = fixed.get(key, 0)
+            for src, gap in edges:
+                start = max(start, starts[src] + gap)
+            name = op.type_name()
+            if name in self._max_resources and op.execution_time:
+                free = available[name]
+                if len(free) < self._max_resources[name]:
+                    heappush(free, start + op.execution_time)
+                else:
+                    start = max(start, free[0])
+                    heapreplace(free, start + op.execution_time)
+            if key in fixed and start != fixed[key]:
+                return None
+            starts[key] = start
+            deadline = max(deadline, start + _end_offset(op))
+        return deadline
+
     def _solve_shortest(
         self, schedule: "Schedule", ops: list[Operation]
     ) -> tuple[int, int]:
@@ -2160,6 +2342,12 @@ class _OptimizationScheduler(_AutomaticScheduler):
             raise ValueError("max_time is only supported for cyclic scheduling.")
         if deadline is not None and (not isinstance(deadline, int) or deadline <= 0):
             raise ValueError("A positive schedule time is required.")
+        if self._warm_start is not None:
+            period = self._warm_start.schedule_time
+            if (deadline is None or period < deadline) and self._valid_warm_start(
+                ops, period
+            ):
+                deadline = period
         if deadline is None:
             # Serial execution after the last fixed event leaves room for
             # every latency, PE reservation and relative output offset.
@@ -2172,21 +2360,20 @@ class _OptimizationScheduler(_AutomaticScheduler):
 
         # Propagate only within-iteration dependencies. These windows hold
         # for every candidate period, including graphs with feedback.
-        predecessors = defaultdict(list)
-        order = TopologicalSorter()
-        for edge in self._connections:
-            if not edge.delay_count:
-                src = edge.source.operation.graph_id
-                dst = edge.destination.operation.graph_id
-                order.add(dst, src)
-                predecessors[dst].append(
-                    (src, edge.source_offset - edge.destination_offset)
-                )
-        ordered = list(order.static_order())
+        predecessors = self._timing_order(ops)
+        successors = self._timing_order(ops, reverse=True)
         lower = {op.graph_id: self._input_times.get(op.graph_id, 0) for op in ops}
-        for dst in ordered:
-            for src, gap in predecessors[dst]:
-                lower[dst] = max(lower[dst], lower[src] + gap)
+        self._propagate_bounds(ops, predecessors, lower)
+        if (
+            self._max_resources
+            and not schedule.cyclic
+            and not self._output_delta_times
+            and self._warm_start is None
+            and not any(edge.delay_count for edge in self._connections)
+        ):
+            candidate = self._greedy_deadline(ops, predecessors)
+            if candidate is not None:
+                deadline = min(deadline, candidate)
 
         earliest = max([1, *self._output_times.values()])
         last_start = max(lower.values(), default=0)
@@ -2207,17 +2394,20 @@ class _OptimizationScheduler(_AutomaticScheduler):
             and any(edge.delay_count for edge in self._connections)
         )
         periods = range(earliest, deadline + 1) if search else [deadline]
+        # Distances from the horizon are period-independent except for
+        # absolute output deadlines (cyclic output times are phases).
+        remaining = {
+            op.graph_id: 0 if schedule.cyclic else _end_offset(op) for op in ops
+        }
+        if schedule.cyclic or not self._output_times:
+            self._propagate_bounds(ops, successors, remaining)
         for period in periods:
             horizon = max(period, self._max_time or 0)
-            upper = {
-                op.graph_id: horizon if schedule.cyclic else horizon - _end_offset(op)
-                for op in ops
-            }
-            if not schedule.cyclic:
-                upper.update(self._output_times)
-            for dst in reversed(ordered):
-                for src, gap in predecessors[dst]:
-                    upper[src] = min(upper[src], upper[dst] - gap)
+            if not schedule.cyclic and self._output_times:
+                for key, time in self._output_times.items():
+                    remaining[key] = horizon - time
+                self._propagate_bounds(ops, successors, remaining)
+            upper = {key: horizon - time for key, time in remaining.items()}
             if any(lower[key] > value for key, value in upper.items()):
                 continue
             try:
@@ -2250,6 +2440,13 @@ class _OptimizationScheduler(_AutomaticScheduler):
             schedule._schedule_time = period
         else:
             lower, upper, period, horizon = self._get_timing_bounds(schedule)
+            if self._max_resources:
+                self._propagate_bounds(ops, self._timing_order(ops), lower)
+                backwards = {key: -time for key, time in upper.items()}
+                self._propagate_bounds(
+                    ops, self._timing_order(ops, reverse=True), backwards
+                )
+                upper = {key: -time for key, time in backwards.items()}
             self._solve_model(schedule, ops, lower, upper, period, horizon)
 
         self._prepare_start_times(schedule, period)
@@ -2617,6 +2814,8 @@ class ILPScheduler(_OptimizationScheduler):
     warm_start : :class:`~b_asic.schedule.Schedule`, optional
         Candidate placement by operation ID. Only feasible candidates are
         hinted to supporting solvers; starts are never fixed by the hint.
+        When minimizing time, a feasible candidate also caps the search at
+        its schedule time unless a shorter deadline was supplied.
     resource_weight : float, default: 1
         Weight of the sum of peak resource counts per operation type, including I/O.
     read_weight : float, default: 0
@@ -2957,6 +3156,8 @@ class CPScheduler(_OptimizationScheduler):
     warm_start : :class:`~b_asic.schedule.Schedule`, optional
         Candidate placement by operation ID. Only feasible candidates are
         hinted to supporting solvers; starts are never fixed by the hint.
+        When minimizing time, a feasible candidate also caps the search at
+        its schedule time unless a shorter deadline was supplied.
     resource_weight : float, default: 1
         Weight of the sum of peak resource counts per operation type, including I/O.
     read_weight : float, default: 0
