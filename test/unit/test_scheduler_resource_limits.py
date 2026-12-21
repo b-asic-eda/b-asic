@@ -31,6 +31,97 @@ def _parallel(count=3, latency=2, duration=2):
     return SFG(inputs=[source], outputs=[Output(op) for op in products])
 
 
+@pytest.mark.parametrize("cyclic", [False, True])
+@pytest.mark.parametrize("deadline", [None, 12])
+def test_resource_windows_at_fork_and_join(
+    scheduler_type, monkeypatch, cyclic, deadline
+):
+    source = Input()
+    a, b, c = [
+        ConstantMultiplication(i, source, latency=2, execution_time=3)
+        for i in (2, 3, 4)
+    ]
+    left = Addition(a, b, latency=1, execution_time=1)
+    right = Addition(b, c, latency=1, execution_time=1)
+    graph = SFG(
+        inputs=[source],
+        outputs=[Output(Addition(left, right, latency=1, execution_time=1))],
+    )
+    scheduler = scheduler_type(max_resources={"cmul": 1}, resource_weight=0)
+    solve = scheduler._solve_model
+    windows = []
+
+    def capture(schedule, ops, lower, upper, period, horizon, **kwargs):
+        windows.append((lower, upper, horizon))
+        return solve(schedule, ops, lower, upper, period, horizon, **kwargs)
+
+    monkeypatch.setattr(scheduler, "_solve_model", capture)
+    result = Schedule(graph, scheduler, schedule_time=deadline, cyclic=cyclic)
+    assert result.schedule_time == (deadline or 10)
+    lower, upper, horizon = windows[-1]
+    # Three distinct products (b is shared) start at least three cycles
+    # apart. The last then needs two cycles of latency and two additions.
+    assert lower["out0"] == 10
+    assert upper["in0"] == horizon - 10
+    if deadline is None:
+        assert horizon == 10
+        # All three products remain free to run first or last.
+        for i in range(3):
+            assert (lower[f"cmul{i}"], upper[f"cmul{i}"]) == (0, 6)
+
+
+def test_greedy_deadline_does_not_fix_resource_order(scheduler_type):
+    source = Input()
+    short = ConstantMultiplication(2, source, latency=1, execution_time=2)
+    long = ConstantMultiplication(3, source, latency=5, execution_time=2)
+    graph = SFG(inputs=[source], outputs=[Output(short), Output(long)])
+    result = Schedule(graph, scheduler_type(max_resources={"cmul": 1}))
+    assert result.schedule_time == 5
+    assert result.start_times["out1"] == 5
+
+
+@pytest.mark.parametrize(
+    ("deadline", "minimize", "expected"),
+    [(None, False, 8), (10, True, 8), (7, True, 7), (10, False, 10)],
+)
+def test_warm_start_deadline(scheduler_type, monkeypatch, deadline, minimize, expected):
+    graph = _parallel()
+    starts = {
+        "in0": 0,
+        "cmul0": 0,
+        "cmul1": 2,
+        "cmul2": 4,
+        "out0": 2,
+        "out1": 4,
+        "out2": 6,
+    }
+    seed = Schedule(graph, schedule_time=8, start_times=starts, laps={})
+    scheduler = scheduler_type(
+        max_resources={"cmul": 1}, warm_start=seed, minimize_schedule_time=minimize
+    )
+    solve = scheduler._solve_model
+
+    def capture(schedule, ops, lower, upper, period, horizon, **kwargs):
+        assert period == horizon == expected
+        assert upper["out2"] == expected
+        return solve(schedule, ops, lower, upper, period, horizon, **kwargs)
+
+    monkeypatch.setattr(scheduler, "_solve_model", capture)
+    result = Schedule(graph, scheduler, schedule_time=deadline)
+    assert result.schedule_time == (10 if expected == 10 else 6)
+    assert seed.schedule_time == 8
+
+
+@pytest.mark.parametrize("cyclic", [False, True])
+def test_infeasible_seed_does_not_cap_search(scheduler_type, cyclic):
+    graph = _parallel()
+    seed = Schedule(graph, scheduler_type(), schedule_time=2, cyclic=cyclic)
+    result = Schedule(
+        graph, scheduler_type(max_resources={"cmul": 1}, warm_start=seed), cyclic=cyclic
+    )
+    assert result.schedule_time == 6
+
+
 @pytest.mark.parametrize("weight", [0, 100])
 @pytest.mark.parametrize("cyclic", [False, True])
 def test_minimum_length_with_pe_limits(scheduler_type, weight, cyclic):
