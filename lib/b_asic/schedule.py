@@ -361,9 +361,8 @@ class Schedule:
             raise ValueError(f"No operation with graph_id {graph_id!r} in schedule")
         minimum = sys.maxsize
         for signal_slacks in self._forward_slacks(graph_id).values():
-            for signal, slack in signal_slacks.items():
-                if not isinstance(signal.destination_operation, Sink):
-                    minimum = min(minimum, slack)
+            for slack in signal_slacks.values():
+                minimum = min(minimum, slack)
         return minimum
 
     def _forward_slacks(
@@ -387,6 +386,9 @@ class Schedule:
             available_time -= self._schedule_time
         for signal in output_port.signals:
             destination = cast(InputPort, signal.destination)
+            # Sinks follow their producer and may not be placed yet during retiming.
+            if isinstance(destination.operation, Sink):
+                continue
             usage_time = (
                 cast(int, destination.latency_offset)
                 + self._start_times[destination.operation.graph_id]
@@ -1075,8 +1077,6 @@ class Schedule:
             tmp_available = tmp_start + cast(int, out_port.latency_offset)
             new_available = tmp_available % self._schedule_time
             for signal, signal_slack in signal_slacks.items():
-                if isinstance(signal.destination_operation, Sink):
-                    continue
                 # New slack
                 new_slack = signal_slack - time
                 # Compute a lower limit on laps
@@ -1373,7 +1373,6 @@ class Schedule:
                 reads = {
                     cast(InputPort, signal.destination): slack
                     for signal, slack in signals.items()
-                    if not isinstance(signal.destination_operation, Sink)
                 }
                 if not reads:
                     continue
