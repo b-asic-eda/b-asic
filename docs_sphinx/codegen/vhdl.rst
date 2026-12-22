@@ -100,6 +100,52 @@ port-typed ``res_overflow_0``, etc.; the core owns quantization and overflow.
 Report only the pipeline stages moved inside the core from the input register
 budget. They must stall with ``en``; the wrapper emits the remaining registers.
 
+Complex multiplication
+----------------------
+
+Use ``multiplication_method`` for complex fixed-point ``Multiplication``, ``MAD``
+and ``MADS``, or for complex floating-point ``Multiplication`` with the AMD
+backend. Select one method for the design or give a dictionary keyed by PE
+entity name. Unlisted PEs use ``"four"``::
+
+    printer.print(multiplication_method="threealt")
+    printer.print(multiplication_method={"mul0": "three", "mads0": "four"})
+
+For inputs ``a + jb`` and ``c + jd``, the methods match the decompositions in
+``SFG.complex_to_real``:
+
+* ``"four"`` (default) computes ``ac - bd`` and ``ad + bc``.
+* ``"three"`` computes ``ac - bd`` and ``(a+b)(c+d) - (ac+bd)``.
+* ``"threealt"`` shares ``k = d(a+b)`` between ``a(c+d) - k`` and ``k + b(c-d)``.
+
+Fixed-point pre-adds, products, recombination and accumulation retain full
+precision. Each component is quantized and overflow-checked only at the PE
+output. By default a positive latency reserves one output register when
+possible. The first available internal stage registers the real products.
+Further stages separate accumulation, pre-adds, the extra adder in ``"three"``
+and the final cast, where applicable. Remaining cycles use input registers.
+Accumulator data and control follow the selected pipeline, including when
+the accumulator arrives later than the factors.
+
+With ``fp_backend="amd"``, supply non-blocking ``fp_mul`` and ``fp_addsub`` IPs
+in the computation format. Each IP rounds separately, so the three methods
+can differ numerically. As with other AMD operators, use ``pe_registers`` to
+specify the register budget **excluding** IP latency. Each path includes
+one multiplier and, respectively, one (``"four"``), three (``"three"``) or
+two (``"threealt"``) add/subtract latencies. Set ``fp_addsub_latency`` (default
+zero) to the latency of one adder so bypass paths are delayed accordingly.
+For example, with a two-cycle multiplier and one-cycle adders, this schedules
+an eight-cycle product with three generated register stages::
+
+    printer.print(
+        fp_backend="amd", multiplication_method="three",
+        fp_addsub_latency=1, pe_registers={"mul0": (2, 1)},
+    )
+
+Generated registers stall on ``en``. The AMD interface drives input valid
+signals rather than a clock enable; keep ``en`` asserted while samples are
+in flight through internally pipelined IP.
+
 Streaming interfaces
 --------------------
 
