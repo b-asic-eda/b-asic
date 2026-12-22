@@ -1152,21 +1152,17 @@ class Schedule:
         graph_id : :data:`~b_asic.types.GraphID`
             The graph id of the operation to move.
         """
-        forward_slack = self.forward_slack(graph_id)
-        if forward_slack == sys.maxsize:
-            operation = cast(Operation, self._sfg.find_by_id(graph_id))
-            self.move_operation(
-                graph_id,
-                max(
-                    0,
-                    self.schedule_time
-                    - operation.latency
-                    - self._start_times[graph_id],
-                ),
-            )
-        else:
-            self.move_operation(graph_id, forward_slack)
-        return self
+        return self.move_operation(graph_id, self._alap_shift(graph_id))
+
+    def _alap_shift(self, graph_id: GraphID) -> int:
+        """Limit operations without real consumers to the schedule horizon."""
+        slack = self.forward_slack(graph_id)
+        if slack != sys.maxsize:
+            return slack
+        operation = cast(Operation, self._sfg.find_by_id(graph_id))
+        return max(
+            0, self.schedule_time - operation.latency - self._start_times[graph_id]
+        )
 
     def move_operation_asap(self, graph_id: GraphID) -> "Schedule":
         """

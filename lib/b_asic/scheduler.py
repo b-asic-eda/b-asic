@@ -427,6 +427,32 @@ class _AutomaticScheduler(Scheduler):
         if self._sort_y_location:
             schedule.sort_y_locations_on_start_times()
 
+    def _can_bound_alap_directly(self, sfg: SFG) -> bool:
+        """Leave lap handling, utility placement and relative outputs to full ALAP."""
+        return not self._output_delta_times and not any(
+            isinstance(op, (Delay, DontCare, Sink)) for op in sfg.operations
+        )
+
+    def _absolute_alap_bounds(
+        self, sfg: SFG, earliest: dict["GraphID", int], horizon: int
+    ) -> dict["GraphID", int]:
+        """Propagate deadlines without moving operations or folding at the horizon."""
+        latest = dict.fromkeys(earliest, horizon)
+        latest.update(self._input_times)
+        for step in reversed(sfg.get_precedence_list()):
+            for port in step:
+                op_id = port.operation.graph_id
+                if op_id in self._input_times:
+                    continue
+                offset = cast(int, port.latency_offset)
+                for signal in port.signals:
+                    dest = cast(InputPort, signal.destination)
+                    deadline = latest[dest.operation.graph_id] + cast(
+                        int, dest.latency_offset
+                    )
+                    latest[op_id] = min(latest[op_id], deadline - offset)
+        return latest
+
     def _prepare_constants(self, schedule: "Schedule") -> None:
         """Split constant fanouts and merge copies whose reads must coincide."""
         # Split once, before list scheduling or building either solver model.
@@ -700,22 +726,20 @@ class ALAPScheduler(_AutomaticScheduler):
 
     def _schedule_operations(self, schedule: "Schedule") -> None:
         self._begin_scheduling(schedule)
+        # ASAP removes delays. Keep the original precedence order, where
+        # delays break feedback paths, rather than reconstructing the SFG.
+        precedence = schedule._sfg.get_precedence_list()
         ASAPScheduler(
             input_times=self._input_times,
             output_delta_times=self._output_delta_times,
             output_times=self._output_times,
             sort_y_location=False,
         )._schedule_operations(schedule)
-        self._op_laps = {}
-
-        for input_op in schedule.sfg.find_by_type(Input):
-            input_op = cast(Input, input_op)
-            self._op_laps[input_op.graph_id] = 0
+        self._op_laps = dict.fromkeys(self._input_times, 0)
 
         log.debug("ALAP scheduling starting")
         # move all outputs ALAP before operations
-        for output in schedule.sfg.find_by_type(Output):
-            output = cast(Output, output)
+        for output in schedule._sfg.find_by_type(Output):
             self._op_laps[output.graph_id] = 0
             if (
                 output.graph_id in self._output_delta_times
@@ -725,19 +749,23 @@ class ALAPScheduler(_AutomaticScheduler):
             schedule.move_operation_alap(output.graph_id)
 
         # move all operations ALAP
-        for step in reversed(schedule.sfg.get_precedence_list()):
+        for step in reversed(precedence):
             for outport in step:
                 op = outport.operation
-                if not isinstance(op, Delay) and op.graph_id not in self._input_times:
-                    new_unwrapped_start_time = schedule.start_times[
-                        op.graph_id
-                    ] + schedule.forward_slack(op.graph_id)
-                    self._op_laps[op.graph_id] = (
-                        new_unwrapped_start_time // schedule._schedule_time
-                        if schedule._schedule_time
-                        else 0
-                    )
-                    schedule.move_operation_alap(op.graph_id)
+                # All ports of an operation occur in the same step.
+                if (
+                    outport.index
+                    or isinstance(op, Delay)
+                    or op.graph_id in self._input_times
+                ):
+                    continue
+                op_id = op.graph_id
+                slack = schedule._alap_shift(op_id)
+                latest = schedule.start_times[op_id] + slack
+                self._op_laps[op_id] = (
+                    latest // schedule.schedule_time if schedule.schedule_time else 0
+                )
+                schedule.move_operation(op_id, slack)
 
         log.debug("ALAP scheduling completed")
         # adjust the scheduling time if empty time slots have appeared in the start
@@ -789,9 +817,6 @@ class ListScheduler(_AutomaticScheduler):
     """
 
     __slots__ = (
-        "_alap_op_laps",
-        "_alap_schedule_time",
-        "_alap_start_times",
         "_cached_execution_times",
         "_cached_execution_times_in_time",
         "_current_time",
@@ -817,9 +842,6 @@ class ListScheduler(_AutomaticScheduler):
     _fan_outs: dict["GraphID", int]
     _current_time: int
     _cached_execution_times_in_time: dict[type[Operation], defaultdict[int, int]]
-    _alap_start_times: dict["GraphID", int]
-    _alap_op_laps: dict["GraphID", int]
-    _alap_schedule_time: int
     _used_reads: defaultdict[int, set[tuple[OutputPort, int]]]
     _cached_execution_times: dict["GraphID", int]
     _operations: dict["GraphID", Operation]
@@ -975,13 +997,6 @@ class ListScheduler(_AutomaticScheduler):
             output_offsets = [cast(int, output.latency_offset) for output in op.outputs]
             deadlines[op_id] = start_time + min(output_offsets, default=0)
         return deadlines
-
-    def _calculate_alap_output_slacks(self) -> dict["GraphID", int]:
-        return {
-            op_id: self._alap_start_times[op_id]
-            + self._alap_op_laps[op_id] * self._alap_schedule_time
-            for op_id in self._remaining_ops
-        }
 
     def _calculate_fan_outs(self) -> dict["GraphID", int]:
         return {
@@ -1158,31 +1173,26 @@ class ListScheduler(_AutomaticScheduler):
                         f"realize schedule for scheduling time: {self._schedule._schedule_time}."
                     )
 
-        alap_schedule = copy.copy(self._schedule)
-        alap_schedule._laps = self._schedule._laps.copy()
-        alap_schedule._schedule_time = None
-        alap_scheduler = ALAPScheduler(
+        direct = self._can_bound_alap_directly(schedule._sfg)
+        bound_schedule = copy.copy(schedule)
+        bound_schedule._laps = schedule._laps.copy()
+        bound_schedule._schedule_time = None
+        bound_scheduler = (ASAPScheduler if direct else ALAPScheduler)(
             input_times=self._input_times,
             output_delta_times=self._output_delta_times,
             sort_y_location=False,
         )
-        alap_scheduler._schedule_operations(alap_schedule)
-        self._alap_start_times = alap_schedule.start_times
-        self._alap_op_laps = alap_scheduler._op_laps
-        self._alap_schedule_time = alap_schedule._schedule_time
-        self._schedule.start_times = {}
-        for key in self._schedule._laps:
-            self._schedule._laps[key] = 0
-
+        bound_scheduler._schedule_operations(bound_schedule)
+        minimum_time = bound_schedule.schedule_time
         if (
-            not self._schedule._cyclic
-            and self._schedule.schedule_time
-            and alap_schedule.schedule_time > self._schedule.schedule_time
+            not schedule.cyclic
+            and schedule.schedule_time
+            and minimum_time > schedule.schedule_time
         ):
             raise ValueError(
                 f"Provided scheduling time {schedule.schedule_time} cannot be reached, "
                 "try to enable the cyclic property or increase the time to at least "
-                f"{alap_schedule.schedule_time}."
+                f"{minimum_time}."
             )
 
         used_op_types = self._schedule._sfg.get_used_operation_types()
@@ -1232,7 +1242,17 @@ class ListScheduler(_AutomaticScheduler):
         self._remaining_ops_set = set(self._remaining_ops)
         # Only queued operations need priorities. Sinks have ALAP start times
         # but no lap counts, since they follow their producers.
-        self._output_slacks = self._calculate_alap_output_slacks()
+        if direct:
+            latest = self._absolute_alap_bounds(
+                schedule._sfg, bound_schedule.start_times, minimum_time
+            )
+            self._output_slacks = {key: latest[key] for key in self._remaining_ops}
+        else:
+            self._output_slacks = {
+                key: bound_schedule.start_times[key]
+                + bound_scheduler._op_laps[key] * minimum_time
+                for key in self._remaining_ops
+            }
         self._deadlines = self._calculate_deadlines()
         self._fan_outs = self._calculate_fan_outs()
 
@@ -2630,6 +2650,10 @@ class _OptimizationScheduler(_AutomaticScheduler):
             raise ValueError(
                 f"Shortest possible schedule time, {asap_time}, is longer than requested schedule time {period}. Use cyclic scheduling or increase schedule time."
             )
+        if asap_time <= horizon and self._can_bound_alap_directly(schedule._sfg):
+            upper = self._absolute_alap_bounds(schedule._sfg, lower, horizon)
+            return lower, upper, period, horizon
+
         upper = self._get_alap_start_times(
             schedule,
             self._input_times,

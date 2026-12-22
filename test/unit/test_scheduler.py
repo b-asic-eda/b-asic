@@ -5,7 +5,7 @@ import b_asic.scheduler as scheduler_module
 from b_asic.core_operations import Addition, ConstantMultiplication
 from b_asic.fft_operations import R2Butterfly
 from b_asic.schedule import Schedule
-from b_asic.scheduler import ALAPScheduler, ASAPScheduler, ILPScheduler
+from b_asic.scheduler import ALAPScheduler, ASAPScheduler, ILPScheduler, ListScheduler
 from b_asic.sfg import SFG
 from b_asic.sfg_generators import direct_form_1_iir, radix_2_dif_fft
 from b_asic.special_operations import Input, Output
@@ -142,6 +142,53 @@ class TestASAPScheduler:
 
 
 class TestALAPScheduler:
+    def test_no_graph_reconstruction(self, monkeypatch):
+        source = Input()
+        op = ConstantMultiplication(2, source, latency=2)
+        sfg = SFG([source], [Output(op)])
+
+        def unexpected_reconstruction(self):
+            pytest.fail("ALAP should reuse the original precedence list")
+
+        monkeypatch.setattr(Schedule, "_reintroduce_delays", unexpected_reconstruction)
+        schedule = Schedule(sfg, ALAPScheduler(), schedule_time=5)
+        assert schedule.start_times == {"in0": 3, "cmul0": 3, "out0": 5}
+
+    def test_absolute_bounds_match_full_alap(self, monkeypatch):
+        a, b = Input(), Input()
+        butterfly = R2Butterfly(
+            a, b, latency=2, latency_offsets={"in1": 1, "out1": 3}, execution_time=1
+        )
+        slow = ConstantMultiplication(
+            2, butterfly.output(0), latency=4, execution_time=1
+        )
+        fast = ConstantMultiplication(
+            3, butterfly.output(1), latency=0, execution_time=1
+        )
+        sfg = SFG([a, b], [Output(butterfly.output(0)), Output(slow), Output(fast)])
+        inputs = {"in0": 1}
+        schedule = Schedule(sfg, schedule_time=12)
+        solver = ILPScheduler(input_times=inputs)
+        solver._initialize_optimization(schedule)
+        expected = solver._get_alap_start_times(schedule, inputs)
+        assert expected["cmul1"] == 12  # Zero latency: horizon, not folded time zero.
+        assert expected["in1"] == 7
+
+        def unexpected_move(self, graph_id, time):
+            pytest.fail("Feed-forward bounds should not move scheduled operations")
+
+        monkeypatch.setattr(Schedule, "move_operation", unexpected_move)
+        lower, upper, _, _ = solver._get_timing_bounds(schedule)
+        assert upper == expected
+        assert lower["r2bfly0"] == 1
+
+        # List priorities use the minimum horizon (7), not the requested 12.
+        scheduler = ListScheduler(((1, True),), input_times=inputs)
+        scheduler._initialize_scheduler(schedule)
+        assert scheduler._output_slacks == {
+            key: time if key in inputs else time - 5 for key, time in expected.items()
+        }
+
     def test_empty_sfg(self, sfg_empty):
         with pytest.raises(
             ValueError, match=r"Empty signal flow graph cannot be scheduled."
