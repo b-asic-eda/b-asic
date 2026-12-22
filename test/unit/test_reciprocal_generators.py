@@ -14,10 +14,13 @@ from b_asic.resources import ProcessCollection
 from test.unit.test_multiport_codegen import simulate
 
 
-def element(cls, latency, name):
-    op = cls(latency=latency, execution_time=1)
+def element(cls, latency, name, execution_time=1, starts=(0,)):
+    processes = [
+        OperatorProcess(t, cls(latency=latency, execution_time=execution_time))
+        for t in starts
+    ]
     return ProcessingElement(
-        ProcessCollection([OperatorProcess(0, op)], 8), entity_name=name
+        ProcessCollection(processes, 8, cyclic=True), entity_name=name
     )
 
 
@@ -87,6 +90,42 @@ def test_invalid_generator():
         printer.print_ProcessingElement(pe, reciprocal_method="typo")
 
 
+def test_automatic_folding():
+    printer = VhdlPrinter(dt=DataType((2, 4)))
+    pe = element(Reciprocal, 5, "dut", execution_time=3, starts=(2, 7))
+    rtl = printer.print_ProcessingElement(pe, reciprocal_method="digit_recurrence")
+    # Ten digits in three passes of four, with two wrapper input registers.
+    assert "for i in 3 downto 0 loop" in rtl
+    assert "reciprocal_start <= schedule_cnt = 1 or schedule_cnt = 4;" in rtl
+    assert rtl.count("advance(") == 2  # declaration and one shared call
+    assert "reciprocal_stage_" not in rtl
+    assert "reciprocal_rom" in printer.print_ProcessingElement(
+        pe, reciprocal_method="auto"
+    )
+    # No feedback register can be borrowed from an output-only split.
+    rtl = printer.print_ProcessingElement(
+        pe, reciprocal_method="digit_recurrence", pe_registers={"dut": (0, 5)}
+    )
+    assert "feedback" not in rtl
+    assert "advance(initial_state, 9, 0)" in rtl
+
+
+def test_folding_respects_input_arrivals():
+    # The second input arrives late, leaving only two clocks before wraparound.
+    processes = [
+        OperatorProcess(0, Reciprocal(latency=4, execution_time=3)),
+        OperatorProcess(
+            4, Reciprocal(latency_offsets={"in0": 2, "out0": 6}, execution_time=3)
+        ),
+    ]
+    pe = ProcessingElement(ProcessCollection(processes, 8, cyclic=True), "dut")
+    rtl = VhdlPrinter(dt=DataType((2, 4))).print_ProcessingElement(
+        pe, reciprocal_method="digit_recurrence"
+    )
+    assert "for i in 4 downto 0 loop" in rtl
+    assert "reciprocal_start <= schedule_cnt = 0 or schedule_cnt = 2;" in rtl
+
+
 @pytest.mark.vhdl
 @pytest.mark.parametrize("mode", list(QuantizationMode))
 def test_all_rounding_modes(tmp_path, mode):
@@ -117,7 +156,26 @@ def test_formats(tmp_path, wl, signed, package, latency):
     )
 
 
-def check_cores(tmp_path, dt, package, latency):
+@pytest.mark.vhdl
+@pytest.mark.parametrize(
+    ("wl", "package", "latency", "interval", "starts"),
+    [
+        ((2, 4), False, 3, 3, (2, 7)),
+        ((2, 3), True, 2, 3, (2, 7)),
+        ((2, 33), True, 5, 3, (2, 7)),
+        ((2, 2), False, 8, 8, (0,)),
+    ],
+)
+def test_folded_recurrence(tmp_path, wl, package, latency, interval, starts):
+    dt = DataType(
+        wl,
+        overflow_mode=OverflowMode.SATURATION,
+        quantization_mode=QuantizationMode.UNBIASED_ROUNDING,
+    )
+    check_cores(tmp_path, dt, package, latency, interval, starts)
+
+
+def check_cores(tmp_path, dt, package, latency, execution_time=1, starts=(0,)):
     signals, instances, sources = [], [], []
     methods = ["lut", "digit_recurrence"] if dt.bits <= 8 else ["auto"]
     printer = VhdlPrinter(dt=dt, vhdl_2008=package)
@@ -126,7 +184,7 @@ def check_cores(tmp_path, dt, package, latency):
     for cls in (Reciprocal, ReciprocalSquareRoot):
         for method in methods:
             name = f"{cls.type_name()}_{method}"
-            pe = element(cls, latency, name)
+            pe = element(cls, latency, name, execution_time, starts)
             option = (
                 "reciprocal_method" if cls is Reciprocal else "reciprocal_sqrt_method"
             )
@@ -137,7 +195,7 @@ def check_cores(tmp_path, dt, package, latency):
             outputs.append((cls, dtype.scalar_to_bits(output)))
             signals.append(f"signal {output} : {dtype.type_str};")
             instances.append(
-                f'u_{name}: entity work.{name} port map (clk => clk, en => en, schedule_cnt => "000", p_0_in => operand, p_0_out => {output});'
+                f"u_{name}: entity work.{name} port map (clk => clk, en => en, schedule_cnt => cnt, p_0_in => operand, p_0_out => {output});"
             )
 
     bound = 1 << (dt.bits - int(dt.is_signed))
@@ -147,19 +205,30 @@ def check_cores(tmp_path, dt, package, latency):
         if dt.bits <= 8
         else [low, low + 1, -3, -1, 0, 1, 2, 3, 1 << 20, bound - 1]
     )
-    pipe = [0] * latency
+    samples = []
+    for raw in values:
+        # Leave gaps between launches and cross the schedule boundary.
+        while execution_time > 1 and len(samples) % 8 not in starts:
+            samples.append(None)
+        samples.append(raw)
+    idle = None if execution_time > 1 else 0
+    pipe = [idle] * latency
     checks = []
-    for i, raw in enumerate(values + [0] * latency):
-        word = f'std_logic_vector\'("{raw % (1 << dt.bits):0{dt.bits}b}")'
+    for i, raw in enumerate(samples + [idle] * latency):
+        operand = i if raw is None else raw
+        word = f'std_logic_vector\'("{operand % (1 << dt.bits):0{dt.bits}b}")'
+        checks.append(f"cnt <= to_unsigned({i % 8}, cnt'length);")
         checks.append(f"operand <= {dtype.scalar_from_bits(word)};")
         # A disabled clock with a new input must not advance any internal stage.
-        for enabled in [False, True] if latency and i % 4 == 2 else [True]:
+        for enabled in [False, True] if latency and i % 4 in (0, 2) else [True]:
             checks.append(
                 f"en <= '{int(enabled)}'; clk <= '0'; wait for 1 ns; clk <= '1'; wait for 1 ns;"
             )
             if latency and enabled:
                 pipe = [*pipe[1:], raw]
             expected_raw = pipe[0] if latency else raw
+            if expected_raw is None:
+                continue
             for cls, output in outputs:
                 expected = reference(dt, cls, expected_raw)
                 checks.append(
@@ -175,6 +244,7 @@ use ieee.fixed_pkg.all;
 entity tb is end;
 architecture sim of tb is
     signal clk, en : std_logic := '0';
+    signal cnt : unsigned(2 downto 0) := (others => '0');
     signal operand : {dtype.type_str};
     {chr(10).join(signals)}
 begin
