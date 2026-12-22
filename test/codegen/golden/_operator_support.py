@@ -4,6 +4,7 @@ from b_asic.architecture import ProcessingElement
 from b_asic.core_operations import Constant
 from b_asic.process import OperatorProcess
 from b_asic.resources import ProcessCollection
+from b_asic.signal_type import SignalType
 
 
 def make_pe(
@@ -38,7 +39,15 @@ def make_pe(
 
 def check_pe(tmp_path, assert_golden, case, printer, pe, **options):
     """Compare a complete standalone PE and its optional complex-type package."""
-    code = printer.print_ProcessingElement(pe, **options)
+    # Match design-level dispatch, including boolean results of comparisons
+    # and output interfaces whose format is determined by their input.
+    inputs, outputs = pe.processes[0].operation.port_types
+    render = {
+        SignalType.ALGORITHM: printer.print_ProcessingElement,
+        SignalType.INTEGER: printer.print_ProcessingElement_integer,
+        SignalType.BOOLEAN: printer.print_ProcessingElement_boolean,
+    }[(outputs or inputs)[0]]
+    code = render(pe, **options)
     assert code is not None
     (tmp_path / "operator.vhdl").write_text(code, encoding="utf-8", newline="\n")
     if printer.is_complex:
