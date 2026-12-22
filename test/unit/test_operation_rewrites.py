@@ -5,6 +5,8 @@ import math
 import pytest
 
 from b_asic import (
+    MAD,
+    MADS,
     SFG,
     Absolute,
     Addition,
@@ -65,6 +67,24 @@ def test_addsub_rewrite_only_matching_mode(substitute, is_add):
     assert remaining.execution_time == other.execution_time
     assert result.evaluate(16, 8) == graph.evaluate(16, 8)
     assert len(graph.find_by_type(AddSub)) == 2
+
+
+@pytest.mark.parametrize("do_add", [True, False])
+def test_mad_rewrite_to_mads(do_add):
+    a, b, c = Input(), Input(), Input()
+    mad = MAD(a, b, c, name="original", latency=4, execution_time=2, do_add=do_add)
+    graph = SFG([a, b, c], [Output(mad)])
+
+    result = graph.rewrite(MADS, MAD)
+
+    assert not result.find_by_type(MAD)
+    (replacement,) = result.find_by_type(MADS)
+    assert replacement.is_add
+    assert replacement.do_addsub is do_add
+    assert replacement.name == mad.name
+    assert replacement.execution_time is None
+    assert all(offset is None for offset in replacement.latency_offsets.values())
+    assert result.evaluate(2, -3, 5) == graph.evaluate(2, -3, 5)
 
 
 @pytest.mark.parametrize(
