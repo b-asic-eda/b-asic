@@ -117,28 +117,80 @@ def test_fixed_operator(tmp_path, assert_golden, operator_name, factory, format_
     ids=["reciprocal", "reciprocal_square_root"],
 )
 @pytest.mark.parametrize(
-    ("method", "dt", "fixed_pkg", "latency"),
+    ("method", "dt", "fixed_pkg", "latency", "execution_time", "starts"),
     [
-        pytest.param("lut", DataType((2, 3)), False, 0, id="lut-combinational"),
         pytest.param(
-            "lut", DataType((2, 3), is_signed=False), True, 4, id="lut-registered"
+            "lut", DataType((2, 3)), False, 0, 1, (0,), id="lut-combinational"
         ),
         pytest.param(
-            "digit_recurrence", DataType((2, 4)), False, 0, id="digits-combinational"
+            "lut",
+            DataType((2, 3), is_signed=False),
+            True,
+            4,
+            1,
+            (0,),
+            id="lut-registered",
+        ),
+        pytest.param(
+            "digit_recurrence",
+            DataType((2, 4)),
+            False,
+            0,
+            1,
+            (0,),
+            id="digits-combinational",
         ),
         pytest.param(
             "digit_recurrence",
             FIXED_FORMATS["q4_12_sat"],
             True,
             4,
+            1,
+            (0,),
             id="digits-pipelined",
+        ),
+        pytest.param(
+            "digit_recurrence", DataType((2, 4)), False, 2, 2, (0,), id="folded-ii2"
+        ),
+        pytest.param(
+            "digit_recurrence",
+            FIXED_FORMATS["q4_12_sat"],
+            True,
+            5,
+            3,
+            (2, 7),
+            id="folded-ii3-shared",
+        ),
+        pytest.param(
+            "digit_recurrence",
+            DataType((3, 3)),
+            True,
+            8,
+            8,
+            (0,),
+            id="folded-ii8-serial",
         ),
     ],
 )
 def test_reciprocal_generator(
-    tmp_path, assert_golden, name, factory, option, method, dt, fixed_pkg, latency
+    tmp_path,
+    assert_golden,
+    name,
+    factory,
+    option,
+    method,
+    dt,
+    fixed_pkg,
+    latency,
+    execution_time,
+    starts,
 ):
-    pe = make_pe([factory()], latency=latency)
+    pe = make_pe(
+        [factory() for _ in starts],
+        latency=latency,
+        execution_time=execution_time,
+        start_times=starts,
+    )
     printer = VhdlPrinter(dt=dt, vhdl_2008=fixed_pkg)
     # Widths 5 and 6 straddle this cutoff. Automatic and callable selection
     # should emit the explicit method's RTL, not require duplicate snapshots.
@@ -150,10 +202,13 @@ def test_reciprocal_generator(
             == expected
         )
 
+    variant = f"latency{latency}"
+    if execution_time > 1:
+        variant = f"folded_ii{execution_time}_{variant}"
     check_pe(
         tmp_path,
         assert_golden,
-        f"operators/{name}/{method}/latency{latency}",
+        f"operators/{name}/{method}/{variant}",
         printer,
         pe,
         **options,
