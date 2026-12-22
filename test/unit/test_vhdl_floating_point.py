@@ -168,8 +168,8 @@ end;
     )
 
 
-def amd_model(component):
-    """Combinational behavioral stand-in for the separately supplied AMD IP."""
+def amd_model(component, *, registered=False):
+    """Behavioral stand-in for the separately supplied AMD IP."""
     operation_ports = (
         "s_axis_operation_tdata : in std_logic_vector(7 downto 0);\n"
         "s_axis_operation_tvalid : in std_logic;"
@@ -179,6 +179,8 @@ def amd_model(component):
     expression = (
         "a - b when s_axis_operation_tdata(0) = '1' else a + b"
         if operation_ports
+        else "a * b"
+        if component == "fp_mul"
         else "a + b"
     )
     return f"""library ieee;
@@ -199,7 +201,7 @@ begin
     a <= to_float(s_axis_a_tdata, 8, 23);
     b <= to_float(s_axis_b_tdata, 8, 23);
     result <= {expression};
-    m_axis_result_tdata <= to_slv(result);
+    m_axis_result_tdata <= to_slv(result){" when rising_edge(aclk)" if registered else ""};
     m_axis_result_tvalid <= s_axis_a_tvalid and s_axis_b_tvalid;
 end;
 """

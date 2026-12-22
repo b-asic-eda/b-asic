@@ -22,15 +22,22 @@ from b_asic.code_printer.vhdl import (
     streaming,
     top_level,
 )
+from b_asic.code_printer.vhdl.complex_product import (
+    ProductPipeline,
+    complex_product,
+    plan_product,
+)
 from b_asic.code_printer.vhdl.generators import GeneratedCore, OperationGenerator
 from b_asic.code_printer.vhdl.reciprocal import ReciprocalGenerator
 from b_asic.code_printer.vhdl.util import signed_type
 from b_asic.comparison_operations import Comparison, ComparisonType, Select
 from b_asic.core_operations import (
+    MAD,
     MADS,
     Addition,
     AddSub,
     ConstantMultiplication,
+    Multiplication,
     Subtraction,
 )
 from b_asic.data_type import DataType, NumRepresentation, _VhdlDataType
@@ -288,6 +295,15 @@ class VhdlPrinter(Printer):
             and interprets the options that apply to it. Custom operation hooks
             can also accept ``**kwargs``; hooks that take no options remain valid.
 
+            **multiplication_method** : str or dict, default "four"
+                Use four real products (``"four"``) or three (``"three"``, ``"threealt"``)
+                for complex Multiplication (fixed point or AMD floating point)
+                and complex fixed-point MAD and MADS. A dictionary selects by PE
+                entity name, defaulting to ``"four"`` for other PEs.
+            **fp_addsub_latency** : int, default 0
+                Internal latency of each AMD fp_addsub IP. Used to balance bypass
+                paths in three-product complex multipliers. Exclude IP cycles
+                from ``pe_registers`` as for other AMD operators.
             **reciprocal_method**, **reciprocal_sqrt_method** : str or callable
                 Real fixed-point implementation: ``"lut"``, ``"digit_recurrence"``,
                 ``"auto"``, or a generator callable accepting the PE, its VHDL
@@ -1083,6 +1099,21 @@ class VhdlPrinter(Printer):
                 return (0, 0)
             # Default to latency-based register insertion
             latency = pe._latency
+            if (
+                pe.operation_type in (Multiplication, MAD, MADS)
+                and self.is_complex
+                and (
+                    pe.operation_type is Multiplication
+                    or self._dt.num_repr == NumRepresentation.FIXED_POINT
+                )
+                and any(
+                    max(p.operation.input_latency_offsets)
+                    == p.operation.output_latency_offsets[0]
+                    for p in pe.processes
+                )
+            ):
+                # The last operand arrives on the output cycle itself.
+                return latency, 0
             return (latency - 1, 1) if latency > 0 else (0, 0)
 
         n_in, n_out = split
@@ -1117,9 +1148,8 @@ class VhdlPrinter(Printer):
             )
         return n_in, n_out
 
-    @staticmethod
-    def _fp_backend_for(pe, options) -> str:
-        backend = options.get("fp_backend", "")
+    def _fp_backend_for(self, pe, options) -> str:
+        backend = options.get("fp_backend", self._print_defaults.get("fp_backend", ""))
         if isinstance(backend, dict):
             backend = backend.get(pe.entity_name, "")
         return str(backend).lower()
@@ -1176,6 +1206,12 @@ class VhdlPrinter(Printer):
             and self._coefficient_kinds(pe) == (True, True, False)
         ):
             n_in -= 1
+        elif (
+            pe.operation_type in (MAD, MADS)
+            and dt.num_repr == NumRepresentation.FIXED_POINT
+            and dt.is_complex
+        ):
+            n_in = self._product_pipeline(pe, options, n_in).control_cycle
         elif (
             pe.operation_type is MADS
             and dt.num_repr == NumRepresentation.FLOATING_POINT
@@ -2211,6 +2247,72 @@ class VhdlPrinter(Printer):
             code.getvalue(),
         )
 
+    def _product_pipeline(
+        self, pe: "ProcessingElement", options: dict, pre: int
+    ) -> ProductPipeline:
+        method = options.get(
+            "multiplication_method",
+            self._print_defaults.get("multiplication_method", "four"),
+        )
+        return plan_product(
+            pe,
+            method,
+            pre,
+            floating=self._dt.num_repr == NumRepresentation.FLOATING_POINT,
+        )
+
+    def _print_complex_product(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
+        floating = self._dt.num_repr == NumRepresentation.FLOATING_POINT
+        if floating and self._fp_backend != "amd":
+            return self.print_default(**kwargs)
+        pre = self._register_split[0] if self._register_split else 0
+        pipeline = self._product_pipeline(pe, kwargs, pre)
+        declarations, code = io.StringIO(), io.StringIO()
+        if floating:
+            self._declare_amd_fp(declarations, "fp_mul")
+            self._declare_amd_fp(declarations, "fp_addsub", operation=True)
+        wl = complex_product(
+            declarations,
+            code,
+            self._dt,
+            pipeline,
+            subtract=pe.operation_type is MADS,
+            fp_addsub_latency=kwargs.get(
+                "fp_addsub_latency", self._print_defaults.get("fp_addsub_latency", 0)
+            )
+            if floating
+            else 0,
+        )
+        if floating:
+            # IP results are already rounded to the final format.
+            words = ["res_arith_0_re", "res_arith_0_im"]
+        else:
+            # Keep numeric_std indexing through the single final cast, even for
+            # fixed_pkg ports. Unsigned products can have negative components.
+            cast, body = self._print_word_cast(wl, self._dt.wl, 0, "signed", **kwargs)
+            declarations.write(cast)
+            code.write(body)
+            words = [
+                f"std_logic_vector(res_overflow_0_{part})" for part in ("re", "im")
+            ]
+        self._write_value_result(
+            declarations,
+            code,
+            [self._dt.scalar_from_bits(word) for word in words],
+        )
+        return [], self._use_generated_core(
+            GeneratedCore(
+                declarations.getvalue(), code.getvalue(), pipeline.input_stages
+            )
+        )
+
+    print_Multiplication_fixed_point_complex = _print_complex_product
+    print_MAD_fixed_point_complex = _print_complex_product
+    print_MADS_fixed_point_complex = _print_complex_product
+    print_Multiplication_floating_point_complex = _print_complex_product
+
     def print_ConstantMultiplication_fixed_point_real(
         self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
@@ -3008,17 +3110,14 @@ class VhdlPrinter(Printer):
             return self._amd_fp_mads_fma()
         return self._amd_fp_mads_chained_backend()
 
-    def _amd_fp_backend(
+    def _declare_amd_fp(
         self,
-        label: str,
+        declarations: io.StringIO,
+        component_name: str,
         *,
-        component_name: str = "floating_point_0",
         two_inputs: bool = True,
-        operation_signal: str | None = None,
-        real_only: bool = False,
-    ) -> "tuple[WLS, CODE]":
-        declarations, code = io.StringIO(), io.StringIO()
-        # Component declaration
+        operation: bool = False,
+    ) -> None:
         common.write(declarations, 1, f"component {component_name}")
         common.write(declarations, 2, "port (")
         common.write(declarations, 3, "aclk : in std_logic;")
@@ -3027,7 +3126,7 @@ class VhdlPrinter(Printer):
         if two_inputs:
             common.write(declarations, 3, f"s_axis_b_tdata : in {self._slv_type_str};")
             common.write(declarations, 3, "s_axis_b_tvalid : in std_logic;")
-        if operation_signal is not None:
+        if operation:
             common.write(
                 declarations,
                 3,
@@ -3040,6 +3139,23 @@ class VhdlPrinter(Printer):
         common.write(declarations, 3, "m_axis_result_tvalid : out std_logic")
         common.write(declarations, 2, ");")
         common.write(declarations, 1, f"end component {component_name};")
+
+    def _amd_fp_backend(
+        self,
+        label: str,
+        *,
+        component_name: str = "floating_point_0",
+        two_inputs: bool = True,
+        operation_signal: str | None = None,
+        real_only: bool = False,
+    ) -> "tuple[WLS, CODE]":
+        declarations, code = io.StringIO(), io.StringIO()
+        self._declare_amd_fp(
+            declarations,
+            component_name,
+            two_inputs=two_inputs,
+            operation=operation_signal is not None,
+        )
         parts = (("_re", ".re"), ("_im", ".im")) if self.is_complex else (("", ""),)
         if real_only:
             parts = (("_re", ".re"),)
@@ -3216,41 +3332,8 @@ class VhdlPrinter(Printer):
         def slv(sig: str) -> str:
             return f"to_slv({sig})" if self._vhdl_2008 else sig
 
-        # --- fp_mul component ---
-        common.write(declarations, 1, "component fp_mul")
-        common.write(declarations, 2, "port (")
-        common.write(declarations, 3, "aclk : in std_logic;")
-        common.write(declarations, 3, f"s_axis_a_tdata : in {self._slv_type_str};")
-        common.write(declarations, 3, "s_axis_a_tvalid : in std_logic;")
-        common.write(declarations, 3, f"s_axis_b_tdata : in {self._slv_type_str};")
-        common.write(declarations, 3, "s_axis_b_tvalid : in std_logic;")
-        common.write(
-            declarations, 3, f"m_axis_result_tdata : out {self._slv_type_str};"
-        )
-        common.write(declarations, 3, "m_axis_result_tvalid : out std_logic")
-        common.write(declarations, 2, ");")
-        common.write(declarations, 1, "end component fp_mul;")
-
-        # --- fp_addsub component ---
-        common.write(declarations, 1, "component fp_addsub")
-        common.write(declarations, 2, "port (")
-        common.write(declarations, 3, "aclk : in std_logic;")
-        common.write(declarations, 3, f"s_axis_a_tdata : in {self._slv_type_str};")
-        common.write(declarations, 3, "s_axis_a_tvalid : in std_logic;")
-        common.write(declarations, 3, f"s_axis_b_tdata : in {self._slv_type_str};")
-        common.write(declarations, 3, "s_axis_b_tvalid : in std_logic;")
-        common.write(
-            declarations,
-            3,
-            "s_axis_operation_tdata : in std_logic_vector(7 downto 0);",
-        )
-        common.write(declarations, 3, "s_axis_operation_tvalid : in std_logic;")
-        common.write(
-            declarations, 3, f"m_axis_result_tdata : out {self._slv_type_str};"
-        )
-        common.write(declarations, 3, "m_axis_result_tvalid : out std_logic")
-        common.write(declarations, 2, ");")
-        common.write(declarations, 1, "end component fp_addsub;")
+        self._declare_amd_fp(declarations, "fp_mul")
+        self._declare_amd_fp(declarations, "fp_addsub", operation=True)
 
         # Signal declarations
         common.signal_declaration(declarations, "mul_result", self._slv_type_str)
@@ -3456,6 +3539,7 @@ class VhdlPrinter(Printer):
         if frac_diff > 0:
             if self._dt.quantization_mode == QuantizationMode.TRUNCATION or (
                 not self._dt.is_signed
+                and type_name != "signed"
                 and self._dt.quantization_mode
                 in (
                     QuantizationMode.MAGNITUDE_TRUNCATION,

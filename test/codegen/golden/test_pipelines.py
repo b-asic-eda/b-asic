@@ -6,6 +6,7 @@ import pytest
 
 from b_asic.code_printer import VhdlPrinter
 from b_asic.core_operations import (
+    MAD,
     MADS,
     Addition,
     AddSub,
@@ -96,6 +97,38 @@ def test_register_placement(
         VhdlPrinter(dt=FORMATS[format_name]),
         pe,
         pe_registers={key: split},
+    )
+
+
+@pytest.mark.parametrize("operator", ["multiplication", "mad", "mads", "amd_mul"])
+@pytest.mark.parametrize(
+    ("method", "latency"),
+    [("four", 0), ("four", 2), ("threealt", 4), ("three", 6)],
+)
+def test_complex_product_pipeline(tmp_path, assert_golden, operator, method, latency):
+    # Capture combinational, registered products, pre-adders and the full
+    # three-product pipeline. Shared accumulators exercise control alignment.
+    floating = operator == "amd_mul"
+    dt = (
+        DataType((8, 23), num_repr=NumRepresentation.FLOATING_POINT, is_complex=True)
+        if floating
+        else FORMATS["complex"]
+    )
+    if operator == "mad":
+        ops = [MAD(do_add=True), MAD(do_add=False)]
+    elif operator == "mads":
+        ops = [MADS(True, do_addsub=False), MADS(False, do_addsub=True)]
+    else:
+        ops = [Multiplication()]
+    check_pe(
+        tmp_path,
+        assert_golden,
+        f"pipelines/complex_product/{operator}/{method}/latency{latency}",
+        VhdlPrinter(dt=dt, vhdl_2008=floating),
+        make_pe(ops, latency=latency),
+        multiplication_method=method,
+        fp_backend="amd" if floating else "",
+        pipeline_pe_control=latency >= 4,
     )
 
 
