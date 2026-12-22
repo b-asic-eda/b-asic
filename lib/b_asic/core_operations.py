@@ -1235,6 +1235,26 @@ class AddSub(AbstractOperation):
     def is_swappable(self) -> bool:
         return self.is_add and self.in0_scale == self.in1_scale and not self.mul_j
 
+    def _rewrite_Addition(self) -> "SFG | None":
+        return self._specialize(Addition) if self.is_add else None
+
+    def _rewrite_Subtraction(self) -> "SFG | None":
+        return self._specialize(Subtraction) if not self.is_add else None
+
+    def _specialize(self, operation: type[Addition | Subtraction]) -> "SFG":
+        return _simplified_sfg(
+            self,
+            lambda inputs: operation(
+                *inputs,
+                name=self.name,
+                mul_j=self.mul_j,
+                in0_scale=self.in0_scale,
+                in1_scale=self.in1_scale,
+                out0_scale=self.out0_scale,
+                signal_type=self.signal_type,
+            ),
+        )
+
     def _negation_propagation(
         self,
         *,
