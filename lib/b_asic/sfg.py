@@ -1116,13 +1116,17 @@ class SFG(AbstractOperation):
 
     def replace(self, target: GraphID, component: Operation) -> "SFG":
         sfg_copy = self()
+        sfg_copy._replace_inplace(target, component)
+        return sfg_copy()
 
+    def _replace_inplace(self, target: GraphID, component: Operation) -> None:
+        """Rewire one target on an owned graph; the caller must rebuild indices."""
         # Check that the target is valid
         if target is None:
             raise ValueError("Given target cannot be None")
         if not isinstance(target, str):
             raise TypeError("Given target is not a GraphID")
-        target_op = sfg_copy.find_by_id(target)
+        target_op = self.find_by_id(target)
         if target_op is None:
             raise ValueError(
                 f"No target operation with Graph ID {target} found in the SFG"
@@ -1145,8 +1149,8 @@ class SFG(AbstractOperation):
             )
 
         if type(component) is not type(target_op):
-            component.graph_id = sfg_copy._graph_id_generator.next_id(
-                component.type_name(), sfg_copy._used_ids
+            component.graph_id = self._graph_id_generator.next_id(
+                component.type_name(), self._used_ids
             )
 
         # Perform the replacement
@@ -1161,14 +1165,12 @@ class SFG(AbstractOperation):
                 signal.set_source(component.output(index_out))
 
         if isinstance(target_op, Output):
-            sfg_copy._output_operations.remove(target_op)
+            self._output_operations.remove(target_op)
             warnings.warn(
-                f"Output port {target_op.graph_id} has been removed", stacklevel=2
+                f"Output port {target_op.graph_id} has been removed", stacklevel=3
             )
         if isinstance(component, Output):
-            sfg_copy._output_operations.append(component)
-
-        return sfg_copy()
+            self._output_operations.append(component)
 
     def insert_operation(
         self,
@@ -4941,67 +4943,77 @@ class SFG(AbstractOperation):
         """
         Return a new SFG with the specified operations rewritten.
 
-        The operations specified by *target* are replaced by the operations specified by *substitute*.
+        Build all replacements from the original graph, then apply them
+        together to a single copy of this SFG.
 
         Parameters
         ----------
         substitute : Type[:class:`~b_asic.operation.Operation`]
             The type of operation to replace the target(s) with.
         target : :data:`~b_asic.sfg.OpSpecifier` | Iterable[:data:`~b_asic.sfg.OpSpecifier`]
-            The operation(s) to be replaced.
+            A graph ID, an operation in this SFG, an operation class, or an
+            iterable mixing these. Classes select all matching operations in
+            the original graph. Each operation is rewritten at most once.
+            Unsupported operations emit a warning and are skipped.
         """
-        if isinstance(target, type) and issubclass(target, Operation):
-            target = self.find_by_type(target)
-        elif not isinstance(target, (list, tuple, set)):
-            target = [target]
-
-        # Validate that the source is an Operation type
         if not isinstance(substitute, type) or not issubclass(substitute, Operation):
             raise TypeError("Substitute must be an Operation type")
 
-        new_sfg = self()
-        for t in target:
-            if isinstance(t, str):
-                op = self.find_by_id(t)
-                if op is None:
-                    raise ValueError(
-                        f"Graph ID {t} not found in SFG and cannot be replaced"
-                    )
-            elif isinstance(t, Operation):
-                op = t
-            elif isinstance(t, type) and issubclass(t, Operation):
-                op = self.find_by_type(t)
-            else:
-                raise TypeError("Target must be a GraphID or an Operation type")
+        if isinstance(target, (str, Operation, type)):
+            target = [target]
 
-            func_name = f"_rewrite_{substitute.__name__}"
-            if hasattr(op, func_name):
-                sub_sfg = getattr(op, func_name)()
-                new_sfg = new_sfg.replace(op.graph_id, sub_sfg)
+        selected: list[GraphComponent] = []
+        for specifier in target:
+            if isinstance(specifier, type) and issubclass(specifier, Operation):
+                selected.extend(self.find_by_type(specifier))
+            elif isinstance(specifier, str):
+                component = self.find_by_id(specifier)
+                if component is None:
+                    raise ValueError(
+                        f"Graph ID {specifier} not found in SFG and cannot be replaced"
+                    )
+                if not isinstance(component, Operation):
+                    raise TypeError(
+                        f"Graph ID {specifier} does not identify an operation"
+                    )
+                selected.append(component)
+            elif isinstance(specifier, Operation):
+                if self.find_by_id(specifier.graph_id) is not specifier:
+                    raise ValueError("Selected operations must belong to this SFG")
+                selected.append(specifier)
             else:
-                warnings.warn(
-                    f"No rewrite method found for target operation type {type(op).__name__} to substitute operation type {substitute.__name__}",
-                    stacklevel=2,
+                raise TypeError(
+                    "Target must be a graph ID, operation, or operation type"
                 )
-                # Try the other way around
-                func_name = f"_from_{type(op).__name__}"
-                if hasattr(substitute, func_name):
-                    sub_sfg = getattr(substitute, func_name)(op)
-                    new_sfg = new_sfg.replace(op.graph_id, sub_sfg)
-                else:
+
+        replacements: dict[GraphID, Operation] = {}
+        for op in dict.fromkeys(selected):
+            rewrite = getattr(op, f"_rewrite_{substitute.__name__}", None)
+            if rewrite is not None:
+                replacements[op.graph_id] = rewrite()
+            else:
+                convert = getattr(substitute, f"_from_{type(op).__name__}", None)
+                if convert is None:
                     warnings.warn(
                         f"No rewrite method found for target operation type {type(op).__name__} to substitute operation type {substitute.__name__}",
                         stacklevel=2,
                     )
-                    return new_sfg()
+                    continue
+                replacements[op.graph_id] = convert(op)
 
-            if not isinstance(sub_sfg, SFG):
-                continue
-
-            new_sfg.find_by_id("sfg0").connect_external_signals_to_components()
-            new_sfg = new_sfg()
-
-        return new_sfg()
+        # Targets are distinct and refer to the original graph. Their index
+        # entries remain valid until each is rewired, even for adjacent targets.
+        new_sfg = self()
+        for graph_id, replacement in replacements.items():
+            new_sfg._replace_inplace(graph_id, replacement)
+            if isinstance(replacement, SFG):
+                # Local IDs must not displace existing host components.
+                for component in replacement.components:
+                    component.graph_id = GraphID("")
+                replacement.connect_external_signals_to_components()
+        if replacements:
+            new_sfg._refresh_components()
+        return new_sfg
 
     def _rewrite_AddSub(self) -> "SFG":
         from b_asic.core_operations import (  # noqa: PLC0415
