@@ -193,8 +193,7 @@ tb_printer.print(
 
 from b_asic.core_operations import AddSub
 
-sfg = sfg.rewrite(AddSub, Addition)
-sfg = sfg.rewrite(AddSub, Subtraction)
+sfg = sfg.rewrite(AddSub, [Addition, Subtraction])
 sfg
 
 # %%
@@ -251,17 +250,19 @@ tb_printer.print(
 # This is done since the CSD representation of these constants is optimal,
 # which is not the case for 7095/8192.
 #
-# Start by propagating the imaginary multiplication into
-# the inputs of "addsub3" and "addsub4" as well as factoring the
-# constant into two smaller parts and rewriting them into addsubs with shifts.
+# Propagate the imaginary multiplication into the second input of each
+# AddSub fed by "cmul1". Then factor the real coefficient into two
+# smaller parts and rewrite them into addsubs with shifts.
+
+for signal in sfg["cmul1"].output(0).signals:
+    assert signal.destination.index == 1
+    signal.destination_operation.mul_j = True
 
 c310 = ConstantMultiplication(55/64)
 c311 = ConstantMultiplication(129/128)
 
 sfg = sfg.replace("cmul1", c310)
 sfg = sfg.insert_operation_after("cmul0", c311)
-sfg["addsub3"].mul_j = True
-sfg["addsub4"].mul_j = True
 
 sfg = sfg.rewrite(AddSub, ConstantMultiplication)
 

@@ -145,6 +145,14 @@ class _RealValuedOperation(AbstractOperation):
             raise TypeError("real_valued must be a bool or None")
         self._real_valued = value
 
+    def _rewrite_input(self, source: SignalSourceProvider) -> SignalSourceProvider:
+        """Preserve real-only evaluation when lowering to generic operations."""
+        if not self.real_valued:
+            return source
+        from b_asic.utility_operations import ComplexToReal  # noqa: PLC0415
+
+        return ComplexToReal(source).output(0)
+
     def copy(self, *args, **kwargs) -> Self:
         copied = cast(Self, super().copy(*args, **kwargs))
         copied.real_valued = self.real_valued
@@ -1660,6 +1668,16 @@ class Min(AbstractOperation):
             raise ValueError("core_operations.Min does not support complex numbers.")
         return min(a, b)
 
+    def _rewrite_Select(self) -> "SFG":
+        """Select the second input only when strictly better, as in min()."""
+        from b_asic.comparison_operations import LessThan, Select  # noqa: PLC0415
+
+        def build(inputs):
+            a, b = inputs
+            return Select(LessThan(b, a), b, a, name=self.name)
+
+        return _simplified_sfg(self, build)
+
     def _complex_to_real(
         self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
     ) -> Sequence[_ComplexPair]:
@@ -1753,6 +1771,16 @@ class Max(AbstractOperation):
         if isinstance(a, complex) or isinstance(b, complex):
             raise ValueError("core_operations.Max does not support complex numbers.")
         return max(a, b)
+
+    def _rewrite_Select(self) -> "SFG":
+        """Select the second input only when strictly better, as in max()."""
+        from b_asic.comparison_operations import GreaterThan, Select  # noqa: PLC0415
+
+        def build(inputs):
+            a, b = inputs
+            return Select(GreaterThan(b, a), b, a, name=self.name)
+
+        return _simplified_sfg(self, build)
 
     def _complex_to_real(
         self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
@@ -1859,22 +1887,7 @@ class Comparator(AbstractOperation):
         from b_asic.special_operations import Input, Output  # noqa: PLC0415
 
         inputs = [Input(), Input()]
-        outputs = []
-        for index, operation_type in enumerate((Min, Max)):
-            offsets = {
-                f"in{i}": port.latency_offset
-                for i, port in enumerate(self.inputs)
-                if port.latency_offset is not None
-            }
-            if self.output(index).latency_offset is not None:
-                offsets["out0"] = self.output(index).latency_offset
-            operation = operation_type(
-                *inputs,
-                name=self.name,
-                latency_offsets=offsets,
-                execution_time=self.execution_time,
-            )
-            outputs.append(Output(operation))
+        outputs = [Output(op(*inputs, name=self.name)) for op in (Min, Max)]
         return SFG(inputs, outputs)
 
     def _rewrite_Max(self) -> "SFG":
@@ -2187,6 +2200,30 @@ class Absolute(_RealValuedOperation):
             a = a.real
         return np_abs(a)
 
+    def _rewrite_Select(self) -> "SFG":
+        """Implement real absolute value by selecting the sign of the input."""
+        from b_asic.comparison_operations import LessThan, Select  # noqa: PLC0415
+
+        def build(inputs):
+            x = self._rewrite_input(inputs[0])
+            return Select(
+                LessThan(x, Constant(0)),
+                Negation(x),
+                x,
+                name=self.name,
+            )
+
+        return _simplified_sfg(self, build)
+
+    def _rewrite_Max(self) -> "SFG":
+        """Implement real absolute value as max(x, -x)."""
+
+        def build(inputs):
+            x = self._rewrite_input(inputs[0])
+            return Max(x, Negation(x), name=self.name)
+
+        return _simplified_sfg(self, build)
+
     def _complex_to_real(
         self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
     ) -> Sequence[_ComplexPair]:
@@ -2444,6 +2481,15 @@ class ConstantMultiplication(AbstractOperation):
     def value(self, value: Num) -> None:
         """Set the constant value of this operation."""
         self.set_param("value", value)
+
+    def _rewrite_Multiplication(self) -> "SFG":
+        """Expose the coefficient as a constant multiplier input."""
+        return _simplified_sfg(
+            self,
+            lambda inputs: Multiplication(
+                inputs[0], Constant(self.value), name=self.name
+            ),
+        )
 
     def _rewrite_AddSub(self) -> "SFG":
         from b_asic.sfg import SFG  # noqa: PLC0415
@@ -2963,6 +3009,18 @@ class Reciprocal(_RealValuedOperation):
             a = a.real
         return float("inf") if a == 0 else 1 / a
 
+    def _rewrite_Division(self) -> "SFG":
+        """Divide one by the input using the original real-valued mode."""
+        return _simplified_sfg(
+            self,
+            lambda inputs: Division(
+                Constant(1),
+                inputs[0],
+                real_valued=self.real_valued,
+                name=self.name,
+            ),
+        )
+
     def _complex_to_real(
         self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
     ) -> Sequence[_ComplexPair]:
@@ -3174,6 +3232,13 @@ class RightShift(AbstractOperation):
             raise ValueError("value must be non-negative")
         self.set_param("value", value)
 
+    def _rewrite_Shift(self) -> "SFG":
+        """Represent the right shift with a signed shift count."""
+        return _simplified_sfg(
+            self,
+            lambda inputs: Shift(self.value, inputs[0], name=self.name),
+        )
+
     def _constant_propagation(self) -> "SFG | None":
         folded = super()._constant_propagation()
         if folded is not None:
@@ -3293,6 +3358,13 @@ class LeftShift(AbstractOperation):
             raise ValueError("value must be non-negative")
         self.set_param("value", value)
 
+    def _rewrite_Shift(self) -> "SFG":
+        """Represent the left shift with a signed shift count."""
+        return _simplified_sfg(
+            self,
+            lambda inputs: Shift(-self.value, inputs[0], name=self.name),
+        )
+
     def _constant_propagation(self) -> "SFG | None":
         folded = super()._constant_propagation()
         if folded is not None:
@@ -3315,15 +3387,14 @@ class Shift(AbstractOperation):
     Arithmetic shift operation.
 
     Shifts the input to the left or right assuming a fixed-point representation, so
-    a multiplication by a power of two. By definition a positive value is a shift to
-    the left.
+    a multiplication by a power of two. A positive value shifts to the right.
 
-    .. math:: y = x \ll \text{value} = 2^{\text{value}}x
+    .. math:: y = x \gg \text{value} = 2^{-\text{value}}x
 
     Parameters
     ----------
     value : int
-        Number of bits to shift. Positive *value* shifts to the left.
+        Number of bits to shift. Positive *value* shifts to the right.
     in0 : :class:`~b_asic.port.SignalSourceProvider`, optional
         The signal to shift.
     name : :data:`~b_asic.types.Name`, optional

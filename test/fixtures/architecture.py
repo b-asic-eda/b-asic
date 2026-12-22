@@ -242,8 +242,8 @@ def arch_r4bf():
 
     sfg = SFG([x0, x1, x2, x3], [y0, y1, y2, y3])
 
-    sfg = sfg.rewrite(AddSub, Addition)
-    sfg = sfg.rewrite(AddSub, Subtraction)
+    # Assign AddSub IDs in graph traversal order for the schedule below.
+    sfg = sfg.rewrite(AddSub, [Addition, Subtraction])
 
     sfg.set_latency_of_type_name("addsub", 1)
     sfg.set_execution_time_of_type_name("addsub", 1)
