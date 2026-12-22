@@ -7,6 +7,7 @@ import pytest
 from b_asic import (
     SFG,
     Absolute,
+    Addition,
     AddSub,
     Constant,
     ConstantMultiplication,
@@ -23,7 +24,47 @@ from b_asic import (
     RightShift,
     Select,
     Shift,
+    SignalType,
+    Subtraction,
 )
+
+
+@pytest.mark.parametrize(
+    ("substitute", "is_add"), [(Addition, True), (Subtraction, False)]
+)
+def test_addsub_rewrite_only_matching_mode(substitute, is_add):
+    a, b = Input(), Input()
+    matching = AddSub(
+        is_add,
+        a,
+        b,
+        name="matching",
+        latency_offsets={"in0": 0, "in1": 1, "out0": 3},
+        execution_time=2,
+        mul_j=True,
+        in0_scale=1,
+        in1_scale=2,
+        out0_scale=3,
+        signal_type=SignalType.ALGORITHM,
+    )
+    other = AddSub(not is_add, a, b, name="other", latency=4, execution_time=3)
+    graph = SFG([a, b], [Output(matching), Output(other)])
+    (original_other,) = graph.find_by_name("other")
+
+    result = graph.rewrite(substitute, AddSub)
+
+    (replacement,) = result.find_by_type(substitute)
+    assert replacement.name == matching.name
+    assert all(offset is None for offset in replacement.latency_offsets.values())
+    assert replacement.execution_time is None
+    assert replacement.signal_type == matching.signal_type
+    (remaining,) = result.find_by_type(AddSub)
+    assert remaining.graph_id == original_other.graph_id
+    assert remaining.is_add is not is_add
+    assert remaining.latency_offsets == other.latency_offsets
+    assert remaining.execution_time == other.execution_time
+    assert result.evaluate(16, 8) == graph.evaluate(16, 8)
+    assert len(graph.find_by_type(AddSub)) == 2
 
 
 @pytest.mark.parametrize(

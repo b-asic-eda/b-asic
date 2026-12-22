@@ -4954,7 +4954,8 @@ class SFG(AbstractOperation):
             A graph ID, an operation in this SFG, an operation class, or an
             iterable mixing these. Classes select all matching operations in
             the original graph. Each operation is rewritten at most once.
-            Unsupported operations emit a warning and are skipped.
+            Unsupported operations emit a warning and are skipped. A rewrite
+            method may return None to skip an individual operation silently.
         """
         if not isinstance(substitute, type) or not issubclass(substitute, Operation):
             raise TypeError("Substitute must be an Operation type")
@@ -4990,7 +4991,9 @@ class SFG(AbstractOperation):
         for op in dict.fromkeys(selected):
             rewrite = getattr(op, f"_rewrite_{substitute.__name__}", None)
             if rewrite is not None:
-                replacements[op.graph_id] = rewrite()
+                replacement = rewrite()
+                if replacement is not None:
+                    replacements[op.graph_id] = replacement
             else:
                 convert = getattr(substitute, f"_from_{type(op).__name__}", None)
                 if convert is None:
