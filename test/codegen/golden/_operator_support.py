@@ -10,6 +10,7 @@ def make_pe(
     operations,
     latency=2,
     *,
+    execution_time=1,
     latency_offsets=None,
     start_times=None,
     schedule_time=8,
@@ -26,7 +27,7 @@ def make_pe(
         # set_latency resets every port offset, so apply overrides afterwards.
         if latency_offsets is not None:
             operation.set_latency_offsets(latency_offsets)
-        operation.execution_time = 1
+        operation.execution_time = execution_time
         operation.graph_id = f"{operation.type_name()}{index}"
         processes.append(OperatorProcess(start_time, operation))
     return ProcessingElement(
