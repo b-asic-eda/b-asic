@@ -2747,6 +2747,19 @@ class MAD(AbstractOperation):
     def evaluate(self, a, b, c, data_type=None) -> Num:
         return a * b + c if self.do_add else a * b
 
+    def _rewrite_MADS(self) -> "SFG":
+        return _simplified_sfg(
+            self,
+            lambda inputs: MADS(
+                is_add=True,
+                in0=inputs[2],
+                in1=inputs[0],
+                in2=inputs[1],
+                name=self.name,
+                do_addsub=self.do_add,
+            ),
+        )
+
     @property
     def is_linear(self) -> bool:
         return (
