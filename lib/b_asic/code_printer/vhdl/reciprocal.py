@@ -1,6 +1,7 @@
 """Synthesizable real fixed-point reciprocal and reciprocal-square-root cores."""
 
 from dataclasses import dataclass
+from itertools import pairwise
 from math import isqrt
 from typing import TYPE_CHECKING, Literal
 
@@ -20,9 +21,10 @@ class ReciprocalGenerator:
 
     ``auto`` uses a full ROM up to ``lut_bits`` address bits (default 8),
     otherwise binary digit recurrence. ``lut`` enforces the same size limit;
-    ``digit_recurrence`` never emits a ROM. The recurrence places registers
-    between groups of digits when the PE has input stages available. Both
-    accept one operand per enabled clock and give the same quantized result.
+    ``digit_recurrence`` never emits a ROM. At unit initiation interval the
+    recurrence pipelines groups of digits. For longer execution times it
+    reuses one group over multiple enabled clocks, within the PE's input
+    register budget. Both implementations give the same quantized result.
 
     A zero operand, or a negative real reciprocal-square-root operand, maps
     to zero. Floating-point and complex formats require a different generator.
@@ -53,7 +55,7 @@ class ReciprocalGenerator:
             )
         if self.method != "digit_recurrence" and dt.bits <= self.lut_bits:
             return _lookup(dt, root)
-        return _digit_recurrence(dt, root, input_registers)
+        return _digit_recurrence(pe, dt, root, input_registers)
 
 
 def _half_lsb_exponent(frac: int, root: bool) -> int:
@@ -138,8 +140,36 @@ def _round_result(dt: _VhdlDataType) -> str:
     return result
 
 
+def _fold_schedule(
+    pe: "ProcessingElement", digits: int, input_registers: int
+) -> tuple[int, int, list[int]]:
+    """Return digits per pass, feedback cycles and scheduled launch cycles."""
+    processes = pe.processes
+    interval = min(p.execution_time for p in processes)
+    if interval <= 1 or not input_registers or digits == 1:
+        return digits, 0, []
+
+    # Also respect the closest input arrivals on a shared PE, including
+    # the gap across the schedule boundary.
+    period = pe.schedule_time
+    arrivals = sorted(
+        (p.start_time + p.operation.input_latency_offsets[0]) % period
+        for p in processes
+    )
+    gap = min(b - a for a, b in pairwise([*arrivals, arrivals[0] + period]))
+    passes = min(interval, input_registers + 1, gap)
+    if passes <= 1:
+        return digits, 0, []
+
+    # Round up the group size, then leave any unused registers in the wrapper.
+    steps = (digits + passes - 1) // passes
+    stages = (digits - 1) // steps
+    delay = input_registers - stages
+    return steps, stages, sorted((t + delay) % period for t in arrivals)
+
+
 def _digit_recurrence(
-    dt: _VhdlDataType, root: bool, input_registers: int
+    pe: "ProcessingElement", dt: _VhdlDataType, root: bool, input_registers: int
 ) -> GeneratedCore:
     exp = _half_lsb_exponent(dt.frac_bits, root)
     denominator_shift = max(0, -exp)
@@ -147,6 +177,17 @@ def _digit_recurrence(
     stride = 2 if root else 1
     digits = numerator_bit // stride + 1
     first_digit = 1 << (numerator_bit % stride)
+    steps, stages, launches = _fold_schedule(pe, digits, input_registers)
+    if launches:
+        # Pad the first pass with leading zeros so every pass uses exactly
+        # the same static chain of digit steps. Only the launch injects unity.
+        parameters = "launch : boolean"
+        loop_range = f"{steps - 1} downto 0"
+        inject = f"launch and i = {(digits - 1) % steps}"
+    else:
+        parameters = "hi, lo : natural"
+        loop_range = "hi downto lo"
+        inject = f"i = {digits - 1}"
     den_bits = dt.bits + denominator_shift
     # The residue never exceeds the numerator prefix. For square root the
     # trial also contains 4*d*q + d, with q the accepted root prefix.
@@ -174,13 +215,13 @@ def _digit_recurrence(
         negative : std_logic;
     end record;
     constant empty_state : reciprocal_state := ({product_zero}negative => '0', others => (others => '0'));
-    function advance(arg : reciprocal_state; hi, lo : natural) return reciprocal_state is
+    function advance(arg : reciprocal_state; {parameters}) return reciprocal_state is
         variable s : reciprocal_state := arg;
         variable trial : work_word;
     begin
-        for i in hi downto lo loop
+        for i in {loop_range} loop
             s.residue := shift_left(s.residue, {stride});
-            if i = {digits - 1} then s.residue := to_unsigned({first_digit}, {width}); end if;
+            if {inject} then s.residue := to_unsigned({first_digit}, {width}); end if;
             trial := {trial};
             s.digits := shift_left(s.digits, 1);
 {update_product}            if s.residue >= trial then
@@ -211,6 +252,24 @@ def _digit_recurrence(
     if dt.is_signed and root:
         den = f"(others => '0') when raw_operand({dt.bits - 1}) = '1' else {den}"
     body += f"    initial_state.den <= {den};\n"
+    if launches:
+        launch = " or ".join(f"schedule_cnt = {t}" for t in launches)
+        decl += """    signal reciprocal_start : boolean;
+    signal fold_input, fold_result : reciprocal_state;
+    signal feedback : reciprocal_state := empty_state;
+"""
+        body += f"""    reciprocal_start <= {launch};
+    fold_input <= initial_state when reciprocal_start else feedback;
+    fold_result <= advance(fold_input, reciprocal_start);
+    process(clk) begin
+        if rising_edge(clk) then
+            if en = '1' then feedback <= fold_result; end if;
+        end if;
+    end process;
+    res_overflow_0 <= {dt.scalar_from_bits("finish(fold_result)")};
+"""
+        return GeneratedCore(decl, body, stages)
+
     stages = min(input_registers, digits - 1)
     source = "initial_state"
     for group in range(stages + 1):

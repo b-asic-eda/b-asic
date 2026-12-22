@@ -81,13 +81,23 @@ These are real fixed-point options. Both methods accept ``"lut"``,
 ``"digit_recurrence"``, ``"auto"``, or a custom callable. Auto uses a full
 lookup table up to the configured **total computation width** (six bits means
 at most 64 entries). Forcing a LUT above this limit raises an error. At larger
-widths auto emits an unrolled shift-and-subtract recurrence. Available input
-registers partition the digits into pipeline stages; the result accepts a new
-sample on each enabled clock without changing scheduled latency. Both methods
-honor the computation format's rounding and overflow settings. Zero inputs
-and negative real reciprocal-square-root inputs produce zero. Without an
-override, real fixed-point reciprocal retains the divider (``"divider"``) and real fixed-point
-reciprocal square root uses the automatic generator (eight-bit LUT threshold).
+widths auto selects the same shift-and-subtract recurrence as
+``"digit_recurrence"``.
+
+At execution time one, the recurrence is unrolled and pipelined to accept a
+new sample on each enabled clock. For longer execution times, it automatically
+folds the recurrence, reusing one group of digit steps across enabled clocks.
+For example, ten digits with execution time and latency both three use one
+four-step group for three passes. The PE schedule counter selects when to
+load each operand. The shortest initiation interval on a shared PE and the
+available input registers limit folding, so scheduled latency is unchanged.
+Without an available input register the recurrence stays combinational.
+
+Both methods honor the computation format's rounding and overflow settings.
+Zero inputs and negative real reciprocal-square-root inputs produce zero.
+Without an override, real fixed-point reciprocal retains the divider
+(``"divider"``) and real fixed-point reciprocal square root uses the automatic
+generator (eight-bit LUT threshold).
 
 For your own IP, pass a function as ``reciprocal_method`` or
 ``reciprocal_sqrt_method``. Its signature is ``generate(pe, dt, input_registers)``.

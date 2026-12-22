@@ -292,6 +292,8 @@ class VhdlPrinter(Printer):
                 Real fixed-point implementation: ``"lut"``, ``"digit_recurrence"``,
                 ``"auto"``, or a generator callable accepting the PE, its VHDL
                 data type, and its input register budget and returning a GeneratedCore.
+                Digit recurrence automatically folds for execution times above
+                one when input registers are available.
                 Reciprocal also accepts ``"divider"`` (its default); reciprocal
                 square root defaults to ``"auto"``.
             **reciprocal_lut_bits** : int, default 8
