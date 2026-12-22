@@ -1,0 +1,116 @@
+"""Operation-level rewrites through the public SFG interface."""
+
+import math
+
+import pytest
+
+from b_asic import (
+    SFG,
+    Absolute,
+    AddSub,
+    Constant,
+    ConstantMultiplication,
+    Division,
+    Input,
+    LeftShift,
+    Max,
+    Min,
+    Multiplication,
+    Output,
+    R2Butterfly,
+    Reciprocal,
+    ReplaceZero,
+    RightShift,
+    Select,
+    Shift,
+)
+
+
+@pytest.mark.parametrize(
+    ("source", "substitute", "samples"),
+    [
+        (ConstantMultiplication(2 - 3j), Multiplication, [0, -2, 1 + 4j]),
+        (Reciprocal(), Division, [0, -2, 1 + 4j]),
+        (Reciprocal(real_valued=True), Division, [0, 3j, 2 + 4j]),
+        (Absolute(), Select, [-3, 0, 4]),
+        (Absolute(), Max, [-3, 0, 4]),
+        (Absolute(real_valued=True), Select, [-3 + 4j, 3j]),
+        (Absolute(real_valued=True), Max, [-3 + 4j, 3j]),
+        (ReplaceZero(2 - 3j), Select, [0, -0.0, 1e-20, 3j, -4]),
+        (ReplaceZero(-2, real_valued=True), Select, [0, 3j, 2 + 4j]),
+    ],
+)
+def test_unary_rewrite(source, substitute, samples):
+    x = Input()
+    source.input(0).connect(x)
+    source.name = "original"
+    source.execution_time = 2
+    source.set_latency_offsets({"in0": 1, "out0": 4})
+    graph = SFG([x], [Output(source)])
+
+    result = graph.rewrite(substitute, type(source))
+
+    assert not result.find_by_type(type(source))
+    (replacement,) = result.find_by_type(substitute)
+    assert replacement.name == source.name
+    assert replacement.execution_time is None
+    assert all(offset is None for offset in replacement.latency_offsets.values())
+    if substitute is Multiplication:
+        assert result.find_by_type(Constant)[0].value == source.value
+    if substitute is Division:
+        assert replacement.real_valued is source.real_valued
+    for sample in samples:
+        assert result.evaluate(sample) == graph.evaluate(sample)
+
+
+@pytest.mark.parametrize("count", [0, 3])
+def test_shift_rewrites(count):
+    x = Input()
+    graph = SFG([x], [Output(LeftShift(count, x)), Output(RightShift(count, x))])
+
+    result = graph.rewrite(Shift, [LeftShift, RightShift])
+
+    assert [
+        out.input(0).connected_source.operation.value
+        for out in result.output_operations
+    ] == [-count, count]
+    assert len(result.find_by_type(Shift)) == 2
+    assert result.evaluate(-7) == graph.evaluate(-7)
+
+
+@pytest.mark.parametrize("operation", [Min, Max])
+def test_ordered_select(operation):
+    a, b = Input(), Input()
+    graph = SFG([a, b], [Output(operation(a, b))])
+    result = graph.rewrite(Select, operation)
+
+    assert not result.find_by_type(operation)
+    assert len(result.find_by_type(Select)) == 1
+    for values in [(1, 4), (4, 1), (-3, -3), (2, math.nan)]:
+        assert result.evaluate(*values) == graph.evaluate(*values)
+    assert math.isnan(result.evaluate(math.nan, 2))
+    assert math.copysign(1, result.evaluate(-0.0, 0.0)) == -1
+
+
+def test_butterfly_rewrite():
+    a, b = Input(), Input()
+    butterfly = R2Butterfly(
+        a,
+        b,
+        name="butterfly",
+        execution_time=2,
+        latency_offsets={"in0": 0, "in1": 1, "out0": 3, "out1": 4},
+    )
+    graph = SFG([a, b], [Output(port) for port in butterfly.outputs])
+
+    result = graph.rewrite(AddSub, R2Butterfly)
+
+    assert not result.find_by_type(R2Butterfly)
+    assert len(result.find_by_type(AddSub)) == 2
+    for index, out in enumerate(result.output_operations):
+        op = out.input(0).connected_source.operation
+        assert op.is_add == (index == 0)
+        assert op.name == butterfly.name
+        assert op.execution_time is None
+        assert all(offset is None for offset in op.latency_offsets.values())
+    assert result.evaluate(2 + 3j, 5 - 1j) == [7 + 2j, -3 + 4j]

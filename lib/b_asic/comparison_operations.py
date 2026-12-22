@@ -15,6 +15,7 @@ from b_asic.core_operations import (
     Subtraction,
     _lean_literal,
     _RealValuedOperation,
+    _simplified_sfg,
 )
 from b_asic.operation import AbstractOperation, _ComplexPair
 from b_asic.port import SignalSourceProvider
@@ -22,6 +23,7 @@ from b_asic.signal_type import SignalType
 from b_asic.types import Name, Num, TypeName
 
 if TYPE_CHECKING:
+    from b_asic.sfg import SFG
     from b_asic.utility_operations import Sink
 
 __all__ = [
@@ -375,6 +377,21 @@ class ReplaceZero(_RealValuedOperation):
             a = a.real
         value = self.value.real if self.real_valued else self.value
         return value if a == 0 else a
+
+    def _rewrite_Select(self) -> "SFG":
+        """Select the replacement constant exactly when the input is zero."""
+
+        def build(inputs):
+            x = self._rewrite_input(inputs[0])
+            value = self.value.real if self.real_valued else self.value
+            return Select(
+                Equal(x, Constant(0)),
+                Constant(value),
+                x,
+                name=self.name,
+            )
+
+        return _simplified_sfg(self, build)
 
     def _complex_to_real(
         self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs

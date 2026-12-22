@@ -441,15 +441,11 @@ class TestComparator:
         assert rewritten.input_count == 2
         assert rewritten.output_count == 2
         assert not rewritten.find_by_type(Comparator)
-        for index, operation_type in enumerate((Min, Max)):
+        for operation_type in (Min, Max):
             (operation,) = rewritten.find_by_type(operation_type)
             assert operation.name == comparator.name
-            assert operation.execution_time == comparator.execution_time
-            assert operation.latency_offsets == {
-                "in0": comparator.input(0).latency_offset,
-                "in1": comparator.input(1).latency_offset,
-                "out0": comparator.output(index).latency_offset,
-            }
+            assert operation.execution_time is None
+            assert all(offset is None for offset in operation.latency_offsets.values())
         assert rewritten.evaluate_outputs([5, -3]) == [-3, 5]
 
 

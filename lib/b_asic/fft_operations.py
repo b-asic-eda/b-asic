@@ -99,6 +99,18 @@ class R2Butterfly(AbstractOperation):
     def evaluate(self, a, b, data_type=None) -> Num:
         return a + b, a - b
 
+    def _rewrite_AddSub(self) -> "SFG":
+        """Compute the sum and difference in parallel, in butterfly output order."""
+        from b_asic.core_operations import AddSub  # noqa: PLC0415
+        from b_asic.sfg import SFG  # noqa: PLC0415
+        from b_asic.special_operations import Input, Output  # noqa: PLC0415
+
+        a, b = Input(), Input()
+        outputs = [
+            Output(AddSub(is_add, a, b, name=self.name)) for is_add in (True, False)
+        ]
+        return SFG([a, b], outputs)
+
     def _sink_propagation(self) -> "SFG | None":
         from b_asic.core_operations import Addition, Subtraction  # noqa: PLC0415
         from b_asic.sfg import SFG  # noqa: PLC0415
