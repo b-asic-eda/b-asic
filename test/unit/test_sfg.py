@@ -2373,6 +2373,83 @@ class TestUnfold:
 
 
 class TestReplaceAddAndSubWithAddSub:
+    def test_batch_copies_host_once(self, monkeypatch):
+        a, b = Input(), Input()
+        shared = Addition(a, b)
+        graph = SFG([a, b], [Output(Subtraction(shared, b)), Output(shared)])
+        copies = []
+        original_call = SFG.__call__
+
+        def track_copy(self, *args, **kwargs):
+            copies.append(self)
+            return original_call(self, *args, **kwargs)
+
+        monkeypatch.setattr(SFG, "__call__", track_copy)
+        result = graph.rewrite(AddSub, [Addition, Subtraction])
+
+        assert copies == [graph]
+        assert result.evaluate(7, 3) == graph.evaluate(7, 3) == [7, 10]
+        assert not set(graph.components).intersection(result.components)
+
+    def test_batch_preserves_unselected_operations(self):
+        a, b = Input(), Input()
+        inner = SFG([a, b], [Output(Addition(a, b))])
+        x, y = Input(), Input()
+        existing = AddSub(is_add=False, in0=x, in1=y, name="existing")
+        graph = SFG([x, y], [Output(Addition(inner(x, y), existing))])
+
+        result = graph.rewrite(AddSub, [Addition, Subtraction])
+
+        assert result.find_by_id("addsub0").name == "existing"
+        assert isinstance(result.find_by_id("sfg0"), SFG)
+        assert len(result.find_by_type(AddSub)) == 2
+        assert result.evaluate(7, 3) == graph.evaluate(7, 3) == 14
+
+    @pytest.mark.parametrize("container", [list, tuple, set, iter])
+    def test_operation_types(self, container):
+        a, b = Input(), Input()
+        graph = SFG([a, b], [Output(Addition(Subtraction(a, b), Addition(a, b)))])
+
+        result = graph.rewrite(AddSub, container([Addition, Subtraction]))
+
+        assert not result.find_by_type(Addition)
+        assert not result.find_by_type(Subtraction)
+        assert len(result.find_by_type(AddSub)) == 3
+        assert result.evaluate(7, 3) == graph.evaluate(7, 3) == 14
+        assert not graph.find_by_type(AddSub)
+
+    def test_mixed_overlapping_targets(self):
+        a, b = Input(), Input()
+        graph = SFG([a, b], [Output(Subtraction(Addition(a, b), b))])
+        add = graph.find_by_type(Addition)[0]
+        sub = graph.find_by_type(Subtraction)[0]
+
+        result = graph.rewrite(AddSub, iter([Shift, add, Addition, sub.graph_id]))
+
+        assert len(result.find_by_type(AddSub)) == 2
+        assert result.evaluate(7, 3) == 7
+
+    @pytest.mark.parametrize("target", [Addition, "add0", "instance"])
+    def test_single_target(self, target):
+        a, b = Input(), Input()
+        graph = SFG([a, b], [Output(Subtraction(Addition(a, b), b))])
+        if target == "instance":
+            target = graph.find_by_id("add0")
+
+        result = graph.rewrite(AddSub, target)
+
+        assert len(result.find_by_type(AddSub)) == 1
+        assert len(result.find_by_type(Subtraction)) == 1
+        assert result.evaluate(7, 3) == 7
+
+    def test_unsupported_target_does_not_stop_rewrite(self):
+        a, b = Input(), Input()
+        graph = SFG([a, b], [Output(Addition(a, b))])
+        with pytest.warns(UserWarning, match="target operation type Input") as caught:
+            result = graph.rewrite(AddSub, ["in0", Addition])
+        assert len(caught) == 1
+        assert len(result.find_by_type(AddSub)) == 1
+
     def test_simple_accumulator(self, sfg_simple_accumulator: SFG):
         sfg = sfg_simple_accumulator
 
