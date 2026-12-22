@@ -5,6 +5,17 @@ from functools import partial
 import pytest
 
 from b_asic.code_printer import ReciprocalGenerator, VhdlPrinter
+from b_asic.comparison_operations import (
+    Comparison,
+    ComparisonType,
+    Equal,
+    GreaterThan,
+    GreaterThanOrEqual,
+    LessThan,
+    LessThanOrEqual,
+    NotEqual,
+    Select,
+)
 from b_asic.core_operations import (
     MADS,
     Absolute,
@@ -25,6 +36,9 @@ from b_asic.core_operations import (
 )
 from b_asic.data_type import DataType, NumRepresentation
 from b_asic.quantization import OverflowMode, QuantizationMode
+from b_asic.signal_type import SignalType
+from b_asic.special_operations import Input, MemoryRead, MemoryWrite, Output
+from b_asic.utility_operations import DontCare
 from b_asic.wdf_operations import SymmetricTwoportAdaptor
 from test.codegen.golden._operator_support import check_pe, make_pe
 
@@ -84,10 +98,124 @@ FLOAT_OPERATORS = [
     ("addsub", AddSub, ("fp16", "fp32")),
     ("multiplication", Multiplication, ("fp16", "fp32")),
     ("reciprocal", Reciprocal, ("fp16", "fp32")),
+    ("absolute", Absolute, ("fp16", "fp32")),
+    ("copy_sign", CopySign, ("fp16", "fp32")),
+    ("minimum", Min, ("fp16", "fp32")),
+    ("maximum", Max, ("fp16", "fp32")),
+    ("comparator", Comparator, ("fp16", "fp32")),
     ("negation", Negation, tuple(FLOAT_FORMATS)),
     ("constant", partial(Constant, 0.625), tuple(FLOAT_FORMATS)),
     ("conjugate", ComplexConjugate, ("cfp32_2008",)),
 ]
+
+INTEGER_FORMATS = {
+    "int12": {"integer_bits": 12, "integer_signed": True},
+}
+INTEGER_OPERATORS = [
+    ("addition", Addition, 2),
+    ("subtraction", Subtraction, 2),
+    ("addsub", AddSub, 2),
+    ("negation", Negation, 2),
+    ("constant", partial(Constant, -37), 0),
+    ("dont_care", DontCare, 0),
+    ("input", Input, 0),
+    ("output", Output, 0),
+]
+COMPARISONS = [
+    ("comparison", Comparison),
+    ("less_than", LessThan),
+    ("less_than_or_equal", LessThanOrEqual),
+    ("greater_than", GreaterThan),
+    ("greater_than_or_equal", GreaterThanOrEqual),
+    ("equal", Equal),
+    ("not_equal", NotEqual),
+]
+
+
+def _operand_format(name):
+    """Choose the logical operand type independently of the algorithm format."""
+    if name in INTEGER_FORMATS:
+        return SignalType.INTEGER, VhdlPrinter(
+            dt=FIXED_FORMATS["q4_12_sat"], **INTEGER_FORMATS[name]
+        )
+    if name == "boolean":
+        return SignalType.BOOLEAN, VhdlPrinter(dt=FIXED_FORMATS["q1_7"])
+    dt = FLOAT_FORMATS[name] if name in FLOAT_FORMATS else FIXED_FORMATS[name]
+    return SignalType.ALGORITHM, VhdlPrinter(dt=dt, vhdl_2008=name.endswith("2008"))
+
+
+@pytest.mark.parametrize("format_name", INTEGER_FORMATS)
+@pytest.mark.parametrize(
+    ("name", "factory", "latency"),
+    INTEGER_OPERATORS,
+    ids=[name for name, _, _ in INTEGER_OPERATORS],
+)
+def test_integer_operator(tmp_path, assert_golden, name, factory, latency, format_name):
+    kind, printer = _operand_format(format_name)
+    ops = [factory(signal_type=kind)]
+    if factory is AddSub:
+        ops.append(AddSub(False, signal_type=kind, in1_scale=1))
+    pe = make_pe(ops, latency=latency)
+    check_pe(tmp_path, assert_golden, f"operators/{name}/{format_name}", printer, pe)
+
+
+@pytest.mark.parametrize(
+    ("name", "factory", "format_name"),
+    [
+        pytest.param(name, factory, fmt, id=f"{name}-{fmt}")
+        for name, factory in COMPARISONS
+        for fmt in ("q1_7", "fp16", *INTEGER_FORMATS, "boolean")
+        if fmt != "boolean" or factory in (Comparison, Equal, NotEqual)
+    ],
+)
+def test_comparison_operator(tmp_path, assert_golden, name, factory, format_name):
+    kind, printer = _operand_format(format_name)
+    a, b = Input(signal_type=kind), Input(signal_type=kind)
+    if factory is Comparison:
+        # Exercise scheduled predicate selection as well as dedicated comparators.
+        predicates = (
+            ("==", "!=") if kind == SignalType.BOOLEAN else tuple(ComparisonType)
+        )
+        ops = [Comparison(predicate, a, b) for predicate in predicates]
+    else:
+        ops = [factory(a, b)]
+    pe = make_pe(ops, start_times=range(len(ops)))
+    check_pe(tmp_path, assert_golden, f"operators/{name}/{format_name}", printer, pe)
+
+
+@pytest.mark.parametrize(
+    "format_name", ["q1_7", "cq2_6", "fp16", "cfp32_2008", *INTEGER_FORMATS, "boolean"]
+)
+def test_select_operator(tmp_path, assert_golden, format_name):
+    kind, printer = _operand_format(format_name)
+    condition = Input(
+        signal_type=SignalType.INTEGER if printer.is_complex else SignalType.BOOLEAN
+    )
+    op = Select(condition, Input(signal_type=kind), Input(signal_type=kind))
+    check_pe(
+        tmp_path,
+        assert_golden,
+        f"operators/select/{format_name}",
+        printer,
+        make_pe([op]),
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "factory", "latency"),
+    [("memory_read", MemoryRead, 2), ("memory_write", MemoryWrite, 0)],
+)
+@pytest.mark.parametrize("format_name", ["q1_7", "cfp32_2008"])
+def test_memory_operator(tmp_path, assert_golden, name, factory, latency, format_name):
+    _, printer = _operand_format(format_name)
+    # Vary address widths and wrap the last bank's read return into cycle one.
+    ops = [
+        factory(0, memory_name="A"),
+        factory(7, memory_name="A"),
+        factory(17, memory_name="B"),
+    ]
+    pe = make_pe(ops, latency=latency, start_times=(0, 2, 7))
+    check_pe(tmp_path, assert_golden, f"operators/{name}/{format_name}", printer, pe)
 
 
 @pytest.mark.parametrize(
