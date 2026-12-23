@@ -6,14 +6,6 @@ import struct
 from b_asic.core_operations import Constant
 from b_asic.signal_type import SignalType
 
-_ASSIGNMENTS = {
-    "extractvalue",
-    "insertvalue",
-    "extractelement",
-    "insertelement",
-    "shufflevector",
-}
-
 
 def _composite(typ):
     return typ.type_kind.name in {"struct", "array", "vector"}
