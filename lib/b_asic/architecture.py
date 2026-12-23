@@ -904,17 +904,40 @@ class Memory(Resource):
 
     def validate_signal_types(self) -> None:
         """Reject variables or read destinations of different logical types."""
-        kind = self.signal_type
-        for process in self._collection:
-            if process.signal_type != kind:
-                raise TypeError("Incompatible signal types in memory")
+        # Include read destinations even when disconnected from their producers.
+        producers = []
+        destinations: list[InputPort | OutputPort | None] = []
+        for process in self:
+            producers.append(process._signal_type_port)
             if type(process) is MemoryProcess:
                 continue
             for port in process.read_ports:
-                if isinstance(
-                    port, (InputPort, MemoryInputPort)
-                ) and not _signal_types_compatible(kind, port.signal_type):
-                    raise TypeError("Memory read has incompatible signal types")
+                if isinstance(port, InputPort):
+                    destinations.append(port)
+                elif isinstance(port, MemoryInputPort):
+                    destinations.append(port.destination_variable._signal_type_port)
+
+        resolved = _resolve_signal_types(
+            port.operation
+            for port in chain(producers, destinations)
+            if port is not None
+        )
+        kinds = {
+            resolved[p] if p is not None else SignalType.ALGORITHM for p in producers
+        }
+        if len(kinds) > 1:
+            raise TypeError("Incompatible signal types in memory")
+        if not kinds:
+            return
+        kind = kinds.pop()
+        for destination in destinations:
+            target = (
+                resolved[destination]
+                if destination is not None
+                else SignalType.ALGORITHM
+            )
+            if not _signal_types_compatible(kind, target):
+                raise TypeError("Memory read has incompatible signal types")
 
     def __iter__(self) -> Iterator[MemoryVariable]:
         # Add information about the iterator type
