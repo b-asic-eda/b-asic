@@ -1,10 +1,10 @@
 r"""
 Signal flow graph generators for matrix decompositions.
 
-Cholesky, LDLT and Jacobi accept packed lower-triangular inputs for symmetric (real)
-or Hermitian (complex/split) matrices, like the matrix inverse generators.
-QR accepts every entry of a general real or complex square matrix in row-major order.
-Jacobi uses real arithmetic for both real and split Hermitian matrices.
+Cholesky, LDLT and Jacobi eigenvalue decomposition accept packed lower-triangular
+inputs for symmetric (real) or Hermitian (complex/split) matrices. QR and SVD
+accept general matrices in row-major order. Both Jacobi decompositions use
+real arithmetic for real and split-complex inputs.
 
 With memory interfaces, each output factor uses its own named memory, starting
 at address zero. Split components occupy consecutive real/imaginary addresses.
@@ -14,8 +14,16 @@ import math
 from numbers import Real
 from typing import Literal
 
-from b_asic.comparison_operations import GreaterThanOrEqual, Select
-from b_asic.core_operations import Absolute, Constant, CopySign, Hypot, Reciprocal
+from b_asic.comparison_operations import GreaterThan, GreaterThanOrEqual, Select
+from b_asic.core_operations import (
+    Absolute,
+    Constant,
+    CopySign,
+    Hypot,
+    Max,
+    Reciprocal,
+    SquareRoot,
+)
 from b_asic.sfg import SFG
 from b_asic.sfg_generators._matrix_arithmetic import _MatrixArithmetic
 
@@ -230,9 +238,17 @@ def eigenvalue_decomposition(
     N: int,
     name: str | None = None,
     *,
+    method: Literal[
+        "jacobi_two_sided",
+        "jacobi_one_sided",
+        "jacobi_one_sided_tracked",
+        "block_power",
+    ] = "jacobi_two_sided",
     sweeps: int = 6,
     eps_safe: float = 1e-30,
-    eigenvalues_only: bool = False,
+    iterations: int = 20,
+    shift: float = 0.0,
+    values_only: bool = False,
     double_with_addition: bool = False,
     pe: Literal["addsub", "mads"] | None = None,
     mem: bool = False,
@@ -240,25 +256,39 @@ def eigenvalue_decomposition(
     multiplication_method: Literal["four", "three", "threealt"] = "four",
 ) -> SFG:
     r"""
-    Generate a fixed-sweep cyclic Jacobi decomposition :math:`A \approx V D V^H`.
+    Generate a fixed-iteration eigendecomposition :math:`A \approx V D V^H`.
 
     Parameters
     ----------
     N : int
         Positive dimension of the real symmetric or complex Hermitian matrix.
     name : str, optional
-        Graph name. Defaults to "Jacobi eigenvalue decomposition".
+        Graph name. Defaults to "Jacobi eigenvalue decomposition" or
+        "Block power eigenvalue decomposition".
+    method : str, default: "jacobi_two_sided"
+        Use ``"jacobi_two_sided"`` for general symmetric/Hermitian inputs.
+        For positive-definite inputs, ``"jacobi_one_sided"`` recomputes
+        column norms and ``"jacobi_one_sided_tracked"`` updates their squares
+        incrementally (Hestenes). Both return normalized final columns as V
+        and cannot recover eigenvalue signs for indefinite matrices.
+        ``"block_power"`` uses Cholesky QR and final Rayleigh quotients on
+        an already shifted positive-definite input. See :ref:`svd-evd-methods`.
     sweeps : int, default: 6
         Positive number of unrolled sweeps. Each visits all pairs (p, q)
-        with p < q in lexicographic order, without early termination.
+        with p < q in lexicographic order. Only used by the Jacobi methods.
     eps_safe : float, default: 1e-30
         Positive finite absolute threshold. Pivots with magnitude strictly
         below this value use the identity rotation. Choose a threshold
-        representable in the target arithmetic.
-    eigenvalues_only : bool, default: False
-        If True, omit eigenvector accumulation and output only the N real
-        eigenvalues. No "V" memory is used in this mode. For N=2, only
-        the first sweep is needed.
+        representable in the target arithmetic. Not used by block power.
+    iterations : int, default: 20
+        Positive number of unrolled block-power iterations.
+    shift : float, default: 0.0
+        For block power, supply :math:`A + \mathrm{shift}\,I` and specify
+        the same shift here. It is subtracted from the Rayleigh quotients.
+    values_only : bool, default: False
+        If True, output only the N real eigenvalues. No "V" memory is used
+        in this mode. With the default method and N=2, only the first
+        sweep is needed. Block power still needs its internal basis.
     double_with_addition : bool, default: False
         Double the guarded pivot magnitude using ``r + r`` instead of
         constant multiplication by two. With ``pe="addsub"``, use AddSub.
@@ -284,51 +314,75 @@ def eigenvalue_decomposition(
         ``_imag`` outputs in split mode, including its diagonal.
     """
     _validate_decomposition_arguments(N, pe)
-    if data_type not in ("real", "split"):
-        raise ValueError('data_type must be "real" or "split"')
-    if isinstance(sweeps, bool) or not isinstance(sweeps, int) or sweeps < 1:
-        raise ValueError("sweeps must be a positive integer")
-    if (
-        isinstance(eps_safe, bool)
-        or not isinstance(eps_safe, Real)
-        or not math.isfinite(eps_safe)
-        or eps_safe <= 0
+    if method not in (
+        "jacobi_two_sided",
+        "jacobi_one_sided",
+        "jacobi_one_sided_tracked",
+        "block_power",
     ):
-        raise ValueError("eps_safe must be a positive finite real number")
+        raise ValueError(f"Unknown eigenvalue decomposition method: {method!r}")
+    if method == "block_power":
+        if (
+            isinstance(iterations, bool)
+            or not isinstance(iterations, int)
+            or iterations < 1
+        ):
+            raise ValueError("iterations must be a positive integer")
+        if (
+            isinstance(shift, bool)
+            or not isinstance(shift, Real)
+            or not math.isfinite(shift)
+        ):
+            raise ValueError("shift must be a finite real number")
+    elif shift != 0:
+        raise ValueError("shift is only supported for block_power")
+    _validate_jacobi_arguments(data_type, sweeps, eps_safe)
 
     a = _MatrixArithmetic(data_type, multiplication_method, pe)
     real = _MatrixArithmetic("real", multiplication_method, pe)
     matrix = [[a.input(i, j, mem) for j in range(i + 1)] for i in range(N)]
-    diagonal = [a.components(matrix[i][i])[0] for i in range(N)]
-    # Leave the identity implicit until each row's first rotation.
-    vectors = [] if eigenvalues_only else [[None] * N for _ in range(N)]
-    if N == 1 and not eigenvalues_only:
-        vectors[0][0] = a.constant(1)
-    # With no other pair to rotate, the pivot stays zero or below threshold.
-    if N == 2 and eigenvalues_only:
-        sweeps = 1
     threshold = Constant(eps_safe)
-    for sweep in range(sweeps):
-        for p in range(N - 1):
-            for q in range(p + 1, N):
-                _jacobi_step(
-                    matrix,
-                    diagonal,
-                    vectors,
-                    p,
-                    q,
-                    threshold,
-                    a,
-                    real,
-                    last_sweep=sweep == sweeps - 1,
-                    double_with_addition=double_with_addition,
-                )
-        # Split expressions are lazy. Bound their construction depth to one
-        # sweep instead of recursively building the entire eigenvector history.
-        if data_type == "split":
-            for row in vectors:
-                for value in row:
-                    a.components(value)
+    if method == "block_power":
+        diagonal, vectors = _block_power(matrix, iterations, shift, a, real)
+        if values_only:
+            vectors = []
+    elif method in ("jacobi_one_sided", "jacobi_one_sided_tracked"):
+        # Expand the packed Hermitian input as signal references, not extra reads.
+        columns = [[a.matrix_entry(matrix, i, j) for j in range(N)] for i in range(N)]
+        diagonal = _one_sided_jacobi(
+            columns,
+            [],
+            sweeps,
+            threshold,
+            a,
+            real,
+            double_with_addition,
+            track_norms=method == "jacobi_one_sided_tracked",
+            values_only=values_only,
+        )
+        vectors = [] if values_only else columns
+    else:
+        diagonal = [a.components(matrix[i][i])[0] for i in range(N)]
+        vectors = [] if values_only else _jacobi_identity(N, a)
+        # With no other pair to rotate, the pivot stays zero or below threshold.
+        if N == 2 and values_only:
+            sweeps = 1
+        for sweep in range(sweeps):
+            for p in range(N - 1):
+                for q in range(p + 1, N):
+                    _jacobi_step(
+                        matrix,
+                        diagonal,
+                        vectors,
+                        p,
+                        q,
+                        threshold,
+                        a,
+                        real,
+                        last_sweep=sweep == sweeps - 1,
+                        double_with_addition=double_with_addition,
+                    )
+            _materialize_split(a, vectors)
 
     outputs = [
         real.output(i, i, value, mem, name=f"D[{i}]", address=i, memory_name="D")
@@ -348,7 +402,572 @@ def eigenvalue_decomposition(
         for i, row in enumerate(vectors)
         for j, value in enumerate(row)
     )
-    return a.graph(outputs, "Jacobi eigenvalue decomposition" if name is None else name)
+    if name is None:
+        prefix = "Block power" if method == "block_power" else "Jacobi"
+        name = f"{prefix} eigenvalue decomposition"
+    return a.graph(outputs, name)
+
+
+def _block_power(packed, iterations, shift, a, real):
+    """Orthogonal iteration with Cholesky QR on a shifted Hermitian matrix."""
+    n = len(packed)
+    matrix = [[a.matrix_entry(packed, i, j) for j in range(n)] for i in range(n)]
+    # The first product A @ I is just the expanded input.
+    Z = matrix
+    for _ in range(iterations):
+        gram = []
+        for i in range(n):
+            gram_row = []
+            for j in range(i + 1):
+                entry = None
+                for row in Z:
+                    entry = _qr_mac(
+                        a, entry, a.conjugate(row[i]), row[j], real_valued=i == j
+                    )
+                gram_row.append(entry)
+            gram.append(gram_row)
+
+        # G = L L^H. Solve V L^H = Z by forward substitution along each row.
+        L, inv_diag = _cholesky_decomposition(gram, a)
+        V = []
+        for row in Z:
+            v_row = []
+            for j, value in enumerate(row):
+                for k in range(j):
+                    value = _qr_mac(a, value, v_row[k], a.conjugate(L[j][k]), False)
+                v_row.append(_qr_mac(a, None, value, inv_diag[j][j]))
+            V.append(v_row)
+        _materialize_split(a, V)
+
+        # The last product is reused by the Rayleigh quotients.
+        Z = []
+        for row in matrix:
+            z_row = []
+            for j in range(n):
+                entry = None
+                for k, value in enumerate(row):
+                    entry = _qr_mac(a, entry, value, V[k][j])
+                z_row.append(entry)
+            Z.append(z_row)
+
+    diagonal = []
+    for j in range(n):
+        quotient = None
+        for i in range(n):
+            quotient = _qr_mac(
+                a, quotient, a.conjugate(V[i][j]), Z[i][j], real_valued=True
+            )
+        value = a.components(quotient)[0]
+        if shift:
+            value = _qr_addsub(real, value, Constant(shift), False)
+        diagonal.append(value)
+    return diagonal, V
+
+
+def singular_value_decomposition(
+    m: int,
+    n: int | None = None,
+    name: str | None = None,
+    *,
+    method: Literal[
+        "jacobi_one_sided", "jacobi_one_sided_tracked", "jacobi_two_sided"
+    ] = "jacobi_one_sided",
+    sweeps: int = 6,
+    eps_safe: float = 1e-30,
+    values_only: bool = False,
+    double_with_addition: bool = False,
+    pe: Literal["addsub", "mads"] | None = None,
+    mem: bool = False,
+    data_type: Literal["real", "split"] = "real",
+    multiplication_method: Literal["four", "three", "threealt"] = "four",
+) -> SFG:
+    r"""
+    Generate a fixed-sweep cyclic Jacobi SVD :math:`A \approx U \Sigma V^H`.
+
+    Parameters
+    ----------
+    m, n : int
+        Positive row and column counts. Omit n for a square matrix.
+        Hestenes requires m >= n; two-sided Jacobi requires m == n.
+    name : str, optional
+        Graph name. Defaults to "Jacobi singular value decomposition".
+    method : str, default: "jacobi_one_sided"
+        ``"jacobi_one_sided"`` recomputes norms for each pair of columns.
+        ``"jacobi_one_sided_tracked"`` updates their squares incrementally
+        (Hestenes). ``"jacobi_two_sided"`` diagonalizes each 2-by-2 block
+        from both sides. See :ref:`svd-evd-methods`.
+    sweeps : int, default: 6
+        Positive number of unrolled sweeps over all p < q in lexicographic order.
+        For a two-sided 2-by-2 block, only the first sweep is needed.
+    eps_safe : float, default: 1e-30
+        Positive finite absolute threshold for column inner products (one-sided
+        methods) or off-diagonal magnitudes (two-sided). One-sided methods
+        return zero U columns for singular values strictly below this guard.
+    values_only : bool, default: False
+        Output only the n real singular values. Omit singular vector
+        accumulation, normalization, phase correction and memories U and V.
+    double_with_addition : bool, default: False
+        Double Gram pivot magnitudes by addition rather than multiplication.
+    pe : {"addsub", "mads", None}, optional
+        Select AddSub, multiply-add/subtract, or separate arithmetic operations.
+    mem : bool, default: False
+        Use separate memories "A", "sigma", "U" and "V" starting at zero.
+    data_type : {"real", "split"}, default: "real"
+        Use real signals or interleaved real/imaginary signals for A, U and V.
+        Split entries occupy consecutive addresses, including on the diagonal.
+    multiplication_method : {"four", "three", "threealt"}, default: "four"
+        Split complex product implementation.
+
+    Returns
+    -------
+    SFG
+        Row-major inputs A (m by n). Outputs are n real unsorted ``sigma[j]``,
+        optionally followed by U (m by n) and V (n by n) in row-major order.
+        Column j corresponds to ``sigma[j]``. V is not conjugate-transposed.
+
+    Notes
+    -----
+    Tracked norms can lose relative accuracy near rank deficiency. Use
+    "jacobi_one_sided" to compute the final norms directly with hypot.
+    """
+    if isinstance(m, bool) or not isinstance(m, int) or m < 1:
+        raise ValueError("m must be a positive integer")
+    n = m if n is None else n
+    _validate_decomposition_arguments(n, pe)
+    _validate_jacobi_arguments(data_type, sweeps, eps_safe)
+    if method not in (
+        "jacobi_one_sided",
+        "jacobi_one_sided_tracked",
+        "jacobi_two_sided",
+    ):
+        raise ValueError(
+            'method must be "jacobi_one_sided", "jacobi_one_sided_tracked", or "jacobi_two_sided"'
+        )
+    if method == "jacobi_one_sided_tracked" and m < n:
+        raise ValueError("Hestenes requires m >= n")
+    if method == "jacobi_two_sided" and m != n:
+        raise ValueError("Two-sided Jacobi requires a square matrix")
+
+    a = _MatrixArithmetic(data_type, multiplication_method, pe)
+    real = _MatrixArithmetic("real", multiplication_method, pe)
+    matrix = [
+        [
+            a.input(i, j, mem, address=i * n + j, memory_name="A", real_valued=False)
+            for j in range(n)
+        ]
+        for i in range(m)
+    ]
+    threshold = Constant(eps_safe)
+    V = [] if values_only else _jacobi_identity(n, a)
+    if method == "jacobi_two_sided":
+        U = [] if values_only else _jacobi_identity(n, a)
+        # A single pair stays diagonal (or below threshold) after its first visit.
+        if n == 2:
+            sweeps = 1
+        for sweep in range(sweeps):
+            for p in range(n - 1):
+                for q in range(p + 1, n):
+                    _two_sided_step(
+                        matrix,
+                        U,
+                        V,
+                        p,
+                        q,
+                        threshold,
+                        a,
+                        real,
+                        sweep == sweeps - 1,
+                        double_with_addition,
+                    )
+            _materialize_split(a, matrix, U, V)
+        sigma = _svd_diagonal(matrix, U, a, real)
+    else:
+        U = [] if values_only else matrix
+        sigma = _one_sided_jacobi(
+            matrix,
+            V,
+            sweeps,
+            threshold,
+            a,
+            real,
+            double_with_addition,
+            track_norms=method == "jacobi_one_sided_tracked",
+            values_only=values_only,
+        )
+
+    outputs = [
+        real.output(
+            j, j, value, mem, name=f"sigma[{j}]", address=j, memory_name="sigma"
+        )
+        for j, value in enumerate(sigma)
+    ]
+    outputs.extend(
+        a.output(
+            i,
+            j,
+            value,
+            mem,
+            name=f"{factor}[{i},{j}]",
+            address=i * n + j,
+            memory_name=factor,
+            real_valued=False,
+        )
+        for factor, rows in (("U", U), ("V", V))
+        for i, row in enumerate(rows)
+        for j, value in enumerate(row)
+    )
+    return a.graph(
+        outputs, "Jacobi singular value decomposition" if name is None else name
+    )
+
+
+def _jacobi_identity(n, a):
+    """Leave the identity implicit until each row's first rotation."""
+    return [[a.constant(1)]] if n == 1 else [[None] * n for _ in range(n)]
+
+
+def _materialize_split(a, *matrices):
+    """Bound the depth of lazy split expressions to one sweep."""
+    if a.data_type == "split":
+        for matrix in matrices:
+            for row in matrix:
+                for value in row:
+                    a.components(value)
+
+
+def _one_sided_jacobi(
+    matrix,
+    vectors,
+    sweeps,
+    threshold,
+    a,
+    real,
+    double_with_addition,
+    *,
+    track_norms,
+    values_only,
+):
+    """Rotate columns in place; only SVD needs a separate right factor."""
+    n = len(matrix[0])
+    norms = [_svd_squared_norm(matrix, j, a) for j in range(n)] if track_norms else None
+    for sweep in range(sweeps):
+        for p in range(n - 1):
+            for q in range(p + 1, n):
+                retire_p = (
+                    track_norms and values_only and sweep == sweeps - 1 and q == n - 1
+                )
+                rotation = _svd_gram_rotation(
+                    matrix,
+                    p,
+                    q,
+                    norms,
+                    threshold,
+                    a,
+                    real,
+                    double_with_addition,
+                    tangent_only=retire_p and p == n - 2,
+                )
+                if rotation is not None:
+                    _jacobi_rotate_columns(matrix, p, q, rotation, a, retire_p=retire_p)
+                    _jacobi_rotate_columns(vectors, p, q, rotation, a)
+        _materialize_split(a, vectors)
+    return _svd_normalize(matrix, norms, threshold, a, values_only=values_only)
+
+
+def _svd_squared_norm(rows, j, a):
+    return a.components(_qr_squared_norm(a, (row[j] for row in rows)))[0]
+
+
+def _svd_gram_rotation(
+    rows,
+    p,
+    q,
+    norms,
+    threshold,
+    a,
+    real,
+    double_with_addition,
+    *,
+    active=None,
+    tangent_only=False,
+):
+    """Diagonalize the Gram block of two columns, optionally tracking its diagonal."""
+    if norms is None:
+        alpha = _svd_squared_norm(rows, p, a)
+        beta = _svd_squared_norm(rows, q, a)
+    else:
+        alpha, beta = norms[p], norms[q]
+    # The shared kernel takes the lower Gram entry, i.e. conjugate(gamma).
+    pivot = None
+    for row in rows:
+        pivot = _qr_mac(a, pivot, a.conjugate(row[q]), row[p])
+    delta = _qr_addsub(real, beta, alpha, False)
+    t, r, safe_r, _ = _jacobi_tangent(
+        *a.components(pivot), delta, threshold, real, double_with_addition
+    )
+    if active is not None:
+        t = Select(active, t, Constant(0))
+    if norms is not None:
+        _jacobi_shift(norms, p, q, t, r, real)
+        if tangent_only:
+            return None
+    return _jacobi_rotation(pivot, t, safe_r, a, real)
+
+
+def _svd_magnitude(value, a):
+    re, im = a.components(value)
+    return Absolute(re, real_valued=True) if im is None else Hypot(re, im)
+
+
+def _svd_normalize(U, norms, threshold, a, *, values_only):
+    """Extract column lengths only after the last sweep and scale U in place."""
+    sigma = []
+    for j in range(len(U[0])):
+        if norms is None:
+            length = _svd_magnitude(U[0][j], a)
+            for row in U[1:]:
+                re, im = a.components(row[j])
+                length = Hypot(length, re)
+                if im is not None:
+                    length = Hypot(length, im)
+        else:
+            length = SquareRoot(Max(norms[j], Constant(0)), real_valued=True)
+        sigma.append(length)
+        if values_only:
+            continue
+        active = GreaterThanOrEqual(length, threshold)
+        safe = Select(active, length, Constant(1))
+        inv = a.from_components(
+            Select(active, Reciprocal(safe, real_valued=True), Constant(0))
+        )
+        for row in U:
+            row[j] = _qr_mac(a, None, row[j], inv)
+    return sigma
+
+
+def _svd_half_angle(num, den, active, real):
+    """Return cosine and sine of half atan(num / den), including the 0/0 case."""
+    divisor = _qr_addsub(real, Absolute(den, real_valued=True), Hypot(den, num))
+    # Copy the denominator sign without multiplying two potentially tiny values.
+    signed = _qr_mac(real, None, num, CopySign(Constant(1), den))
+    inv = Reciprocal(real.replace_zero(divisor), real_valued=True)
+    t = Select(active, _qr_mac(real, None, signed, inv), Constant(0))
+    return _jacobi_cos_sin(t, real)
+
+
+def _svd_real_rotations(x, y, z, w, active, real):
+    """Find L and R for L.T @ [[x, y], [z, w]] @ R with identical J conventions."""
+    cm, sm = _svd_half_angle(
+        _qr_addsub(real, z, y, False), _qr_addsub(real, x, w), active, real
+    )
+    cp, sp = _svd_half_angle(
+        _qr_addsub(real, z, y), _qr_addsub(real, w, x, False), active, real
+    )
+    cc = _qr_mac(real, None, cm, cp)
+    ss = _qr_mac(real, None, sm, sp)
+    cs = _qr_mac(real, None, cm, sp)
+    sc = _qr_mac(real, None, sm, cp)
+    cl, sl = _qr_addsub(real, cc, ss), _qr_addsub(real, cs, sc, False)
+    cr, sr = _qr_addsub(real, cc, ss, False), _qr_addsub(real, cs, sc)
+    return (cl, sl, sl), (cr, sr, sr)
+
+
+def _svd_select(active, yes, no, a):
+    """Select a scalar without introducing complex operations."""
+    yr, yi = a.components(yes)
+    nr, ni = a.components(no)
+    re = Select(active, yr, nr)
+    if yi is None and ni is None:
+        return a.from_components(re)
+    return a.from_components(
+        re,
+        Select(
+            active,
+            yi if yi is not None else Constant(0),
+            ni if ni is not None else Constant(0),
+        ),
+    )
+
+
+def _svd_split_left(x, y, z, w, active, a, real):
+    """Complete an orthogonalized complex block to a unitary left rotation."""
+    # Normalize the longer column so a rank-one block never needs its null vector.
+    first = Hypot(_svd_magnitude(x, a), _svd_magnitude(z, a))
+    second = Hypot(_svd_magnitude(y, a), _svd_magnitude(w, a))
+    use_first = GreaterThanOrEqual(first, second)
+    length = Select(use_first, first, second)
+    inv = a.from_components(Reciprocal(real.replace_zero(length), real_valued=True))
+    c = _svd_select(use_first, x, a.conjugate(w), a)
+    s = _svd_select(use_first, -a.conjugate(z), y, a)
+    c = _svd_select(active, _qr_mac(a, None, c, inv), a.constant(1), a)
+    s = _svd_select(active, _qr_mac(a, None, s, inv), a.constant(0), a)
+    return c, a.conjugate(s), s
+
+
+def _two_sided_step(
+    matrix, U, V, p, q, threshold, a, real, last_sweep, double_with_addition
+):
+    """Diagonalize a local block, applying the same left/right factors to U/V."""
+    x, y = matrix[p][p], matrix[p][q]
+    z, w = matrix[q][p], matrix[q][q]
+    active = GreaterThanOrEqual(
+        Max(_svd_magnitude(y, a), _svd_magnitude(z, a)), threshold
+    )
+    if a.data_type == "real":
+        left, right = _svd_real_rotations(x, y, z, w, active, real)
+    else:
+        # The threshold here is on the block entries, not the Gram product.
+        right = _svd_gram_rotation(
+            (matrix[p], matrix[q]),
+            p,
+            q,
+            None,
+            None,
+            a,
+            real,
+            double_with_addition,
+            active=active,
+        )
+
+    # Apply R first so the complex left rotation can use the orthogonal columns.
+    # Earlier rows/columns cannot affect any more diagonals on the final sweep.
+    start = p if last_sweep else 0
+    retire_p = last_sweep and q == len(matrix) - 1
+    if retire_p:
+        _jacobi_rotate_columns((matrix[p], matrix[q]), p, q, right, a)
+        _jacobi_rotate_columns(matrix[p + 1 : q], p, q, right, a, retire_p=True)
+    else:
+        _jacobi_rotate_columns(matrix[start:], p, q, right, a)
+    if a.data_type == "split":
+        left = _svd_split_left(
+            matrix[p][p], matrix[p][q], matrix[q][p], matrix[q][q], active, a, real
+        )
+    c, lower, upper = left
+    c_conj = a.conjugate(c)
+    for k in range(start, len(matrix)):
+        g, h = matrix[p][k], matrix[q][k]
+        if k != q and (not retire_p or k == p):
+            matrix[p][k] = _qr_mac(a, _qr_mac(a, None, c_conj, g), upper, h, False)
+        if k != p:
+            matrix[q][k] = _qr_mac(a, _qr_mac(a, None, c, h), lower, g)
+
+    # Clear only active pivots. A skipped pair may be needed later this sweep.
+    if not retire_p:
+        matrix[p][q] = _svd_select(active, a.constant(0), y, a)
+        matrix[q][p] = _svd_select(active, a.constant(0), z, a)
+    _jacobi_rotate_columns(U, p, q, left, a)
+    _jacobi_rotate_columns(V, p, q, right, a)
+
+
+def _svd_diagonal(matrix, U, a, real):
+    """Move the phase of each diagonal entry into U, preserving zero columns."""
+    sigma = []
+    for j, row in enumerate(matrix):
+        value = row[j]
+        length = _svd_magnitude(value, a)
+        sigma.append(length)
+        if not U:
+            continue
+        if a.data_type == "real":
+            phase = CopySign(Constant(1), value)
+        else:
+            inv = Reciprocal(real.replace_zero(length), real_valued=True)
+            phase = _svd_select(
+                GreaterThan(length, Constant(0)),
+                _qr_mac(a, None, value, a.from_components(inv)),
+                a.constant(1),
+                a,
+            )
+        for u_row in U:
+            u_row[j] = _qr_mac(a, None, u_row[j], phase)
+    return sigma
+
+
+def _validate_jacobi_arguments(data_type, sweeps, eps_safe):
+    if data_type not in ("real", "split"):
+        raise ValueError('data_type must be "real" or "split"')
+    if isinstance(sweeps, bool) or not isinstance(sweeps, int) or sweeps < 1:
+        raise ValueError("sweeps must be a positive integer")
+    if (
+        isinstance(eps_safe, bool)
+        or not isinstance(eps_safe, Real)
+        or not math.isfinite(eps_safe)
+        or eps_safe <= 0
+    ):
+        raise ValueError("eps_safe must be a positive finite real number")
+
+
+def _jacobi_tangent(re, im, delta, threshold, real, double_with_addition):
+    """Use a nonnegative pivot magnitude; carry its phase in the rotation."""
+    r = Absolute(re, real_valued=True) if im is None else Hypot(re, im)
+    active = (
+        GreaterThanOrEqual(r, threshold)
+        if threshold is not None
+        else GreaterThan(r, Constant(0))
+    )
+    # Both Select branches execute. Keep the two denominators nonzero even
+    # for equal diagonals and a zero pivot, then set t=0 for skipped pairs.
+    safe_r = Select(active, r, Constant(1))
+    twice_r = _qr_addsub(real, safe_r, safe_r) if double_with_addition else 2 * safe_r
+    denominator = _qr_addsub(
+        real, Absolute(delta, real_valued=True), Hypot(delta, twice_r)
+    )
+    numerator = CopySign(twice_r, delta)
+    inv_denominator = Reciprocal(denominator, real_valued=True)
+    t = Select(active, _qr_mac(real, None, numerator, inv_denominator), Constant(0))
+    return t, r, safe_r, active
+
+
+def _jacobi_shift(diagonal, p, q, t, r, real):
+    """Update the two diagonal entries of a Hermitian Jacobi problem."""
+    shift = _qr_mac(real, None, t, r)
+    diagonal[p] = _qr_addsub(real, diagonal[p], shift, False)
+    diagonal[q] = _qr_addsub(real, diagonal[q], shift)
+
+
+def _jacobi_cos_sin(t, real):
+    c = Reciprocal(Hypot(Constant(1), t), real_valued=True)
+    return c, _qr_mac(real, None, t, c)
+
+
+def _jacobi_rotation(pivot, t, safe_r, a, real):
+    """Return cosine and conjugate sine pair from a lower-triangle pivot."""
+    c, s_mag = _jacobi_cos_sin(t, real)
+    re, im = a.components(pivot)
+    # Keep the sign of a real pivot in the phase, not in the diagonal shift.
+    if im is None:
+        lower = upper = _qr_mac(real, None, s_mag, CopySign(Constant(1), re))
+    else:
+        inv_r = a.from_components(Reciprocal(safe_r, real_valued=True))
+        phase = _qr_mac(a, None, pivot, inv_r)
+        lower = _qr_mac(a, None, a.from_components(s_mag), phase)
+        upper = lower.negate_imaginary()
+    return a.from_components(c), lower, upper
+
+
+def _jacobi_rotate_columns(rows, p, q, rotation, a, *, retire_p=False):
+    """Right multiply by [[c, upper], [-lower, conj(c)]]."""
+    cosine, lower, upper = rotation
+    cosine_conj = a.conjugate(cosine)
+    # An untouched identity row contributes the rotation coefficients
+    # directly. Elsewhere None denotes a known zero, not a graph node.
+    for k, row in enumerate(rows):
+        g, h = row[p], row[q]
+        if g is None and h is None:
+            if k == p:
+                row[p], row[q] = cosine, upper
+            elif k == q:
+                row[p], row[q] = -lower, cosine_conj
+        elif g is None:
+            row[p] = _qr_mac(a, None, lower, h, False)
+            row[q] = _qr_mac(a, None, cosine_conj, h)
+        elif h is None:
+            row[p] = _qr_mac(a, None, cosine, g)
+            row[q] = _qr_mac(a, None, upper, g)
+        else:
+            if not retire_p:
+                row[p] = _qr_mac(a, _qr_mac(a, None, cosine, g), lower, h, False)
+            row[q] = _qr_mac(a, _qr_mac(a, None, cosine_conj, h), upper, g)
 
 
 def _jacobi_step(
@@ -368,22 +987,11 @@ def _jacobi_step(
     # The stored pivot is A[q,p], so its phase gives the lower sine.
     pivot = matrix[q][p]
     re, im = a.components(pivot)
-    r = Absolute(re, real_valued=True) if im is None else Hypot(re, im)
-    active = GreaterThanOrEqual(r, threshold)
-    # Both Select branches execute. Keep the two denominators nonzero even
-    # for equal diagonals and a zero pivot, then set t=0 for skipped pairs.
-    safe_r = Select(active, r, Constant(1))
-    twice_r = _qr_addsub(real, safe_r, safe_r) if double_with_addition else 2 * safe_r
     delta = _qr_addsub(real, diagonal[q], diagonal[p], False)
-    denominator = _qr_addsub(
-        real, Absolute(delta, real_valued=True), Hypot(delta, twice_r)
+    t, r, safe_r, active = _jacobi_tangent(
+        re, im, delta, threshold, real, double_with_addition
     )
-    numerator = CopySign(twice_r, delta)
-    inv_denominator = Reciprocal(denominator, real_valued=True)
-    t = Select(active, _qr_mac(real, None, numerator, inv_denominator), Constant(0))
-    shift = _qr_mac(real, None, t, r)
-    diagonal[p] = _qr_addsub(real, diagonal[p], shift, False)
-    diagonal[q] = _qr_addsub(real, diagonal[q], shift)
+    _jacobi_shift(diagonal, p, q, t, r, real)
     # Later rotations in this row still read the cleared (or skipped) pivot.
     # Only the last q of the final sweep retires column p completely.
     retire_p = last_sweep and q == len(matrix) - 1
@@ -397,45 +1005,16 @@ def _jacobi_step(
     if not vectors and last_sweep and p == len(matrix) - 2:
         return
 
-    c = Reciprocal(Hypot(Constant(1), t), real_valued=True)
-    s_mag = _qr_mac(real, None, t, c)
-    # Keep the sign of a real pivot in the phase, not in the diagonal shift.
-    if im is None:
-        lower = upper = _qr_mac(real, None, s_mag, CopySign(Constant(1), re))
-    else:
-        inv_r = a.from_components(Reciprocal(safe_r, real_valued=True))
-        phase = _qr_mac(a, None, pivot, inv_r)
-        lower = _qr_mac(a, None, a.from_components(s_mag), phase)
-        upper = lower.negate_imaginary()
-    cosine = a.from_components(c)
+    rotation = _jacobi_rotation(pivot, t, safe_r, a, real)
+    _jacobi_rotate_columns(vectors, p, q, rotation, a)
+    _jacobi_rotate_columns(matrix[q + 1 :], p, q, rotation, a)
+    cosine, lower, upper = rotation
 
     def rotate_p(g, h, sine=lower):
         return _qr_mac(a, _qr_mac(a, None, cosine, g), sine, h, False)
 
     def rotate_q(g, h, sine=upper):
         return _qr_mac(a, _qr_mac(a, None, cosine, h), sine, g)
-
-    # An untouched identity row contributes the rotation coefficients
-    # directly. Elsewhere None denotes a known zero, not a graph node.
-    for k, row in enumerate(vectors):
-        g, h = row[p], row[q]
-        if g is None and h is None:
-            if k == p:
-                row[p], row[q] = cosine, upper
-            elif k == q:
-                row[p], row[q] = -lower, cosine
-        elif g is None:
-            row[p] = _qr_mac(a, None, lower, h, False)
-            row[q] = _qr_mac(a, None, cosine, h)
-        elif h is None:
-            row[p] = _qr_mac(a, None, cosine, g)
-            row[q] = _qr_mac(a, None, upper, g)
-        else:
-            row[p], row[q] = rotate_p(g, h), rotate_q(g, h)
-
-    for row in matrix[q + 1 :]:
-        g, h = row[p], row[q]
-        row[p], row[q] = rotate_p(g, h), rotate_q(g, h)
 
     # Above p both entries are reflected, so the two sine signs swap.
     # These columns are already finished on the final sweep.
