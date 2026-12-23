@@ -141,7 +141,10 @@ def test_product_control_alignment(method, registered):
     )
     # One register after accumulation; all other internal cuts precede it.
     stage = 4 - int(registered)
-    assert scheduled_rows(rtl) == {stage: "00", stage + 1: "11"}
+    # is_add and do_addsub have identical schedules, so both use one ROM bit.
+    assert scheduled_rows(rtl) == {stage: "0", stage + 1: "1"}
+    word = "local_control_word_reg" if registered else "local_control_word"
+    assert f"local_decoded_word <= {word}(0) & {word}(0);" in rtl
     assert rtl.count(" * ") == (4 if method == "four" else 3)
 
 

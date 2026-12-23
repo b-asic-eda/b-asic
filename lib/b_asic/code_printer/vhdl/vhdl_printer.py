@@ -54,6 +54,19 @@ if TYPE_CHECKING:
 type IPXactVariant = Literal["2009", "2014", "2022"]
 
 
+def _compression_options(options: dict) -> dict:
+    """Forward the same ROM options to local and centralized generators."""
+    return {
+        key: options[key]
+        for key in (
+            "compress_control_columns",
+            "control_compression_strategy",
+            "control_compression_time_limit",
+        )
+        if key in options
+    }
+
+
 class VhdlPrinter(Printer):
     """
     Generate VHDL source files for an :class:`~b_asic.architecture.Architecture`.
@@ -275,7 +288,7 @@ class VhdlPrinter(Printer):
                 When memory storage is unfolded, use separate PE and memory
                 control ROMs indexed by their respective schedule counters.
             **compress_control_columns** : bool or dict, default ``True``
-                Allow greedy merging of columns with different don't-care
+                Allow merging of columns with different don't-care
                 positions when their specified bits agree directly or after
                 inversion. With ``False``, require matching don't-care positions.
                 Both settings fold constants and share identical or complementary
@@ -286,6 +299,15 @@ class VhdlPrinter(Printer):
                 ``True``. For example, ``{"mem0": False}``. When multiple units
                 use the same column, all must allow merging before its
                 don't-care positions can be filled.
+            **control_compression_strategy** : str, default ``"greedy"``
+                Select the don't-care search for each ROM. ``"greedy"`` uses
+                first-fit in generation order. ``"heuristic"`` also tries the
+                most specified columns first and keeps the narrower result.
+                ``"hybrid"`` then uses CP-SAT to look for further reductions.
+            **control_compression_time_limit** : float or None, default ``None``
+                The hybrid search has no time limit by default. A positive value
+                limits seconds per ROM, including model building. Zero uses the
+                deterministic heuristic alone.
             **pipeline_control** : :class:`bool`, default ``False``
                 Register all outputs of the centralized control ROM. Component
                 control pipeline options must agree with this setting when supplied.
@@ -855,7 +877,7 @@ class VhdlPrinter(Printer):
             multiplexer_control_registered,
             enable_pin=enable_pin,
             controls=controls,
-            compress_control_columns=kwargs.get("compress_control_columns", True),
+            **_compression_options(kwargs),
             external_schedule_counter=kwargs.get("external_schedule_counter", True),
             streams=streams,
             std_logic_vector=kwargs.get("std_logic_vector", False),
@@ -928,7 +950,6 @@ class VhdlPrinter(Printer):
             common.package_header(f, "types")
 
         external_control = bool(kwargs.get("_external_control", False))
-        compress = kwargs.get("compress_control_columns", True)
         controls = control.memory_controls(mem, kwargs)
         control_reset = not external_control and control.needs_reset(controls)
 
@@ -944,7 +965,7 @@ class VhdlPrinter(Printer):
                 "external_control": external_control,
                 "control_reset": control_reset,
                 "controls": controls,
-                "compress_control_columns": compress,
+                **_compression_options(kwargs),
             }
 
             memory_storage.entity(
@@ -971,7 +992,7 @@ class VhdlPrinter(Printer):
                 "external_control": external_control,
                 "control_reset": control_reset,
                 "controls": controls,
-                "compress_control_columns": compress,
+                **_compression_options(kwargs),
             }
             register_storage.entity(
                 f,
@@ -1047,7 +1068,7 @@ class VhdlPrinter(Printer):
             register_split=split,
             pipeline_control_signals=pipeline_pe_control_signals,
             control_reset=control_reset,
-            compress_control_columns=kwargs.get("compress_control_columns", True),
+            **_compression_options(kwargs),
             controls=controls,
             external_control=external_control,
         )

@@ -82,6 +82,8 @@ def architecture(
     compress_control_columns: control.CompressionOption = True,
     std_logic_vector: bool = False,
     local_reset_units: frozenset[str] = frozenset(),
+    control_compression_strategy: control.CompressionStrategy = "greedy",
+    control_compression_time_limit: float | None = None,
 ) -> None:
     controls = controls or {}
     if isinstance(compress_control_columns, dict):
@@ -183,7 +185,12 @@ def architecture(
         ]
     compressed = {
         prefix: control.compress_columns(
-            items, period, prefix, compress=compress_control_columns
+            items,
+            period,
+            prefix,
+            compress=compress_control_columns,
+            strategy=control_compression_strategy,
+            time_limit=control_compression_time_limit,
         )
         for items, period, prefix, _ in control_groups
     }

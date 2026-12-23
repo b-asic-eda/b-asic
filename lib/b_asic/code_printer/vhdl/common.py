@@ -577,7 +577,7 @@ def asynchronous_read_memory(
         indent_offset = 1
     else:
         indent_offset = 0
-    for write_name, address, we in write_ports:
+    for write_name, address, we in sorted(write_ports):
         write_lines(
             f,
             [
@@ -589,7 +589,7 @@ def asynchronous_read_memory(
     if enable:
         write(f, 3, "end if;")
     synchronous_process_epilogue(f, clk=clk, name=name)
-    for read_name, address in read_ports:
+    for read_name, address in sorted(read_ports):
         write(f, 1, f"{read_name} <= memory({fmt_adr(address)});")
 
 

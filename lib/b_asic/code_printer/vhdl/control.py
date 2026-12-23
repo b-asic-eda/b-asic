@@ -9,6 +9,11 @@ import numpy as np
 
 from b_asic.code_printer.util import bin_str, selector_bits
 from b_asic.code_printer.vhdl import common
+from b_asic.code_printer.vhdl._control_compression import (
+    Column,
+    CompressionStrategy,
+    merge_dont_cares,
+)
 from b_asic.core_operations import Constant
 from b_asic.data_type import NumRepresentation, _VhdlDataType
 from b_asic.quantization import OverflowMode
@@ -23,7 +28,6 @@ if TYPE_CHECKING:
 log = logging.getLogger("b_asic.logger")
 
 type CompressionOption = bool | dict[str, bool]
-type _Column = tuple[int, int]  # Masks of cycles requiring zero and one.
 
 
 def compression_for(option: CompressionOption, unit: str) -> bool:
@@ -421,59 +425,21 @@ class CompressedColumns:
     fields: dict[str, list[str]]
 
 
-def _store_column(stored: list[_Column], zeros: int, ones: int) -> tuple[int, bool]:
-    """Prefer a direct wire, then an inverter, before widening the ROM."""
-    for inverted in (False, True):
-        required_zero, required_one = (ones, zeros) if inverted else (zeros, ones)
-        for index, (old_zero, old_one) in enumerate(stored):
-            if not (required_zero & old_one or required_one & old_zero):
-                stored[index] = (old_zero | required_zero, old_one | required_one)
-                return index, inverted
-    stored.append((zeros, ones))
-    return len(stored) - 1, False
-
-
-def _merge_dont_cares(
-    patterns: dict[_Column, bool], period: int
-) -> dict[_Column, _Column]:
-    """Greedily fill unspecified cycles, preserving each consumer's polarity."""
-    full = (1 << period) - 1
-    if not any(
-        enabled and zeros | ones != full for (zeros, ones), enabled in patterns.items()
-    ):
-        return {}
-
-    stored: list[_Column] = []
-    placements: dict[_Column, tuple[int, bool]] = {}
-    for pattern, enabled in patterns.items():
-        inverse = pattern[::-1]
-        # An exact-only consumer locks the pattern and its complement for
-        # everyone, independent of the order in which the units were visited.
-        if not enabled or not patterns.get(inverse, True) or pattern in placements:
-            continue
-        index, inverted = _store_column(stored, *pattern)
-        placements[pattern] = (index, inverted)
-        placements[inverse] = (index, not inverted)
-
-    return {
-        pattern: stored[index][::-1] if inverted else stored[index]
-        for pattern, (index, inverted) in placements.items()
-    }
-
-
 def compress_columns(
     controls: list[Control],
     period: int,
     prefix: str,
     *,
     compress: CompressionOption = True,
+    strategy: CompressionStrategy = "greedy",
+    time_limit: float | None = None,
 ) -> CompressedColumns:
     """Fold constants and exact matches, optionally merging don't-cares."""
-    patterns: dict[_Column, bool] = {}
-    logical: dict[str, list[str | _Column]] = {}
+    patterns: dict[Column, bool] = {}
+    logical: dict[str, list[str | Column]] = {}
     for item in controls:
         enabled = compression_for(compress, item.unit)
-        bits: list[str | _Column] = []
+        bits: list[str | Column] = []
         for column in zip(*item.values, strict=True):
             constant = _constant_bit(column)
             if constant is not None:
@@ -486,12 +452,12 @@ def compress_columns(
             bits.append(pattern)
         logical[item.name] = bits
 
-    merged = _merge_dont_cares(patterns, period)
+    merged = merge_dont_cares(patterns, period, strategy, time_limit)
     # Even a newly filled column can be identical to an exact-only one.
-    # Assign physical indices only after the greedy merges have settled.
-    stored: list[_Column] = []
-    placements: dict[_Column, tuple[int, bool]] = {}
-    origins: dict[int, tuple[str, _Column]] | None = (
+    # Assign physical indices only after selecting the final packing.
+    stored: list[Column] = []
+    placements: dict[Column, tuple[int, bool]] = {}
+    origins: dict[int, tuple[str, Column]] | None = (
         {} if log.isEnabledFor(logging.DEBUG) else None
     )
     fields = {}
@@ -558,6 +524,8 @@ class LocalControlTable:
         prefix: str = "local_",
         *,
         compress: CompressionOption = True,
+        strategy: CompressionStrategy = "greedy",
+        time_limit: float | None = None,
     ):
         self.items = [
             replace(item, name=item.port or item.name)
@@ -567,7 +535,12 @@ class LocalControlTable:
         self.prefix = prefix
         self.word = prefix + "decoded_word"
         self.compressed = compress_columns(
-            self.items, period, prefix, compress=compress
+            self.items,
+            period,
+            prefix,
+            compress=compress,
+            strategy=strategy,
+            time_limit=time_limit,
         )
         # VHDL object aliases cannot cast their target. Provide a wire-only
         # view for each numeric array type actually consumed by this unit.
