@@ -40,7 +40,7 @@ Writing code that becomes a static SFG
   arithmetic branches execute, and loops must still be fully unrolled.
   Integer switches may select paths at runtime, but jump tables with dynamic
   memory accesses are not supported.
-* Configure pointer arguments and globals with ``LLVMArray`` or enable
+* Configure pointer arguments and mutable globals with ``LLVMArray`` or enable
   ``infer_arrays=True``. Keep their
   addresses constant after loop unrolling, and distinguish input/output buffers
   from persistent state. Local temporary arrays are useful when optimization
@@ -175,12 +175,33 @@ naming each variable:
 
     sfg = c_to_sfg("accumulate.c", "accumulate", infer_arrays=True)
 
-Scalar arguments and return values always become ordinary SFG I/O. With this
-option, floating-point globals/statics with definitions become persistent state,
-and their supported LLVM initializers supply delay reset values. Pointer
-arguments and externally declared globals become input, output, or inout arrays
-according to their loads and stores, using the default ``"memory"`` interface.
-State and external array I/O can be used together.
+Scalar arguments and return values always become ordinary SFG I/O. The
+importer distinguishes storage by its lifetime and where its values come from:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Storage
+     - B-ASIC representation
+   * - Immutable LLVM global definition (``constant``)
+     - :class:`~b_asic.core_operations.Constant` from the initializer
+   * - Mutable global or static definition (``global``)
+     - :class:`~b_asic.special_operations.Delay` reset to the initializer
+   * - External input
+     - :class:`~b_asic.special_operations.Input` or :class:`~b_asic.special_operations.MemoryRead`
+   * - External output
+     - :class:`~b_asic.special_operations.Output` or :class:`~b_asic.special_operations.MemoryWrite`
+   * - Local temporary promoted to SSA
+     - Internal signal, with no persistent storage
+   * - Fixed coefficient table
+     - One :class:`~b_asic.core_operations.Constant` per accessed element
+
+Defined floating-point constants are available even without ``infer_arrays``.
+Enable inference to map mutable definitions to state and classify pointer
+arguments and external declarations by their loads and stores. An
+``external constant`` declaration has no initializer, so it needs an input
+unless you supply its values. Inferred array I/O uses the ``"memory"`` interface.
 
 LLVM erases C pointer lengths. The inferred pointer extent covers the observed
 constant element accesses, including holes; it does not recover unused trailing
@@ -193,8 +214,7 @@ An ``arrays`` entry overrides inference for that variable. Use it to select
 ``interface="stream"``, supply a larger extent, override reset values, or mark a
 pointer argument as persistent state. Unused pointers, dynamic addresses,
 unsupported initializers, and ambiguous element types still require explicit
-configuration or are rejected. Inference is opt-in to preserve the explicit
-mapping behavior of existing code.
+configuration or are rejected.
 
 Explicit interfaces
 ~~~~~~~~~~~~~~~~~~~
@@ -262,6 +282,9 @@ The ``role`` controls lifetime and access permissions:
    * - ``state``
      - Internal values persist across SFG iterations through Delay operations.
        There are no external array ports.
+   * - ``constant``
+     - Fixed, read-only values. No external ports or delays are created.
+       Supply one value per element in ``initial_values``.
 
 All input/inout array elements become input ports, in ascending address order.
 Pointer arguments are expanded at their position in the function signature;
@@ -308,6 +331,27 @@ between copy endpoints. If a copy is the only access to two pointer
 arguments, supply at least one mapping, for example
 ``arrays={"src": LLVMArray("input", 4)}, infer_arrays=True`` for four floats.
 
+Constant coefficient tables
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For example, specialize a filter's ``const float *coeff`` argument at import
+time without recompiling the source:
+
+.. code-block:: python
+
+    arrays = {
+        "coeff": LLVMArray(
+            "constant", 4, initial_values=[0.125, 0.375, 0.375, 0.125]
+        ),
+    }
+    graph = c_to_sfg("filter.c", "filter", arrays=arrays, infer_arrays=True)
+
+The pointer alone does not provide the coefficients. Without the mapping,
+inference treats a read-only pointer as an external input. In contrast, a
+defined LLVM ``constant`` table already supplies its values. Repeated reads
+of the same element share a constant operation. Stores and memory intrinsics
+that write to constant arrays are rejected.
+
 Persistent state with delays
 ----------------------------
 
@@ -340,7 +384,7 @@ later loads in the same invocation, while delay updates take effect together
 at the iteration boundary. Use :class:`~b_asic.simulation.Simulation` to retain
 state across iterations; standalone ``sfg.evaluate`` starts from reset values.
 
-Global and static variables use the same state mapping. Conditional
+Mutable global and static variables use the same state mapping. Conditional
 assignments retain the previous value on paths without a write:
 
 .. code-block:: c
@@ -627,9 +671,10 @@ building an SFG:
     if report.supported:
         graph = llvm_to_sfg(ir, "gain", arrays=report.arrays)
 
-The report groups scalar ports, array ports and persistent state in interface
-order. Each group has a ``count`` of scalar elements; ``indices`` identifies
-sparse writes or state accesses. ``arrays`` contains the effective configuration,
+The report groups scalar and array ports, persistent state (``state``) and
+fixed storage (``constants``) separately. Each group has a ``count`` of scalar
+elements; ``indices`` identifies sparse writes, state or coefficient accesses.
+``arrays`` contains the effective configuration,
 including explicit overrides, while ``inferred_arrays`` contains only inferred
 entries. Instruction and block counts describe the selected normalized plan.
 ``estimated_graph_size`` counts interface operations, delays, constants and

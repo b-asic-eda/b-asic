@@ -2,9 +2,10 @@
 
 import math
 import re
-import struct
 
+from b_asic.llvm._assignments import _fields, _float_value, _leaves, _typed_literal
 from b_asic.llvm._memory import (
+    _GLOBAL_HEADER,
     LLVMArray,
     _access_type,
     _ArrayContext,
@@ -13,56 +14,49 @@ from b_asic.llvm._memory import (
     _UnsupportedMemory,
 )
 
-_NUMBER = r"(?:0x[0-9A-Fa-f]{16}|[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
 
-
-def _global_initial_values(value, size, element):
-    """Read scalar, explicit aggregate, or all-zero floating initializers."""
+def _global_initial_values(value):
+    """Decode a floating initializer without constructing graph operations."""
     text = str(value)
-    match = re.search(
-        rf"\b(?:global|constant)\s+{re.escape(str(value.global_value_type))}\s+(.*)",
-        text,
-    )
+    match = _GLOBAL_HEADER.match(text)
     if match is None:
         raise _UnsupportedMemory("No supported global initializer is available.")
-    initializer = match[1]
-    if initializer.startswith("zeroinitializer"):
-        return [0.0] * size
-    if str(value.global_value_type) in {"float", "double"}:
-        tokens = [initializer.split(",", 1)[0].strip()]
-    else:
-        tokens = re.findall(rf"\b{element}\s+({_NUMBER})(?=\s*[,\]])", initializer)
-    if len(tokens) != size or any(
-        re.fullmatch(_NUMBER, token) is None for token in tokens
-    ):
+    # Ignore trailing attributes such as alignment, but not nested commas.
+    initializer = next(_fields(text[match.end() :]))
+    try:
+        values = _typed_literal(value.global_value_type, initializer, _float_value)
+    except ValueError as exc:
+        raise _UnsupportedMemory("Unsupported global initializer.") from exc
+    initial = tuple(_leaves(values))
+    if None in initial:
         raise _UnsupportedMemory(
-            "Global reset values require an explicit LLVMArray mapping."
+            "Undefined global values require an explicit LLVMArray mapping."
         )
-    return [
-        struct.unpack(">d", struct.pack(">Q", int(token, 16)))[0]
-        if token.startswith("0x")
-        else float(token)
-        for token in tokens
-    ]
+    return initial
 
 
-def _infer_arrays(function, globals_, instructions, explicit, issues):
-    """Infer accessed extents/roles; explicit mappings always take precedence."""
+def _infer_arrays(function, globals_, instructions, explicit, issues, *, infer_arrays):
+    """Resolve defined constants and optionally infer array I/O and state."""
     arguments = list(function.arguments)
     names = {arg: arg.name or f"arg{index}" for index, arg in enumerate(arguments)}
     origins = {arg: name for arg, name in names.items() if str(arg.type) == "ptr"}
     globals_by_name = {"@" + value.name: value for value in globals_}
     origins.update({value: name for name, value in globals_by_name.items()})
     tokens = {}
+    immutable = set()
     candidates = {
         name: LLVMArray("inout", 2**63)
         for name in origins.values()
-        if name not in globals_by_name
+        if infer_arrays and name not in globals_by_name
     }
     for name, value in globals_by_name.items():
-        token = re.match(r'(@(?:"(?:[^"\\]|\\.)*"|[-a-zA-Z$._0-9]+))\s*=', str(value))
+        token = _GLOBAL_HEADER.match(str(value))
         if token:
             tokens[token[1]] = name
+            if token[2] == "constant":
+                immutable.add(name)
+        if not infer_arrays and (name not in immutable or value.is_declaration):
+            continue
         try:
             dimensions, element = _shape(str(value.global_value_type))
             if element in {"float", "double"} and math.prod(dimensions) > 0:
@@ -71,6 +65,8 @@ def _infer_arrays(function, globals_, instructions, explicit, issues):
                 )
         except _UnsupportedMemory:
             pass
+    if not infer_arrays and candidates.keys() <= explicit.keys():
+        return explicit
 
     def origin(pointer):
         if pointer in origins:
@@ -186,21 +182,24 @@ def _infer_arrays(function, globals_, instructions, explicit, issues):
         candidate = candidates[name]
         global_value = globals_by_name.get(name)
         if global_value is not None and not global_value.is_declaration:
+            role = "constant" if name in immutable else "state"
             try:
-                initial = _global_initial_values(
-                    global_value, candidate.size, candidate.element_type
-                )
+                initial = _global_initial_values(global_value)
             except _UnsupportedMemory as exc:
-                issues.append(f"Cannot infer state {name!r}: {exc}")
+                issues.append(f"Cannot infer {role} {name!r}: {exc}")
                 continue
             inferred[name] = LLVMArray(
-                "state",
+                role,
                 candidate.size,
                 initial_values=initial,
                 element_type=candidate.element_type,
             )
         else:
-            role = "inout" if reads and writes else "input" if reads else "output"
+            if name in immutable:
+                # External constant declarations have no value to specialize.
+                role = "input"
+            else:
+                role = "inout" if reads and writes else "input" if reads else "output"
             size = (
                 candidate.size if global_value is not None else max(reads | writes) + 1
             )

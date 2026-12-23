@@ -290,11 +290,12 @@ def llvm_to_sfg(
     arrays : mapping of str to LLVMArray, optional
         Interpret pointer arguments by name and globals by ``@name``. Input
         and output arrays can use memory or ordinary stream ports. State
-        arrays use delays.
+        arrays use delays. Constant arrays supply fixed values internally.
         Different configured names denote disjoint storage.
     infer_arrays : bool, default: False
-        Infer unconfigured pointer I/O from constant accesses and defined globals
-        as state using their LLVM initializers. Explicit arrays override defaults.
+        Infer unconfigured pointer and external global I/O from static accesses,
+        and mutable global definitions as state. Immutable global definitions
+        supply constants even when disabled. Explicit mappings override defaults.
 
     source_map : dict, optional
         Populate this mapping from SFG operation IDs to source positions when
@@ -498,8 +499,10 @@ def _plan(
     blocks = _ordered_blocks(function, issues)
     instructions = [inst for block in blocks for inst in block.instructions]
     globals_ = list(function.module.global_variables)
-    if infer_arrays:
-        arrays = _infer_arrays(function, globals_, instructions, arrays, issues)
+    if infer_arrays or globals_:
+        arrays = _infer_arrays(
+            function, globals_, instructions, arrays, issues, infer_arrays=infer_arrays
+        )
     memory = _ArrayContext(function, globals_, arrays, issues)
     issues.extend(
         f"Unsupported argument {argument}: expected float/double, integer, i1, or a configured array pointer."

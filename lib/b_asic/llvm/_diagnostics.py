@@ -25,7 +25,7 @@ class LLVMSourceLocation:
 
 @dataclass(frozen=True)
 class LLVMPort:
-    """One interface group. Count is the number of scalar ports or delays."""
+    """One group of scalar ports, delays or constant elements."""
 
     name: str
     type: str
@@ -59,6 +59,7 @@ class LLVMAnalysis:
     inputs: tuple[LLVMPort, ...]
     outputs: tuple[LLVMPort, ...]
     state: tuple[LLVMPort, ...]
+    constants: tuple[LLVMPort, ...]
     arrays: dict[str, LLVMArray]
     inferred_arrays: dict[str, LLVMArray]
     diagnostics: tuple[LLVMDiagnostic, ...]
@@ -93,6 +94,7 @@ class LLVMAnalysis:
             ("Inputs", self.inputs),
             ("Outputs", self.outputs),
             ("Persistent state", self.state),
+            ("Constants", self.constants),
         ):
             if groups:
                 lines.append(f"\n{heading}:")
@@ -258,7 +260,7 @@ def _width(typ):
 
 
 def _interfaces(function, memory):
-    inputs, outputs, state = [], [], []
+    inputs, outputs, state, constants = [], [], [], []
     result = function.global_value_type.get_function_return()
     if str(result) != "void":
         outputs.append(_port("result", result))
@@ -271,21 +273,25 @@ def _interfaces(function, memory):
         typ = f"{array.element_type}[{array.size}]"
         if array.role in {"input", "inout"}:
             inputs.append(LLVMPort(name, typ, array.interface, array.size))
-        if array.role in {"output", "inout", "state"}:
-            internal = array.role == "state"
-            addresses = touched if internal else memory.written
-            indices = tuple(sorted(index for key, index in addresses if key == name))
-            if indices:
-                group = state if internal else outputs
-                group.append(
-                    LLVMPort(
-                        name,
-                        typ,
-                        "delays" if internal else array.interface,
-                        len(indices),
-                        indices if len(indices) != array.size else None,
-                    )
+        if array.role == "state":
+            group, interface, addresses = state, "delays", touched
+        elif array.role == "constant":
+            group, interface, addresses = constants, "constant", touched
+        elif array.role in {"output", "inout"}:
+            group, interface, addresses = outputs, array.interface, memory.written
+        else:
+            return
+        indices = tuple(sorted(index for key, index in addresses if key == name))
+        if indices:
+            group.append(
+                LLVMPort(
+                    name,
+                    typ,
+                    interface,
+                    len(indices),
+                    indices if len(indices) != array.size else None,
                 )
+            )
 
     for arg, name in memory.argument_names.items():
         if name in memory.arrays:
@@ -294,7 +300,7 @@ def _interfaces(function, memory):
             inputs.append(_port(name, arg.type))
     for name in sorted(memory.globals.keys() & memory.arrays.keys()):
         array_ports(name)
-    return tuple(inputs), tuple(outputs), tuple(state)
+    return tuple(inputs), tuple(outputs), tuple(state), tuple(constants)
 
 
 def _port(name, typ):
