@@ -3,8 +3,16 @@ from random import Random
 
 import pytest
 
-from b_asic.process import PlainMemoryVariable
+from b_asic.architecture import ProcessingElement
+from b_asic.process import (
+    MemoryOutputPort,
+    MemoryVariable,
+    OperatorProcess,
+    PlainMemoryVariable,
+)
 from b_asic.resources import ProcessCollection
+from b_asic.signal_type import SignalType
+from b_asic.special_operations import Input, Output
 
 
 def assert_valid_assignment(original, groups, read_ports, write_ports, total_ports):
@@ -178,6 +186,78 @@ def test_connection_heuristics_respect_asymmetric_port_limits(strategy, ports):
     )
     assert len(groups) == (3 if ports[0] == 1 else 2)
     assert_valid_assignment(collection, groups, *ports)
+
+
+@pytest.mark.parametrize(
+    ("strategy", "expected"),
+    [
+        ("left_edge", [["a.0", "c.0", "d.0", "e.0"], ["b.0"]]),
+        ("left_edge_min_pe_to_mem", [["a.0", "d.0", "e.0"], ["b.0", "c.0"]]),
+        ("left_edge_min_mem_to_pe", [["a.0", "c.0", "e.0"], ["b.0", "d.0"]]),
+    ],
+)
+def test_left_edge_connection_preference_and_ties(strategy, expected):
+    # a and b collide. c and d each reuse a different producer and consumer.
+    # e has no mapped PE, so the first feasible memory wins the tie.
+    sources = {name: Input() for name in "abcde"}
+    for name, source in sources.items():
+        source.graph_id = name
+    sinks = {name: Output(source) for name, source in sources.items()}
+    times = {"a": 0, "b": 0, "c": 1, "d": 2, "e": 3}
+    variables = ProcessCollection(
+        [
+            MemoryVariable(time, sources[name].output(0), {sinks[name].input(0): 1})
+            for name, time in times.items()
+        ],
+        schedule_time=8,
+        cyclic=True,
+    )
+
+    def pe(operations, names, offset):
+        processes = [
+            OperatorProcess(times[name] + offset, operations[name]) for name in names
+        ]
+        return ProcessingElement(ProcessCollection(processes, 8))
+
+    pes = [
+        pe(sources, "ad", 0),
+        pe(sources, "bc", 0),
+        pe(sinks, "ac", 1),
+        pe(sinks, "bd", 1),
+    ]
+    groups = variables.split_on_ports(
+        strategy=strategy,
+        read_ports=1,
+        write_ports=1,
+        strat_params={"processing_elements": pes},
+    )
+    assert [[p.name for p in group] for group in groups] == expected
+    assert_valid_assignment(variables, groups, 1, 1, 2)
+
+
+@pytest.mark.parametrize(
+    "strategy", ["left_edge", "left_edge_min_pe_to_mem", "left_edge_min_mem_to_pe"]
+)
+def test_left_edge_resolves_chain_types_per_split(strategy):
+    source = Input(signal_type=SignalType.INTEGER)
+    sink = Output(source)
+    first = MemoryVariable(0, source.output(0), {sink.input(0): 1})
+    relay = MemoryVariable(1, MemoryOutputPort(first), {sink.input(0): 1})
+    plain = PlainMemoryVariable(2, 0, {0: 1}, name="plain")
+    variables = ProcessCollection([first, relay, plain], 8)
+
+    def split():
+        groups = variables.split_on_ports(
+            strategy=strategy,
+            read_ports=1,
+            write_ports=1,
+            strat_params={"processing_elements": []},
+        )
+        return [list(group) for group in groups]
+
+    assert split() == [[first, relay], [plain]]
+    source.signal_type = SignalType.ALGORITHM
+    assert split() == [[first, relay, plain]]
 
 
 def test_nonempty_collection_with_zero_restarts():

@@ -8,14 +8,14 @@ import io
 import itertools
 import math
 import re
-import sys
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
 from functools import reduce
 from itertools import combinations
 from pathlib import Path
 from random import Random
-from typing import TYPE_CHECKING, Literal, Union
+from typing import TYPE_CHECKING, Literal
 
 import matplotlib.pyplot as plt
 import networkx as nx
@@ -47,7 +47,7 @@ from b_asic.process import (
     PlainMemoryVariable,
     Process,
 )
-from b_asic.signal_type import _resolve_signal_types
+from b_asic.signal_type import SignalType, _resolve_signal_types
 from b_asic.types import TypeName
 
 if TYPE_CHECKING:
@@ -536,6 +536,17 @@ class _ForwardBackwardTable:
 
             res += "\n"
         return res
+
+
+@dataclass(slots=True)
+class _PortAssignment:
+    """Incremental state of one memory during left-edge port assignment."""
+
+    collection: "ProcessCollection"
+    reads: Counter[int] = field(default_factory=Counter)
+    writes: Counter[int] = field(default_factory=Counter)
+    signal_type: SignalType | None = None
+    connected_pes: set[int] = field(default_factory=set)
 
 
 class ProcessCollection:
@@ -1631,29 +1642,9 @@ class ProcessCollection:
         list of :class:`~b_asic.resources.ProcessCollection`
             A list of new :class:`ProcessCollection` objects with the process splitting.
         """
-        if set(self.collection) != set(sequence):
-            raise KeyError("processes in `sequence` must be equal to processes in self")
-
-        self._validated_port_accesses(read_ports, write_ports, total_ports)
-        collections: list[ProcessCollection] = []
-        for process in sequence:
-            process_added = False
-            for collection in collections:
-                if not self._ports_collide(
-                    process, collection, write_ports, read_ports, total_ports
-                ):
-                    collection.add_process(process)
-                    process_added = True
-                    break
-            if not process_added:
-                collections.append(
-                    ProcessCollection(
-                        [process],
-                        schedule_time=self.schedule_time,
-                        cyclic=self._cyclic,
-                    )
-                )
-        return collections
+        return self._split_ports_left_edge(
+            read_ports, write_ports, total_ports, sequence
+        )
 
     def _split_ports_sequentially_minimize_pe_to_memory_connections(
         self,
@@ -1663,59 +1654,18 @@ class ProcessCollection:
         sequence: list[Process],
         processing_elements: list["ProcessingElement"],
     ) -> list["ProcessCollection"]:
-        if set(self.collection) != set(sequence):
-            raise KeyError("processes in `sequence` must be equal to processes in self")
+        source_pes: dict[str, set[int]] = defaultdict(set)
+        for index, pe in enumerate(processing_elements):
+            for process in pe.collection:
+                source_pes[process.name.partition(".")[0]].add(index)
 
-        num_of_memories = len(
-            self.split_ports_sequentially(
-                read_ports, write_ports, total_ports, sequence
-            )
+        return self._split_ports_left_edge(
+            read_ports,
+            write_ports,
+            total_ports,
+            sequence,
+            pe_connections={p: source_pes[p.name.partition(".")[0]] for p in sequence},
         )
-        collections: list[ProcessCollection] = [
-            ProcessCollection(
-                [],
-                schedule_time=self.schedule_time,
-                cyclic=self._cyclic,
-            )
-            for _ in range(num_of_memories)
-        ]
-
-        for process in sequence:
-            process_fits_in_collection = self._get_process_fits_in_collection(
-                process, collections, read_ports, write_ports, total_ports
-            )
-            best_collection = None
-            best_delta = sys.maxsize
-
-            for i, collection in enumerate(collections):
-                if process_fits_in_collection[i]:
-                    count_1 = ProcessCollection._count_number_of_pes_read_from(
-                        processing_elements, collection
-                    )
-                    tmp_collection = [*collection.collection, process]
-                    count_2 = ProcessCollection._count_number_of_pes_read_from(
-                        processing_elements, tmp_collection
-                    )
-                    delta = count_2 - count_1
-                    if delta < best_delta:
-                        best_collection = collection
-                        best_delta = delta
-
-                elif not any(process_fits_in_collection):
-                    collections.append(
-                        ProcessCollection(
-                            [],
-                            schedule_time=self.schedule_time,
-                            cyclic=self._cyclic,
-                        )
-                    )
-                    process_fits_in_collection = self._get_process_fits_in_collection(
-                        process, collections, read_ports, write_ports, total_ports
-                    )
-            if best_collection is not None:
-                best_collection.add_process(process)
-
-        return [collection for collection in collections if collection.collection]
 
     def _split_ports_sequentially_minimize_memory_to_pe_connections(
         self,
@@ -1725,59 +1675,95 @@ class ProcessCollection:
         sequence: list[Process],
         processing_elements: list["ProcessingElement"],
     ) -> list["ProcessCollection"]:
+        destination_pes: dict[str, set[int]] = defaultdict(set)
+        for index, pe in enumerate(processing_elements):
+            for process in pe.processes:
+                for port in process.operation.inputs:
+                    source = port.connected_source
+                    if source is not None:
+                        name = f"{source.operation.graph_id}.{source.index}"
+                        destination_pes[name].add(index)
+
+        return self._split_ports_left_edge(
+            read_ports,
+            write_ports,
+            total_ports,
+            sequence,
+            pe_connections={p: destination_pes[p.name] for p in sequence},
+        )
+
+    def _split_ports_left_edge(
+        self,
+        read_ports: int,
+        write_ports: int,
+        total_ports: int,
+        sequence: list[Process],
+        *,
+        pe_connections: Mapping[Process, set[int]] | None = None,
+    ) -> list["ProcessCollection"]:
+        """Use first fit, optionally preferring the fewest new PE connections."""
         if set(self.collection) != set(sequence):
             raise KeyError("processes in `sequence` must be equal to processes in self")
 
-        num_of_memories = len(
-            self.split_ports_sequentially(
-                read_ports, write_ports, total_ports, sequence
-            )
-        )
-        collections: list[ProcessCollection] = [
-            ProcessCollection(
-                [],
-                schedule_time=self.schedule_time,
-                cyclic=self._cyclic,
-            )
-            for _ in range(num_of_memories)
-        ]
+        accesses = self._validated_port_accesses(read_ports, write_ports, total_ports)
+        # Resolve the connected graphs once per split, not once per comparison.
+        roots = {
+            p: p.root_write_port for p in sequence if isinstance(p, MemoryVariable)
+        }
+        resolved = _resolve_signal_types(port.operation for port in roots.values())
 
+        memories: list[_PortAssignment] = []
         for process in sequence:
-            process_fits_in_collection = self._get_process_fits_in_collection(
-                process, collections, read_ports, write_ports, total_ports
-            )
-            best_collection = None
-            best_delta = sys.maxsize
+            reads, writes = accesses[process]
+            signal_type = None
+            if isinstance(process, MemoryVariable):
+                signal_type = resolved[roots[process]]
+            elif isinstance(process, MemoryProcess):
+                signal_type = process.signal_type
 
-            for i, collection in enumerate(collections):
-                if process_fits_in_collection[i]:
-                    count_1 = ProcessCollection._count_number_of_pes_written_to(
-                        processing_elements, collection
-                    )
-                    tmp_collection = [*collection.collection, process]
-                    count_2 = ProcessCollection._count_number_of_pes_written_to(
-                        processing_elements, tmp_collection
-                    )
-                    delta = count_2 - count_1
-                    if delta < best_delta:
-                        best_collection = collection
-                        best_delta = delta
+            pes = pe_connections[process] if pe_connections is not None else None
+            best = None
+            best_delta = math.inf
+            for memory in memories:
+                if (
+                    signal_type is not None
+                    and memory.signal_type is not None
+                    and signal_type != memory.signal_type
+                ):
+                    continue
+                if not self._port_accesses_fit(
+                    reads,
+                    writes,
+                    memory.reads,
+                    memory.writes,
+                    read_ports,
+                    write_ports,
+                    total_ports,
+                ):
+                    continue
 
-                elif not any(process_fits_in_collection):
-                    collections.append(
-                        ProcessCollection(
-                            [],
-                            schedule_time=self.schedule_time,
-                            cyclic=self._cyclic,
-                        )
-                    )
-                    process_fits_in_collection = self._get_process_fits_in_collection(
-                        process, collections, read_ports, write_ports, total_ports
-                    )
-            if best_collection is not None:
-                best_collection.add_process(process)
+                delta = len(pes - memory.connected_pes) if pes else 0
+                if delta < best_delta:
+                    best = memory
+                    best_delta = delta
+                    if delta == 0:
+                        break
 
-        return [collection for collection in collections if collection.collection]
+            # An empty memory cannot beat a feasible one and loses ties.
+            if best is None:
+                best = _PortAssignment(
+                    ProcessCollection([], self.schedule_time, self._cyclic)
+                )
+                memories.append(best)
+            best.collection.add_process(process)
+            best.reads.update(reads)
+            best.writes.update(writes)
+            if signal_type is not None:
+                best.signal_type = signal_type
+            if pes:
+                best.connected_pes.update(pes)
+
+        return [memory.collection for memory in memories]
 
     def _split_ports_sequentially_minimize_mux(
         self,
@@ -1791,76 +1777,6 @@ class ProcessCollection:
             raise KeyError("processes in `sequence` must be equal to processes in self")
 
         raise NotImplementedError
-
-    def _get_process_fits_in_collection(
-        self, process, collections, read_ports, write_ports, total_ports
-    ) -> list[bool]:
-        return [
-            not self._ports_collide(
-                process, collection, write_ports, read_ports, total_ports
-            )
-            for collection in collections
-        ]
-
-    def _ports_collide(
-        self,
-        proc: Process,
-        collection: "ProcessCollection",
-        write_ports: int,
-        read_ports: int,
-        total_ports: int,
-    ) -> bool:
-        if isinstance(proc, MemoryProcess) and any(
-            isinstance(other, MemoryProcess) and proc.signal_type != other.signal_type
-            for other in collection
-        ):
-            return True
-        reads, writes = self._process_port_accesses(proc)
-        return not self._port_accesses_fit(
-            reads,
-            writes,
-            collection.read_port_accesses(),
-            collection.write_port_accesses(),
-            read_ports,
-            write_ports,
-            total_ports,
-        )
-
-    @staticmethod
-    def _count_number_of_pes_read_from(
-        processing_elements: list["ProcessingElement"],
-        collection: Union["ProcessCollection", list["Process"]],
-    ) -> int:
-        collection_process_names = {proc.name.split(".")[0] for proc in collection}
-        count = 0
-        for pe in processing_elements:
-            if any(
-                proc.name.split(".")[0] in collection_process_names
-                for proc in pe.collection
-            ):
-                count += 1
-        return count
-
-    @staticmethod
-    def _count_number_of_pes_written_to(
-        processing_elements: list["ProcessingElement"],
-        collection: Union["ProcessCollection", list["Process"]],
-    ) -> int:
-        collection_process_names = {proc.name for proc in collection}
-        count = 0
-        for pe in processing_elements:
-            tmp_count = 0
-            for process in pe.processes:
-                for input_port in process.operation.inputs:
-                    port = input_port.connected_source
-                    input_op = input_port.connected_source.operation
-                    if f"{input_op.graph_id}.{port.index}" in collection_process_names:
-                        tmp_count += 1
-                        break
-                if tmp_count != 0:
-                    break
-            count += tmp_count
-        return count
 
     def _split_ports_greedy_graph_color(
         self,
