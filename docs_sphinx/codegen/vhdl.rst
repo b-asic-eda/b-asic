@@ -41,6 +41,36 @@ All arguments to the constructor and ``print`` are keyword-only. The architectur
 and data type must each be supplied in at least one of the two calls; a printer
 can also be constructed without either and configured entirely in ``print``.
 
+Control ROM sharing
+-------------------
+
+Control ROMs always share identical and complementary columns, such as
+``01--`` and ``10--``. Bits that are constant across their specified cycles
+(for example, ``0-0-``) need no ROM column.
+
+By default, a greedy first-fit pass also merges bits whose specified values
+agree directly or after inversion wherever both are specified. For example,
+``01--`` and ``0-10`` can share ``0110``. Set ``compress_control_columns=False``
+to skip this pass and require matching don't-care positions. This avoids
+the potentially quadratic search over distinct patterns in wide ROMs.
+
+Use entity names to mix modes in one design::
+
+    printer.print(
+        centralize_control=True,
+        compress_control_columns={"*": False, "mult": True},
+    )
+
+Each setting follows the unit's controls and its input muxes, whether or not
+the unit is centralized. If an exact match is shared across units, a single
+``False`` prevents filling that column's don't-cares for all its consumers.
+The optional ``"*"`` entry sets the default for unlisted units (otherwise
+``True``).
+
+To trace merges, call ``b_asic.logger.getLogger("DEBUG")`` before printing.
+Each merge reports the two control bits, the shared ROM column, the polarity
+and whether the match was exact or relied on don't-cares.
+
 Generating testbenches
 ---------------------
 

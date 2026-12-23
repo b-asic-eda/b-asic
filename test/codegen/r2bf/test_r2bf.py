@@ -32,21 +32,25 @@ def test_registered_sum_scale_timing(
         rom = "control_rom"
     else:
         code = (tmp_path / "addsub0.vhdl").read_text()
-        field = "out0_scale"
+        assert (
+            "alias out0_scale : signed(1 downto 0) is local_decoded_word_signed(1 downto 0);"
+            in code
+        )
+        field = "local_decoded_word"
         rom = "local_control_rom"
 
-    # Decode the actual ROM field rather than assuming a column order.
-    alias = re.search(rf"alias {field} : [^;]+ is \w+\((\d+) downto (\d+)\);", code)
-    assert alias is not None
-    high, low = map(int, alias.groups())
+    # The sign bit is always zero. Locate the varying scale bit in the ROM.
+    scale = re.search(rf"{field} <= .*'0' & (\(not )?\w+\((\d+)\)\)?;", code)
+    assert scale is not None
+    inverted = bool(scale[1])
+    index = int(scale[2])
     rows = code.split(f"constant {rom} :", 1)[1].split(");", 1)[0]
     entries = re.findall(r'(\d+) => "([01-]+)"', rows)
     assert len(entries) == 2
     scale_delay = 0 if override else 1
     for cycle, word in entries:
         operation_cycle = (int(cycle) + int(registered) - scale_delay) % 2
-        scale_bits = word[len(word) - high - 1 : len(word) - low]
-        assert int(scale_bits, 2) == operation_cycle
+        assert int(word[-1 - index]) ^ inverted == operation_cycle
 
 
 @pytest.mark.vhdl

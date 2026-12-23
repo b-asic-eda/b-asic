@@ -1,5 +1,6 @@
 """Schedule-indexed control words for generated architectures."""
 
+import logging
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, TextIO
 
@@ -19,6 +20,31 @@ if TYPE_CHECKING:
     from b_asic.resources import _ForwardBackwardTable
 
 
+log = logging.getLogger("b_asic.logger")
+
+type CompressionOption = bool | dict[str, bool]
+type _Column = tuple[int, int]  # Masks of cycles requiring zero and one.
+
+
+def compression_for(option: CompressionOption, unit: str) -> bool:
+    """Resolve the column sharing policy for a unit and its input muxes."""
+    mode = (
+        option.get(unit, option.get("*", True)) if isinstance(option, dict) else option
+    )
+    if not isinstance(mode, bool):
+        raise ValueError(
+            f"compress_control_columns must be a bool for {unit!r}, got {mode!r}"
+        )
+    return mode
+
+
+def _constant_bit(column: tuple[str, ...]) -> str | None:
+    """Only a bit scheduled as both zero and one needs storage."""
+    if "1" in column:
+        return None if "0" in column else "1"
+    return "0" if "0" in column else "-"
+
+
 @dataclass
 class Control:
     name: str
@@ -27,14 +53,21 @@ class Control:
     bits: int
     values: list[str]
     registered: bool = False
+    unit: str = ""
 
     @property
     def constant_value(self) -> str | None:
-        """Return the sole scheduled word, ignoring unconstrained cycles."""
+        """Return the constant word if no bit requires both zero and one."""
         words = set(self.values) - {"-" * self.bits}
-        if len(words) > 1:
-            return None
-        return next(iter(words), "-" * self.bits)
+        if len(words) <= 1:
+            return next(iter(words), "-" * self.bits)
+        bits = []
+        for column in zip(*words, strict=True):
+            bit = _constant_bit(column)
+            if bit is None:
+                return None
+            bits.append(bit)
+        return "".join(bits)
 
 
 def dynamic_controls(controls: list[Control]) -> list[Control]:
@@ -180,7 +213,13 @@ def pe_controls(
                 )
         controls.append(
             Control(
-                f"{pe.entity_name}_{name}", name, vhdl_type, bits, values, registered
+                f"{pe.entity_name}_{name}",
+                name,
+                vhdl_type,
+                bits,
+                values,
+                registered,
+                unit=pe.entity_name,
             )
         )
     return controls
@@ -289,6 +328,7 @@ def memory_controls(memory: "Memory", options: dict) -> list[Control]:
                 width,
                 values,
                 registered,
+                unit=memory.entity_name,
             )
             for name, width, values, scalar in entries
         ]
@@ -317,6 +357,7 @@ def memory_controls(memory: "Memory", options: dict) -> list[Control]:
                 back_bits,
                 back_values,
                 back_registered,
+                unit=memory.entity_name,
             )
         )
     output_registered = bool(options.get("pipeline_output_mux", False))
@@ -339,6 +380,7 @@ def memory_controls(memory: "Memory", options: dict) -> list[Control]:
                 output_bits,
                 output_values,
                 output_registered,
+                unit=memory.entity_name,
             )
         )
     return result
@@ -367,6 +409,7 @@ def mux_controls(
                 bits,
                 values,
                 registered,
+                unit=name,
             )
         )
     return controls
@@ -378,9 +421,7 @@ class CompressedColumns:
     fields: dict[str, list[str]]
 
 
-def _store_column(
-    stored: list[tuple[int, int]], zeros: int, ones: int
-) -> tuple[int, bool]:
+def _store_column(stored: list[_Column], zeros: int, ones: int) -> tuple[int, bool]:
     """Prefer a direct wire, then an inverter, before widening the ROM."""
     for inverted in (False, True):
         required_zero, required_one = (ones, zeros) if inverted else (zeros, ones)
@@ -392,32 +433,101 @@ def _store_column(
     return len(stored) - 1, False
 
 
+def _merge_dont_cares(
+    patterns: dict[_Column, bool], period: int
+) -> dict[_Column, _Column]:
+    """Greedily fill unspecified cycles, preserving each consumer's polarity."""
+    full = (1 << period) - 1
+    if not any(
+        enabled and zeros | ones != full for (zeros, ones), enabled in patterns.items()
+    ):
+        return {}
+
+    stored: list[_Column] = []
+    placements: dict[_Column, tuple[int, bool]] = {}
+    for pattern, enabled in patterns.items():
+        inverse = pattern[::-1]
+        # An exact-only consumer locks the pattern and its complement for
+        # everyone, independent of the order in which the units were visited.
+        if not enabled or not patterns.get(inverse, True) or pattern in placements:
+            continue
+        index, inverted = _store_column(stored, *pattern)
+        placements[pattern] = (index, inverted)
+        placements[inverse] = (index, not inverted)
+
+    return {
+        pattern: stored[index][::-1] if inverted else stored[index]
+        for pattern, (index, inverted) in placements.items()
+    }
+
+
 def compress_columns(
-    controls: list[Control], period: int, prefix: str
+    controls: list[Control],
+    period: int,
+    prefix: str,
+    *,
+    compress: CompressionOption = True,
 ) -> CompressedColumns:
-    # Each stored column has two masks: cycles requiring zero and requiring one.
-    # Don't-care cycles constrain neither mask.
-    stored: list[tuple[int, int]] = []
-    # Once placed, a pattern and its exact complement can reuse that choice:
-    # merging later columns only adds constraints, never changes an earlier bit.
-    placements: dict[tuple[int, int], tuple[int, bool]] = {}
+    """Fold constants and exact matches, optionally merging don't-cares."""
+    patterns: dict[_Column, bool] = {}
+    logical: dict[str, list[str | _Column]] = {}
+    for item in controls:
+        enabled = compression_for(compress, item.unit)
+        bits: list[str | _Column] = []
+        for column in zip(*item.values, strict=True):
+            constant = _constant_bit(column)
+            if constant is not None:
+                bits.append(f"'{constant}'")
+                continue
+            ones = int("".join(column).replace("-", "0"), 2)
+            zeros = int("".join("1" if bit == "0" else "0" for bit in column), 2)
+            pattern = (zeros, ones)
+            patterns[pattern] = enabled and patterns.get(pattern, True)
+            bits.append(pattern)
+        logical[item.name] = bits
+
+    merged = _merge_dont_cares(patterns, period)
+    # Even a newly filled column can be identical to an exact-only one.
+    # Assign physical indices only after the greedy merges have settled.
+    stored: list[_Column] = []
+    placements: dict[_Column, tuple[int, bool]] = {}
+    origins: dict[int, tuple[str, _Column]] | None = (
+        {} if log.isEnabledFor(logging.DEBUG) else None
+    )
     fields = {}
     for item in controls:
         word = prefix + ("control_word_reg" if item.registered else "control_word")
         parts = []
-        for column in zip(*item.values, strict=True):
-            ones = int("".join(column).replace("-", "0"), 2)
-            zeros = int("".join("1" if bit == "0" else "0" for bit in column), 2)
-            if not ones or not zeros:
-                bit = "1" if ones else "0" if zeros else "-"
-                parts.append(f"'{bit}'")
+        for pattern in logical[item.name]:
+            if isinstance(pattern, str):
+                parts.append(pattern)
                 continue
-            key = (zeros, ones)
+            key = merged.get(pattern, pattern)
             if key not in placements:
-                index, inverted = _store_column(stored, zeros, ones)
-                placements[key] = (index, inverted)
-                placements[ones, zeros] = (index, not inverted)
+                index = len(stored)
+                stored.append(key)
+                placements[key] = (index, False)
+                placements[key[::-1]] = (index, True)
             index, inverted = placements[key]
+            if origins is not None:
+                name = (
+                    f"{item.unit}.{item.port}" if item.unit and item.port else item.name
+                )
+                source = f"{name}[{item.bits - 1 - len(parts)}]"
+                if index in origins:
+                    origin, original = origins[index]
+                    exact = pattern == (original[::-1] if inverted else original)
+                    log.debug(
+                        "Merged control bit %s with %s in %scontrol_rom column %d (%s, %s)",
+                        source,
+                        origin,
+                        prefix,
+                        index,
+                        "inverted" if inverted else "direct",
+                        "exact" if exact else "compatible",
+                    )
+                else:
+                    origins[index] = source, pattern
             bit = f"{word}({index})"
             parts.append(f"(not {bit})" if inverted else bit)
         fields[item.name] = parts
@@ -442,7 +552,12 @@ class LocalControlTable:
     """One schedule ROM and typed field aliases for a local control group."""
 
     def __init__(
-        self, controls, period: int, prefix: str = "local_", *, compress: bool = True
+        self,
+        controls,
+        period: int,
+        prefix: str = "local_",
+        *,
+        compress: CompressionOption = True,
     ):
         self.items = [
             replace(item, name=item.port or item.name)
@@ -451,8 +566,8 @@ class LocalControlTable:
         self.period = period
         self.prefix = prefix
         self.word = prefix + "decoded_word"
-        self.compressed = (
-            compress_columns(self.items, period, prefix) if compress else None
+        self.compressed = compress_columns(
+            self.items, period, prefix, compress=compress
         )
         # VHDL object aliases cannot cast their target. Provide a wire-only
         # view for each numeric array type actually consumed by this unit.
@@ -501,32 +616,12 @@ class LocalControlTable:
     ) -> None:
         if not self.items:
             return
-        if self.compressed is None and all(
-            item.registered == self.items[0].registered for item in self.items
-        ):
-            # A uniform timing domain already provides the complete logical
-            # word; do not split it into adjacent slices just to join it again.
-            expression = self.prefix + (
-                "control_word_reg" if self.items[0].registered else "control_word"
-            )
-        elif self.compressed is None:
-            high = sum(item.bits for item in self.items) - 1
-            parts = []
-            for item in self.items:
-                word = self.prefix + (
-                    "control_word_reg" if item.registered else "control_word"
-                )
-                low = high - item.bits + 1
-                parts.append(f"{word}({high} downto {low})")
-                high = low - 1
-            expression = " & ".join(parts)
-        else:
-            parts = [bit for field in self.compressed.fields.values() for bit in field]
-            expression = " & ".join(parts) if len(parts) > 1 else f"(0 => {parts[0]})"
+        parts = [bit for field in self.compressed.fields.values() for bit in field]
+        expression = " & ".join(parts) if len(parts) > 1 else f"(0 => {parts[0]})"
         common.write(f, 1, f"{self.word} <= {expression};")
         for kind in self.numeric_types:
             common.write(f, 1, f"{self.word}_{kind} <= {kind}({self.word});")
-        if self.compressed is None or self.compressed.rows:
+        if self.compressed.rows:
             statements(
                 f,
                 self.items,
@@ -544,27 +639,20 @@ def declarations(
     schedule_time: int,
     *,
     prefix: str = "",
-    compressed: CompressedColumns | None = None,
+    compressed: CompressedColumns,
     declare_fields: bool = True,
 ) -> None:
-    if not controls:
+    if declare_fields:
+        for item in controls:
+            signal_type = (
+                "std_logic"
+                if item.vhdl_type == "std_logic"
+                else f"std_logic_vector({item.bits - 1} downto 0)"
+            )
+            common.signal_declaration(f, item.name, signal_type)
+    rows = compressed.rows
+    if not rows:
         return
-    if compressed is None:
-        rows = [
-            "".join(item.values[t] for item in controls) for t in range(schedule_time)
-        ]
-    else:
-        if declare_fields:
-            for item in controls:
-                signal_type = (
-                    "std_logic"
-                    if item.vhdl_type == "std_logic"
-                    else f"std_logic_vector({item.bits - 1} downto 0)"
-                )
-                common.signal_declaration(f, item.name, signal_type)
-        rows = compressed.rows
-        if not rows:
-            return
     width = len(rows[0])
     depth = 2 ** max(1, (schedule_time - 1).bit_length())
     common.write(f, 1, "-- Control signals")
@@ -590,21 +678,6 @@ def declarations(
             f"std_logic_vector({width - 1} downto 0)",
             default_value=f"{prefix}control_rom({schedule_time - 1})",
         )
-    if compressed is not None or not declare_fields:
-        common.blank(f)
-        return
-    high = width - 1
-    for item in controls:
-        word = prefix + ("control_word_reg" if item.registered else "control_word")
-        low = high - item.bits + 1
-        if item.vhdl_type == "std_logic":
-            alias_type = "std_logic"
-            target = f"{word}({high})"
-        else:
-            alias_type = f"std_logic_vector({item.bits - 1} downto 0)"
-            target = f"{word}({high} downto {low})"
-        common.write(f, 1, f"alias {item.name} : {alias_type} is {target};")
-        high = low - 1
     common.blank(f)
 
 

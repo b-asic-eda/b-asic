@@ -1,3 +1,4 @@
+import logging
 from io import StringIO
 
 import pytest
@@ -59,7 +60,7 @@ def test_simple_centralized_control(tmp_path, arch_simple):
     assert "\n\n    -- Component declaration" in top_level
     assert "-- Component interconnect and schedule counter signals" in top_level
     assert "\n\n    -- Centralized control" in top_level
-    assert "alias mem0_ctrl_write_en_0 : std_logic is control_word(" in top_level
+    assert "mem0_ctrl_write_en_0 <= control_word(" in top_level
     assert "ctrl_write_adr_0" not in top_level
     memory = (tmp_path / "mem0.vhdl").read_text()
     assert 'constant ctrl_write_adr_0 : unsigned(0 downto 0) := "0";' in memory
@@ -95,9 +96,9 @@ def test_selective_control(tmp_path, arch_simple, registered):
     )
     top = (tmp_path / "simple.vhdl").read_text()
     assert top.count("control_rom_type is array") == 1
-    assert "alias mem0_ctrl_write_en_0 " in top
-    assert "alias mem0_0_sel " in top
-    assert "alias adder_1_sel " in top
+    assert "mem0_ctrl_write_en_0 <=" in top
+    assert "mem0_0_sel <=" in top
+    assert "adder_1_sel <=" in top
     assert "mult_value" not in top
     assert (
         'constant value : signed(2 downto 0) := "011";'
@@ -125,8 +126,8 @@ def test_selective_control_local_ram_counter(tmp_path, arch_simple):
         external_schedule_counter=False,
     )
     top = (tmp_path / "simple.vhdl").read_text()
-    assert "alias adder_1_sel " in top
-    assert "alias mem0_0_sel " in top
+    assert "adder_1_sel <=" in top
+    assert "mem0_0_sel <=" in top
     instance = top.split("mem0_inst:", 1)[1].split(");", 1)[0]
     assert "rst => rst" in instance
     assert "schedule_cnt" not in instance
@@ -182,19 +183,133 @@ def test_inverse_columns_share_storage_across_timing_domains():
     )
 
 
+def test_exact_control_columns():
+    controls = [
+        control.Control("a", "a", "std_logic", 1, list("01--")),
+        control.Control("b", "b", "std_logic", 1, list("10--"), True),
+        control.Control("c", "c", "std_logic", 1, list("0-10")),
+    ]
+    shared = control.compress_columns(controls, 4, "")
+    exact = control.compress_columns(controls, 4, "", compress=False)
+    assert shared.rows == list("0110")
+    assert exact.rows == ["00", "-1", "1-", "0-"]
+    assert exact.fields["b"] == ["(not control_word_reg(0))"]
+
+
+@pytest.mark.parametrize("mode", [True, False])
+def test_static_bits_ignore_dont_cares_in_all_modes(mode):
+    static = control.Control(
+        "a", "a", "unsigned(1 downto 0)", 2, ["0-", "-1", "--"], True
+    )
+    dynamic = control.Control(
+        "b", "b", "unsigned(2 downto 0)", 3, ["010", "--1", "0--"]
+    )
+    code = StringIO()
+    control.local_constants(code, [static, dynamic])
+    assert code.getvalue().strip() == 'constant a : unsigned(1 downto 0) := "01";'
+    assert not control.needs_reset([static, dynamic])
+    table = control.LocalControlTable([static, dynamic], 3, compress=mode)
+    assert table.compressed.rows == ["0", "1", "-"]
+    assert table.compressed.fields == {"b": ["'0'", "'1'", "local_control_word(0)"]}
+
+
+@pytest.mark.parametrize("mode", [True, False])
+def test_control_column_merge_logging(caplog, mode):
+    controls = [
+        control.Control(
+            "pe_pair",
+            "pair",
+            "unsigned(1 downto 0)",
+            2,
+            ["01", "10", "--", "--"],
+            unit="pe",
+        ),
+        control.Control("pe_flag", "flag", "std_logic", 1, list("0-10"), unit="pe"),
+    ]
+    with caplog.at_level(logging.DEBUG, logger="b_asic.logger"):
+        control.LocalControlTable(controls, 4, compress=mode)
+
+    expected = [
+        "Merged control bit pe.pair[0] with pe.pair[1] in local_control_rom column 0 (inverted, exact)"
+    ]
+    if mode:
+        expected.append(
+            "Merged control bit pe.flag[0] with pe.pair[1] in local_control_rom column 0 (direct, compatible)"
+        )
+    assert caplog.record_tuples == [
+        ("b_asic.logger", logging.DEBUG, message) for message in expected
+    ]
+
+
+@pytest.mark.parametrize("duplicate", ["01--", "10--"])
+def test_mixed_columns_respect_exact_consumers(duplicate):
+    strict = control.Control("a", "a", "std_logic", 1, list("01--"), unit="a")
+    shared = control.Control("b", "b", "std_logic", 1, list(duplicate), unit="b")
+    fill = control.Control("c", "c", "std_logic", 1, list("0-10"), unit="b")
+    for items in ([strict, shared, fill], [shared, fill, strict]):
+        packed = control.compress_columns(items, 4, "", compress={"a": False})
+        assert packed.rows == [
+            x + y for x, y in zip("0-10", items[0].values, strict=True)
+        ]
+        assert packed.fields[items[0].name] == ["control_word(0)"]
+        other = "b" if items[0] is strict else "a"
+        expected = "control_word(0)" if duplicate == "01--" else "(not control_word(0))"
+        assert packed.fields[other] == [expected]
+
+
+def test_filled_column_reuses_exact_match():
+    controls = [
+        control.Control("a", "a", "std_logic", 1, list("01--"), unit="pe"),
+        control.Control("b", "b", "std_logic", 1, list("0-10"), unit="pe"),
+        control.Control("c", "c", "std_logic", 1, list("0110"), unit="mem"),
+    ]
+    packed = control.compress_columns(controls, 4, "", compress={"mem": False})
+    assert packed.rows == list("0110")
+    assert all(field == ["control_word(0)"] for field in packed.fields.values())
+
+
+def test_per_unit_mux_compression(tmp_path, arch_simple):
+    printer = VhdlPrinter(
+        arch=arch_simple,
+        dt=DataType(7),
+        path=tmp_path,
+        compress_control_columns={"*": False, "adder": True},
+    )
+    printer.print(compress_control_columns={})
+    assert (
+        "mem0_0_sel <= (0 => control_word(0));"
+        in (tmp_path / "simple.vhdl").read_text()
+    )
+    printer.print()
+    top = (tmp_path / "simple.vhdl").read_text()
+    assert "adder_1_sel <= (0 => control_word(0));" in top
+    assert "mem0_0_sel <= (0 => control_word(1));" in top
+    assert (
+        "local_decoded_word <= local_control_word(0) & local_control_word(1);"
+        in (tmp_path / "mem0.vhdl").read_text()
+    )
+
+
+@pytest.mark.parametrize("option", ["bad", {"mult": 1}, {"unknown": False}])
+def test_invalid_column_compression(arch_simple, option):
+    with pytest.raises(ValueError, match="compress_control_columns"):
+        VhdlPrinter(dt=DataType(7)).print_Architecture(
+            arch_simple, compress_control_columns=option
+        )
+
+
 @pytest.mark.parametrize("compress", [False, True])
 def test_control_rom_omits_only_unconstrained_rows(compress):
     controls = [
         control.Control("select_a", "select_a", "std_logic", 1, list("0-10-1")),
         control.Control("select_b", "select_b", "std_logic", 1, list("0-01--")),
     ]
-    packed = control.compress_columns(controls, 6, "") if compress else None
+    packed = control.compress_columns(controls, 6, "", compress=compress)
     code = StringIO()
     control.declarations(code, controls, 6, compressed=packed)
     rom = code.getvalue()
     assert '0 => "00",' in rom
-    partial_word = "-1" if compress else "1-"
-    assert f'5 => "{partial_word}",' in rom
+    assert '5 => "-1",' in rom
     assert "1 =>" not in rom
     assert "4 =>" not in rom
     assert "others => (others => '-')" in rom

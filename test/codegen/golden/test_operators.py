@@ -436,3 +436,21 @@ def test_shared_addsub_controls(tmp_path, assert_golden, format_name, latency, o
         pe,
         **options,
     )
+
+
+def test_exact_pe_columns(tmp_path, assert_golden):
+    # The output scale is consumed a cycle later than the input scales.
+    pe = make_pe(
+        [AddSub(True), AddSub(False, in0_scale=1, in1_scale=2, out0_scale=1)],
+        latency=3,
+    )
+    check_pe(
+        tmp_path,
+        assert_golden,
+        "control/exact_pe",
+        VhdlPrinter(dt=FIXED_FORMATS["q4_12_sat"]),
+        pe,
+        pe_registers={"operator": (1, 2)},
+        pipeline_pe_control=True,
+        compress_control_columns={"*": True, "operator": False},
+    )

@@ -65,7 +65,7 @@ def architecture(
     pipeline_back_edge_mux: bool = False,
     external_control: bool = False,
     controls=(),
-    compress_control_columns: bool = True,
+    compress_control_columns: control.CompressionOption = True,
     control_reset: bool = False,
     share_memory_control: bool | None = None,
 ) -> None:
@@ -100,8 +100,9 @@ def architecture(
     controls : sequence, optional
         Scheduled binary selector fields. If omitted, derive the fields needed
         for shared control from the memory assignment and mux pipeline settings.
-    compress_control_columns : bool
-        Share compatible columns in the local control ROM.
+    compress_control_columns : bool or dict, default: True
+        Allow merging across different don't-care positions. Identical and
+        complementary columns always share. A dict selects by entity name.
     control_reset : bool, default: False
         Reset the registered local control word when the schedule restarts.
     share_memory_control : bool, optional
@@ -143,7 +144,11 @@ def architecture(
         control.local_constants(f, scheduled)
         if not external_control:
             local_table = control.LocalControlTable(
-                scheduled, schedule_time, compress=compress_control_columns
+                scheduled,
+                schedule_time,
+                compress=control.compression_for(
+                    compress_control_columns, memory.entity_name
+                ),
             )
             local_table.declarations(f)
 

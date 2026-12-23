@@ -31,18 +31,11 @@ CONFIGURATIONS = {
 }
 
 
-@pytest.mark.parametrize("example", EXAMPLES)
-@pytest.mark.parametrize("format_name", list(FORMATS))
-@pytest.mark.parametrize("configuration", list(CONFIGURATIONS))
-def test_complete_example(
-    tmp_path, request, assert_golden, example, format_name, configuration
-):
-    original = request.getfixturevalue(example)
-    storage, options = CONFIGURATIONS[configuration]
+def _ordered_architecture(original, storage):
     # Existing fixtures use sets for both PEs and their scheduled operations.
     # Give the generator ordered inputs, not sorted output: changes within a
     # generated file remain observable, including local control-table order.
-    arch = Architecture(
+    return Architecture(
         [
             ProcessingElement(
                 ProcessCollection(sorted(pe.processes), pe.schedule_time, cyclic=True),
@@ -66,6 +59,16 @@ def test_complete_example(
         entity_name=original.entity_name,
         direct_interconnects=original.direct_interconnects,
     )
+
+
+@pytest.mark.parametrize("example", EXAMPLES)
+@pytest.mark.parametrize("format_name", list(FORMATS))
+@pytest.mark.parametrize("configuration", list(CONFIGURATIONS))
+def test_complete_example(
+    tmp_path, request, assert_golden, example, format_name, configuration
+):
+    storage, options = CONFIGURATIONS[configuration]
+    arch = _ordered_architecture(request.getfixturevalue(example), storage)
     printer = VhdlPrinter(dt=FORMATS[format_name])
     printer.print(arch=arch, path=tmp_path, vhdl_ls=True, **options)
     # Compile order is part of the output contract, including the complex types
@@ -76,3 +79,27 @@ def test_complete_example(
         "\n".join(order) + "\n", encoding="utf-8", newline="\n"
     )
     assert_golden(f"examples/{example}/{format_name}/{configuration}", tmp_path)
+
+
+def test_mixed_control_columns(tmp_path, assert_golden, arch_first_order_iir):
+    arch = _ordered_architecture(arch_first_order_iir, "RAM")
+    # The identical adder selectors share without filling idle cycles.
+    # The RAM can still merge a sparse write address with the multiplier.
+    code = VhdlPrinter(dt=FORMATS["real"]).print_Architecture(
+        arch,
+        centralize_control=True,
+        pipeline_control=True,
+        compress_control_columns={"adder": False},
+    )
+    (tmp_path / "first_order_iir.vhdl").write_text(code, encoding="utf-8")
+    assert_golden("control/mixed_central", tmp_path)
+
+
+def test_exact_memory_columns(tmp_path, assert_golden, arch_first_order_iir):
+    arch = _ordered_architecture(arch_first_order_iir, "RAM")
+    # The partially specified write address can no longer share with forward.
+    code = VhdlPrinter(dt=FORMATS["real"]).print_Memory(
+        next(iter(arch.memories)), compress_control_columns={"mem0": False}
+    )
+    (tmp_path / "mem0.vhdl").write_text(code, encoding="utf-8")
+    assert_golden("control/exact_ram", tmp_path)
