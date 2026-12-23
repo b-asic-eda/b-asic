@@ -398,6 +398,20 @@ def test_deepcopy_nested_sfg_with_fanout():
 
 
 class TestInit:
+    def test_owned_operations_are_indexed_without_copying(self):
+        source = Input()
+        shared = Addition(source, Constant(1))
+        outputs = [Output(source), Output(shared), Output(shared + source)]
+        graph = SFG(source, outputs, _take_ownership=True)
+
+        assert graph.input_operations[0] is source
+        assert graph.output_operations == outputs
+        assert graph.find_by_id(shared.graph_id) is shared
+        assert graph.evaluate_outputs([2]) == [2, 3, 5]
+        clone = graph()
+        assert clone.find_by_id(shared.graph_id) is not shared
+        assert clone.evaluate_outputs([3]) == [3, 4, 7]
+
     @pytest.mark.parametrize("single_input", [False, True])
     @pytest.mark.parametrize("single_output", [False, True])
     def test_single_or_sequence_boundaries(self, single_input, single_output):
@@ -705,6 +719,32 @@ class TestDeepCopy:
 
 
 class TestEvaluateOutput:
+    def test_evaluate_outputs_shares_work_within_one_call(self):
+        class CountingAddition(Addition):
+            calls = 0
+
+            def evaluate(self, a, b, data_type=None):
+                CountingAddition.calls += 1
+                return super().evaluate(a, b, data_type=data_type)
+
+        source = Input()
+        shared = CountingAddition(source, Constant(1))
+        graph = SFG(source, [Output(shared), Output(shared * 2)])
+        assert graph.evaluate_outputs([3]) == [4, 8]
+        assert graph.evaluate_outputs([5]) == [6, 12]
+        assert CountingAddition.calls == 2
+
+    def test_evaluate_outputs_advances_shared_delay_once(self):
+        source = Input()
+        state = Delay(source, initial_value=7)
+        graph = SFG(source, [Output(state), Output(state + source)])
+        delays = {}
+        assert graph.evaluate_outputs([2], delays=delays, prefix="g") == [7, 9]
+        results = {}
+        assert graph.evaluate_outputs([3], results, delays, "g") == [2, 5]
+        assert results["g.0"] == 2
+        assert results["g.1"] == 5
+
     def test_evaluate_output(self, operation_tree):
         sfg = SFG(outputs=[Output(operation_tree)])
         assert sfg.evaluate_output(0, []) == 5

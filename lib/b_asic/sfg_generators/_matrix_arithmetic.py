@@ -405,4 +405,5 @@ class _MatrixArithmetic:
             inputs=self.inputs,
             outputs=[part for entry in outputs for part in entry],
             name=Name(name),
+            _take_ownership=True,
         )

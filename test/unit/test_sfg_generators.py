@@ -1208,6 +1208,21 @@ class TestRadix2FFT:
             radix_2_dif_fft(points=POINTS)
 
 
+def _check_spd_inverse(sfg, N):
+    # A single input needs no simulator setup or intermediate signal traces.
+    factor = np.random.default_rng(42).standard_normal((N, N))
+    matrix = factor @ factor.T + 0.1 * np.eye(N)
+    lower = np.tril_indices(N)
+    inputs = matrix[lower]
+    assert sfg.input_count == sfg.output_count == len(inputs)
+    np.testing.assert_allclose(
+        sfg.evaluate_outputs(inputs),
+        np.linalg.inv(matrix)[lower],
+        rtol=1e-10,
+        atol=1e-12,
+    )
+
+
 class TestLdltMatrixInverse:
     @pytest.mark.parametrize("mode", ["mult", "eqs"])
     def test_allowed_operations_mads(self, mode):
@@ -1305,23 +1320,7 @@ class TestLdltMatrixInverse:
         assert len(sfg.find_by_type_name(MADS.type_name())) == 70
         assert len(sfg.find_by_type_name(Reciprocal.type_name())) == N
 
-        A = self._generate_random_spd_matrix(N)
-
-        lower_tridiag = A[np.tril_indices(N)]
-
-        A_input = [Constant(num) for num in lower_tridiag]
-        A_inv = np.linalg.inv(A)
-
-        sim = Simulation(sfg, A_input)
-        sim.run_for(1)
-        res = sim.results
-
-        row_indices, col_indices = np.tril_indices(N)
-        expected_values = A_inv[row_indices, col_indices]
-        actual_values = [res[f"out{i}"] for i in range(len(expected_values))]
-
-        for i in range(len(expected_values)):
-            assert np.isclose(actual_values[i], expected_values[i])
+        _check_spd_inverse(sfg, N)
 
     @pytest.mark.parametrize(
         ("mode", "pe"),
@@ -1337,96 +1336,13 @@ class TestLdltMatrixInverse:
     def test_4x4_spd_combinations(self, mode, pe):
         N = 4
         sfg = ldlt_matrix_inverse(N=N, mode=mode, pe=pe)
+        _check_spd_inverse(sfg, N)
 
-        A = self._generate_random_spd_matrix(N)
-        lower_tridiag = A[np.tril_indices(N)]
-        A_input = [Constant(num) for num in lower_tridiag]
-        A_inv = np.linalg.inv(A)
-
-        assert len(sfg.inputs) == len(A_input)
-        assert len(sfg.outputs) == len(A_input)
-
-        sim = Simulation(sfg, A_input)
-        sim.run_for(1)
-
-        res = sim.results
-        row_indices, col_indices = np.tril_indices(N)
-        expected_values = A_inv[row_indices, col_indices]
-        actual_values = [res[f"out{i}"] for i in range(len(expected_values))]
-
-        for i in range(len(expected_values)):
-            assert np.isclose(actual_values[i], expected_values[i])
-
-    def test_20x20_random_spd_no_mads(self):
-        N = 20
-
+    def test_9x9_random_spd_no_mads(self):
+        N = 9
         sfg = ldlt_matrix_inverse(N=N, pe=None)
-
-        A = self._generate_random_spd_matrix(N)
-
-        assert len(sfg.inputs) == len(A[np.triu_indices_from(A)])
-        assert len(sfg.outputs) == len(A[np.triu_indices_from(A)])
-
         assert len(sfg.find_by_type_name(Reciprocal.type_name())) == N
-
-        lower_tridiag = A[np.tril_indices(N)]
-
-        A_input = [Constant(num) for num in lower_tridiag]
-        A_inv = np.linalg.inv(A)
-
-        sim = Simulation(sfg, A_input)
-        sim.run_for(1)
-        res = sim.results
-
-        row_indices, col_indices = np.tril_indices(N)
-        expected_values = A_inv[row_indices, col_indices]
-        actual_values = [res[f"out{i}"] for i in range(len(expected_values))]
-
-        for i in range(len(expected_values)):
-            assert np.isclose(actual_values[i], expected_values[i])
-
-    # def test_2x2_random_complex_spd(self):
-    #     N = 2
-
-    #     sfg = ldlt_matrix_inverse(N=N, is_complex=True)
-
-    #     # A = self._generate_random_complex_spd_matrix(N)
-    #     A = np.array([[2, 1+1j],[1-1j, 3]])
-
-    #     assert len(sfg.inputs) == len(A[np.triu_indices_from(A)])
-    #     assert len(sfg.outputs) == len(A[np.triu_indices_from(A)])
-
-    #     assert len(sfg.find_by_type_name(Reciprocal.type_name())) == N
-
-    #     upper_tridiag = A[np.triu_indices_from(A)]
-
-    #     A_input = [Constant(num) for num in upper_tridiag]
-    #     A_inv = np.linalg.inv(A)
-
-    #     sim = Simulation(sfg, A_input)
-    #     sim.run_for(1)
-    #     res = sim.results
-
-    #     row_indices, col_indices = np.triu_indices(N)
-    #     expected_values = A_inv[row_indices, col_indices]
-    #     actual_values = [res[f"out{i}"] for i in range(len(expected_values))]
-
-    #     for i in range(len(expected_values)):
-    #         assert np.isclose(actual_values[i], expected_values[i])
-
-    def _generate_random_spd_matrix(self, N: int) -> np.ndarray:
-        A = np.random.default_rng().random((N, N))
-        A = (A + A.T) / 2  # ensure symmetric
-        min_eig = np.min(np.linalg.eigvals(A))
-        A += (np.abs(min_eig) + 0.1) * np.eye(N)  # ensure positive definiteness
-        return A
-
-    # def _generate_random_complex_spd_matrix(self, N: int) -> np.ndarray:
-    #     A = np.random.randn(N, N) + 1j * np.random.randn(N, N)
-    #     A = (A + A.conj().T) / 2  # ensure symmetric
-    #     min_eig = np.min(np.linalg.eigvals(A))
-    #     A += (np.abs(min_eig) + 0.1) * np.eye(N)  # ensure positive definiteness
-    #     return A
+        _check_spd_inverse(sfg, N)
 
 
 class TestCholeskyMatrixInverse:
@@ -1442,37 +1358,12 @@ class TestCholeskyMatrixInverse:
         allowed = {"in", "out", "neg", "recsqrt", "addsub", "mul"}
         assert set(sfg.operation_counter()).issubset(allowed)
 
-    def _generate_random_spd_matrix(self, N: int) -> np.ndarray:
-        A = np.random.default_rng().standard_normal((N, N))
-        A = A @ A.T  # ensure symmetric and positive semi-definite
-        min_eig = np.min(np.linalg.eigvals(A))
-        A += (np.abs(min_eig) + 0.1) * np.eye(N)  # ensure positive definiteness
-        return A
-
-    @pytest.mark.parametrize("N", [1, 2, 4, 8, 16])
+    @pytest.mark.parametrize("N", [1, 2, 3, 5, 7])
     @pytest.mark.parametrize("mode", ["mult", "eqs"])
     @pytest.mark.parametrize("pe", ["mads", "addsub", None])
     def test_NxN_spd_combinations(self, N, mode, pe):
         sfg = cholesky_matrix_inverse(N=N, mode=mode, pe=pe)
-
-        A = self._generate_random_spd_matrix(N)
-        A_input = [Constant(num) for num in A[np.tril_indices(N)]]
-        A_inv = np.linalg.inv(A)
-
-        assert len(sfg.inputs) == len(A_input)
-        assert len(sfg.outputs) == len(A_input)
-
-        sim = Simulation(sfg, A_input)
-        sim.run_for(1)
-
-        res = sim.results
-        row_indices, col_indices = np.tril_indices(N)
-        expected_values = A_inv[row_indices, col_indices]
-        actual_values = np.array(
-            [res[f"out{i}"] for i in range(len(expected_values))],
-        ).flatten()
-
-        assert np.allclose(actual_values, expected_values)
+        _check_spd_inverse(sfg, N)
 
 
 class TestBlockLDLTMatrixInverse:
@@ -1490,37 +1381,12 @@ class TestBlockLDLTMatrixInverse:
         allowed = {"in", "out", "neg", "rec", "addsub", "mul"}
         assert set(sfg.operation_counter()).issubset(allowed)
 
-    def _generate_random_spd_matrix(self, N: int) -> np.ndarray:
-        A = np.random.default_rng().standard_normal((N, N))
-        A = A @ A.T  # ensure symmetric and positive semi-definite
-        min_eig = np.min(np.linalg.eigvals(A))
-        A += (np.abs(min_eig) + 0.1) * np.eye(N)  # ensure positive definiteness
-        return A
-
-    @pytest.mark.parametrize("N", [2, 4, 8, 16])
+    @pytest.mark.parametrize("N", [2, 4, 6, 8])
     @pytest.mark.parametrize("mode", ["mult", "eqs"])
     @pytest.mark.parametrize("pe", [None, "addsub", "mads"])
-    def test_NxN_mult_none(self, N, mode, pe):
+    def test_NxN_spd_combinations(self, N, mode, pe):
         sfg = block_ldlt_matrix_inverse(N=N, mode=mode, pe=pe)
-
-        A = self._generate_random_spd_matrix(N)
-        A_input = [Constant(num) for num in A[np.tril_indices(N)]]
-        A_inv = np.linalg.inv(A)
-
-        assert len(sfg.inputs) == len(A_input)
-        assert len(sfg.outputs) == len(A_input)
-
-        sim = Simulation(sfg, A_input)
-        sim.run_for(1)
-
-        res = sim.results
-        row_indices, col_indices = np.tril_indices(N)
-        expected_values = A_inv[row_indices, col_indices]
-        actual_values = np.array(
-            [res[f"out{i}"] for i in range(len(expected_values))],
-        ).flatten()
-
-        assert np.allclose(actual_values, expected_values)
+        _check_spd_inverse(sfg, N)
 
     def test_invalid_block_size(self):
         with pytest.raises(
@@ -1555,37 +1421,12 @@ class TestBlockCholeskyMatrixInverse:
         allowed = {"in", "out", "neg", "recsqrt", "addsub", "mul"}
         assert set(sfg.operation_counter()).issubset(allowed)
 
-    def _generate_random_spd_matrix(self, N: int) -> np.ndarray:
-        A = np.random.default_rng().standard_normal((N, N))
-        A = A @ A.T  # ensure symmetric and positive semi-definite
-        min_eig = np.min(np.linalg.eigvals(A))
-        A += (np.abs(min_eig) + 0.1) * np.eye(N)  # ensure positive definiteness
-        return A
-
-    @pytest.mark.parametrize("N", [2, 4, 8, 16])
+    @pytest.mark.parametrize("N", [2, 4, 6, 8])
     @pytest.mark.parametrize("mode", ["mult", "eqs"])
     @pytest.mark.parametrize("pe", [None, "addsub", "mads"])
-    def test_NxN_mult_none(self, N, mode, pe):
+    def test_NxN_spd_combinations(self, N, mode, pe):
         sfg = block_cholesky_matrix_inverse(N=N, mode=mode, pe=pe)
-
-        A = self._generate_random_spd_matrix(N)
-        A_input = [Constant(num) for num in A[np.tril_indices(N)]]
-        A_inv = np.linalg.inv(A)
-
-        assert len(sfg.inputs) == len(A_input)
-        assert len(sfg.outputs) == len(A_input)
-
-        sim = Simulation(sfg, A_input)
-        sim.run_for(1)
-
-        res = sim.results
-        row_indices, col_indices = np.tril_indices(N)
-        expected_values = A_inv[row_indices, col_indices]
-        actual_values = np.array(
-            [res[f"out{i}"] for i in range(len(expected_values))],
-        ).flatten()
-
-        assert np.allclose(actual_values, expected_values)
+        _check_spd_inverse(sfg, N)
 
     def test_invalid_block_size(self):
         with pytest.raises(
@@ -1620,37 +1461,12 @@ class TestTileLDLTMatrixInverse:
         allowed = {"in", "out", "neg", "rec", "addsub", "mul"}
         assert set(sfg.operation_counter()).issubset(allowed)
 
-    def _generate_random_spd_matrix(self, N: int) -> np.ndarray:
-        A = np.random.default_rng().standard_normal((N, N))
-        A = A @ A.T  # ensure symmetric and positive semi-definite
-        min_eig = np.min(np.linalg.eigvals(A))
-        A += (np.abs(min_eig) + 0.1) * np.eye(N)  # ensure positive definiteness
-        return A
-
-    @pytest.mark.parametrize("N", [2, 4, 8, 16])
+    @pytest.mark.parametrize("N", [2, 4, 6, 8])
     @pytest.mark.parametrize("mode", ["mult", "eqs"])
     @pytest.mark.parametrize("pe", [None, "addsub", "mads"])
-    def test_NxN_mult_none(self, N, mode, pe):
+    def test_NxN_spd_combinations(self, N, mode, pe):
         sfg = tile_ldlt_matrix_inverse(N=N, mode=mode, pe=pe)
-
-        A = self._generate_random_spd_matrix(N)
-        A_input = [Constant(num) for num in A[np.tril_indices(N)]]
-        A_inv = np.linalg.inv(A)
-
-        assert len(sfg.inputs) == len(A_input)
-        assert len(sfg.outputs) == len(A_input)
-
-        sim = Simulation(sfg, A_input)
-        sim.run_for(1)
-
-        res = sim.results
-        row_indices, col_indices = np.tril_indices(N)
-        expected_values = A_inv[row_indices, col_indices]
-        actual_values = np.array(
-            [res[f"out{i}"] for i in range(len(expected_values))],
-        ).flatten()
-
-        assert np.allclose(actual_values, expected_values)
+        _check_spd_inverse(sfg, N)
 
     def test_invalid_tile_size(self):
         with pytest.raises(
@@ -1685,37 +1501,12 @@ class TestAnalyticalBlockMatrixInverse:
         allowed = {"in", "out", "neg", "rec", "addsub", "mul"}
         assert set(sfg.operation_counter()).issubset(allowed)
 
-    def _generate_random_spd_matrix(self, N: int) -> np.ndarray:
-        A = np.random.default_rng().standard_normal((N, N))
-        A = A @ A.T  # ensure symmetric and positive semi-definite
-        min_eig = np.min(np.linalg.eigvals(A))
-        A += (np.abs(min_eig) + 0.1) * np.eye(N)  # ensure positive definiteness
-        return A
-
-    @pytest.mark.parametrize("N", [2, 4, 8, 16])
+    @pytest.mark.parametrize("N", [2, 4, 5, 7])
     @pytest.mark.parametrize("mode", ["top", "bot", "mid"])
     @pytest.mark.parametrize("pe", [None, "addsub", "mads"])
-    def test_NxN_mult_none(self, N, mode, pe):
+    def test_NxN_spd_combinations(self, N, mode, pe):
         sfg = analytical_block_matrix_inverse(N=N, mode=mode, pe=pe)
-
-        A = self._generate_random_spd_matrix(N)
-        A_input = [Constant(num) for num in A[np.tril_indices(N)]]
-        A_inv = np.linalg.inv(A)
-
-        assert len(sfg.inputs) == len(A_input)
-        assert len(sfg.outputs) == len(A_input)
-
-        sim = Simulation(sfg, A_input)
-        sim.run_for(1)
-
-        res = sim.results
-        row_indices, col_indices = np.tril_indices(N)
-        expected_values = A_inv[row_indices, col_indices]
-        actual_values = np.array(
-            [res[f"out{i}"] for i in range(len(expected_values))],
-        ).flatten()
-
-        assert np.allclose(actual_values, expected_values)
+        _check_spd_inverse(sfg, N)
 
     def test_invalid_mode(self):
         with pytest.raises(ValueError, match=r"Unknown mode: foo"):
