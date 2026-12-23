@@ -32,7 +32,12 @@ from b_asic.llvm._assignments import (
     _route,
     _typed_literal,
 )
-from b_asic.llvm._memory import _memory_intrinsic, _UnsupportedMemory
+from b_asic.llvm._memory import (
+    _lifetime_intrinsic,
+    _memory_intrinsic,
+    _UnresolvedAddress,
+    _UnsupportedMemory,
+)
 from b_asic.llvm._vectors import _lane_type, _map_lanes, _reduction, _scalar_symbol
 from b_asic.signal_type import SignalType
 
@@ -295,13 +300,16 @@ def _store(check, inst, args):
     return lambda graph: graph.memory.store(inst, graph.source(args[0]))
 
 
-def _gep(check, inst, args):
+def _address(check, inst, args):
     check.memory.plan(inst)
     # Address calculation is complete at validation time.
     return lambda graph: None
 
 
 def _call(check, inst, operands):
+    if _lifetime_intrinsic(inst):
+        check.memory.plan(inst)
+        return lambda graph: graph.memory.reset_local(inst)
     if _memory_intrinsic(inst):
         check.memory.plan(inst)
         return lambda graph: graph.memory.store(inst)
@@ -412,7 +420,8 @@ INSTRUCTIONS: dict[str, Instruction] = {
     "shufflevector": Instruction(_assignment, wiring=True),
     "load": Instruction(_load, sensitive=True),
     "store": Instruction(_store, sensitive=True),
-    "getelementptr": Instruction(_gep, sensitive=True),
+    "alloca": Instruction(_address, wiring=True, sensitive=True),
+    "getelementptr": Instruction(_address, wiring=True, sensitive=True),
     "call": Instruction(_call),
     "ret": Instruction(_return),
     "br": Instruction(_branch),
@@ -429,16 +438,28 @@ def _prepare_instructions(blocks, memory):
         for inst in block.instructions:
             start = len(check.issues)
             try:
+                operands = list(inst.operands)
+                memory.check_local_uses(inst, operands)
                 handler = INSTRUCTIONS.get(inst.opcode)
                 if handler is None:
                     raise ValueError("Unsupported LLVM instruction")
-                lower = handler.prepare(check, inst, list(inst.operands))
+                lower = handler.prepare(check, inst, operands)
                 if not callable(lower):
                     raise TypeError(
                         f"Handler for {inst.opcode} did not provide a lowering."
                     )
                 steps[block].append((inst, lower))
             except _UnsupportedMemory as exc:
+                affected = {
+                    memory.pointers[arg][0]
+                    for arg in operands
+                    if arg in memory.pointers
+                    and memory.pointers[arg][0] in memory.locals
+                }
+                if isinstance(exc, _UnresolvedAddress):
+                    memory.unresolved_locals.update(affected)
+                elif affected:
+                    memory.invalid_local = True
                 check.issues.append(f"{exc} Instruction: {str(inst).strip()}")
             except ValueError as exc:
                 check.issues.append(f"{exc}: {str(inst).strip()}")
