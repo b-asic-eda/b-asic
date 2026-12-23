@@ -99,10 +99,6 @@ begin
                 when "000" =>
                     write_adr_0_0_0 <= to_unsigned(0, write_adr_0_0_0'length);
                     write_en_0_0_0 <= '1';
-                -- Variable 'forwarded', start time 1
-                when "001" =>
-                    write_adr_0_0_0 <= to_unsigned(1, write_adr_0_0_0'length);
-                    write_en_0_0_0 <= '1';
                 when others =>
                     write_adr_0_0_0 <= (others => '-');
                     write_en_0_0_0 <= '0';

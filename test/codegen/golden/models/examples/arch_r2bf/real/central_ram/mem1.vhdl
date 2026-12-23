@@ -13,7 +13,6 @@ entity mem1 is
     port (
         clk : in std_logic;
         en : in std_logic;
-        ctrl_write_en_0 : in std_logic;
         ctrl_forward : in std_logic;
         p_0_in : in signed(15 downto 0);
         p_0_out : out signed(15 downto 0)
@@ -22,7 +21,8 @@ end entity mem1;
 
 architecture rtl of mem1 is
 
-    constant ctrl_write_adr_0 : unsigned(0 downto 0) := "0";
+    constant ctrl_write_adr_0 : unsigned(0 downto 0) := "-";
+    constant ctrl_write_en_0 : std_logic := '0';
     constant ctrl_read_adr_0 : unsigned(0 downto 0) := "0";
     -- HDL memory description
     type mem_type is array(0 to 0) of signed(15 downto 0);

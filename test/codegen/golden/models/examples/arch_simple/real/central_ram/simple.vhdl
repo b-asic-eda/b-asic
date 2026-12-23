@@ -103,9 +103,9 @@ architecture rtl of simple is
     -- Control signals
     type control_rom_type is array (0 to 7) of std_logic_vector(2 downto 0);
     constant control_rom : control_rom_type := (
-        0 => "011",
+        0 => "-10",
         1 => "000",
-        2 => "101",
+        2 => "-01",
         3 => "-00",
         4 => "100",
         others => (others => '-')
@@ -182,7 +182,7 @@ begin
     mem0_ctrl_write_en_0 <= control_word(0);
     mem0_ctrl_forward <= control_word(1);
     adder_1_sel <= (0 => control_word(2));
-    mem0_0_sel <= (0 => control_word(2));
+    mem0_0_sel <= (0 => control_word(0));
     control_word <= control_rom(to_integer(schedule_cnt));
 
     -- Interconnect

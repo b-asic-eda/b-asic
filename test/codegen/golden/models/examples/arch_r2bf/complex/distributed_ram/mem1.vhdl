@@ -23,7 +23,8 @@ end entity mem1;
 
 architecture rtl of mem1 is
 
-    constant ctrl_write_adr_0 : unsigned(0 downto 0) := "0";
+    constant ctrl_write_adr_0 : unsigned(0 downto 0) := "-";
+    constant ctrl_write_en_0 : std_logic := '0';
     constant ctrl_read_adr_0 : unsigned(0 downto 0) := "0";
     -- Control signals
     type local_control_rom_type is array (0 to 1) of std_logic_vector(0 downto 0);
@@ -34,8 +35,7 @@ architecture rtl of mem1 is
     );
     signal local_control_word : std_logic_vector(0 downto 0);
 
-    signal local_decoded_word : std_logic_vector(1 downto 0);
-    alias ctrl_write_en_0 : std_logic is local_decoded_word(1);
+    signal local_decoded_word : std_logic_vector(0 downto 0);
     alias ctrl_forward : std_logic is local_decoded_word(0);
     -- HDL memory description
     type mem_type is array(0 to 0) of complex;
@@ -55,7 +55,7 @@ architecture rtl of mem1 is
 
 begin
 
-    local_decoded_word <= local_control_word(0) & local_control_word(0);
+    local_decoded_word <= (0 => local_control_word(0));
     local_control_word <= local_control_rom(to_integer(schedule_cnt));
 
     -- Type conversions

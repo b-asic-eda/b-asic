@@ -226,6 +226,11 @@ def register_back_edge_codes(
     return codes, {time: codes[edge] for time, edge in scheduled.items()}
 
 
+def ram_write_required(last_read_delay: int, output_sync: bool) -> bool:
+    """Return whether any read needs the array rather than input forwarding."""
+    return last_read_delay > (1 if output_sync else 0)
+
+
 def memory_controls(memory: "Memory", options: dict) -> list[Control]:
     schedule_time = memory.schedule_time
     if memory._memory_type == "RAM":
@@ -249,7 +254,7 @@ def memory_controls(memory: "Memory", options: dict) -> list[Control]:
             for variable in collection:
                 write_port = ports[variable, None]
                 write_time = (variable.start_time - int(registered)) % schedule_time
-                if variable.execution_time:
+                if ram_write_required(variable.execution_time, output_sync):
                     write_addresses[write_port][write_time] = bin_str(address, bits)
                     write_enables[write_port][write_time] = "1"
                 for delay in sorted(set(variable.reads.values())):

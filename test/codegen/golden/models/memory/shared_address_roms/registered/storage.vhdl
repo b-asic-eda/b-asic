@@ -21,21 +21,21 @@ end entity storage;
 
 architecture rtl of storage is
 
+    constant ctrl_write_adr_0 : unsigned(0 downto 0) := "0";
     -- Control signals
     type local_control_rom_type is array (0 to 7) of std_logic_vector(1 downto 0);
     constant local_control_rom : local_control_rom_type := (
-        0 => "11",
+        0 => "10",
         1 => "00",
         2 => "00",
         3 => "00",
-        4 => "10",
+        4 => "01",
         others => (others => '-')
     );
     signal local_control_word_reg : std_logic_vector(1 downto 0) := local_control_rom(4);
 
-    signal local_decoded_word : std_logic_vector(3 downto 0);
-    signal local_decoded_word_unsigned : unsigned(3 downto 0);
-    alias ctrl_write_adr_0 : unsigned(0 downto 0) is local_decoded_word_unsigned(3 downto 3);
+    signal local_decoded_word : std_logic_vector(2 downto 0);
+    signal local_decoded_word_unsigned : unsigned(2 downto 0);
     alias ctrl_write_en_0 : std_logic is local_decoded_word(2);
     alias ctrl_read_adr_0 : unsigned(0 downto 0) is local_decoded_word_unsigned(1 downto 1);
     alias ctrl_forward : std_logic is local_decoded_word(0);
@@ -57,7 +57,7 @@ architecture rtl of storage is
 
 begin
 
-    local_decoded_word <= local_control_word_reg(0) & local_control_word_reg(1) & local_control_word_reg(0) & local_control_word_reg(0);
+    local_decoded_word <= local_control_word_reg(0) & local_control_word_reg(1) & local_control_word_reg(1);
     local_decoded_word_unsigned <= unsigned(local_decoded_word);
     local_control_rom_proc: process(clk)
     begin
