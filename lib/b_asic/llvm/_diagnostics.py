@@ -7,7 +7,8 @@ from pathlib import PurePosixPath, PureWindowsPath
 
 import networkx as nx
 
-from b_asic.llvm._assignments import _ASSIGNMENTS, _leaves
+from b_asic.llvm._assignments import _leaves
+from b_asic.llvm._instructions import INSTRUCTIONS
 from b_asic.llvm._memory import LLVMArray
 from b_asic.llvm._vectors import _reduction
 
@@ -240,17 +241,7 @@ def _operation_locations(function, graph, plan, values):
                 for name, index in plan.memory.accesses[inst].writes:
                     label = plan.memory.element_name(name, index)
                     writes.setdefault(label, set()).add(location)
-            if (
-                not location
-                or inst not in values
-                or inst.opcode
-                in _ASSIGNMENTS
-                | {
-                    "fpext",
-                    "fptrunc",
-                    "switch",
-                }
-            ):
+            if not location or inst not in values or INSTRUCTIONS[inst.opcode].wiring:
                 continue
             for original in _leaves(values[inst]):
                 copied = graph._original_components_to_new.get(original)
@@ -327,12 +318,8 @@ def _estimate(instructions, memory, ports):
     constants = set()
     for inst in instructions:
         opcode = inst.opcode
-        if opcode in _ASSIGNMENTS or opcode in {
-            "getelementptr",
-            "load",
-            "fpext",
-            "fptrunc",
-        }:
+        handler = INSTRUCTIONS.get(opcode)
+        if (handler and handler.wiring) or opcode in {"getelementptr", "load"}:
             continue
         if opcode == "call" and inst in memory.accesses:
             size += int(memory.accesses[inst].fill is not None)

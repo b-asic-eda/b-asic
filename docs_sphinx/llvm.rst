@@ -858,3 +858,18 @@ The LLVM reader version comes from llvmlite. Compiler identity is read from
 the module and may be absent. Debug information may be missing or optimized
 away; operations synthesized during lowering do not necessarily correspond to
 a single source line. Unavailable mappings are omitted.
+
+Instruction registry
+~~~~~~~~~~~~~~~~~~~~
+
+The importer uses the same instruction handlers for analysis and conversion.
+Each entry in the internal ``INSTRUCTIONS`` registry in
+``b_asic.llvm._instructions`` validates an LLVM instruction and returns the
+function that will lower it. Analysis stops after validation. Conversion runs
+the selected plan only if every instruction and memory access passed validation.
+
+For example, ``"fadd": _operation(Addition)`` specifies both the floating-point
+type check and the B-ASIC operation for scalar and fixed-vector addition.
+Instructions such as ``switch`` instead use a dedicated handler that decodes
+the case labels once and reuses them when building the graph. An unregistered
+opcode produces an unsupported-instruction diagnostic.
