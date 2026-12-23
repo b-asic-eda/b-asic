@@ -1,28 +1,15 @@
 """
-Import static scalar LLVM functions as signal flow graphs.
-
-The optional ``llvm`` extra supplies llvmlite. Compiling source additionally
-requires Clang (C/C++) or rustc (Rust) with LLVM IR compatible with llvmlite.
-See :doc:`/llvm` for the supported subset and source-writing guidance.
+Normalize, validate and lower LLVM IR to a static signal flow graph.
 """
 
 import os
 import re
-import subprocess
 import warnings
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
-from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
-from b_asic._llvm_inference import _infer_arrays
-from b_asic._llvm_memory import (
-    LLVMArray,
-    _ArrayContext,
-    _signed_index,
-    _UnsupportedMemory,
-)
 from b_asic.comparison_operations import Comparison, Select
 from b_asic.core_operations import (
     MAD,
@@ -38,6 +25,22 @@ from b_asic.core_operations import (
     SquareRoot,
     Subtraction,
 )
+from b_asic.llvm._assignments import (
+    _ASSIGNMENTS,
+    _composite,
+    _leaves,
+    _map_type,
+    _route,
+    _typed_literal,
+)
+from b_asic.llvm._inference import _infer_arrays
+from b_asic.llvm._memory import (
+    LLVMArray,
+    _ArrayContext,
+    _memory_intrinsic,
+    _signed_index,
+    _UnsupportedMemory,
+)
 from b_asic.sfg import SFG
 from b_asic.signal_type import SignalType
 from b_asic.special_operations import Output
@@ -46,17 +49,6 @@ if TYPE_CHECKING:
     from llvmlite.binding import ValueRef
 
     from b_asic.port import SignalSourceProvider
-
-__all__ = [
-    "LLVMArray",
-    "LLVMImportWarning",
-    "UnsupportedLLVMError",
-    "c_to_sfg",
-    "cpp_to_sfg",
-    "llvm_file_to_sfg",
-    "llvm_to_sfg",
-    "rust_to_sfg",
-]
 
 _BINARY = {
     "add": Addition,
@@ -99,6 +91,17 @@ _FCMP = {
 }
 
 
+_ICMP = {
+    "eq": "==",
+    "ne": "!=",
+    **{
+        prefix + pred: op
+        for prefix in ("s", "u")
+        for pred, op in (("lt", "<"), ("le", "<="), ("gt", ">"), ("ge", ">="))
+    },
+}
+
+
 def _is_integer_type(type_text: str) -> bool:
     """Recognize scalar LLVM integers, keeping i1 reserved for booleans."""
     return type_text != "i1" and re.fullmatch(r"i[1-9]\d*", type_text) is not None
@@ -108,10 +111,16 @@ def _is_value_type(type_text: str) -> bool:
     return type_text in _VALUE_TYPES or _is_integer_type(type_text)
 
 
+def _supported_type(typ):
+    if _composite(typ):
+        return all(_supported_type(child) for child in typ.elements)
+    return _is_value_type(str(typ))
+
+
 def _comparison_predicate(inst: "ValueRef") -> str:
     """Read the predicate after any LLVM floating-point fast-math flags."""
     match = re.search(
-        r"\bfcmp\s+(?:(?:fast|reassoc|nnan|ninf|nsz|arcp|contract|afn)\s+)*(\w+)",
+        r"\b[fi]cmp\s+(?:samesign\s+)?(?:(?:fast|reassoc|nnan|ninf|nsz|arcp|contract|afn)\s+)*(\w+)",
         str(inst),
     )
     return match[1] if match else ""
@@ -119,11 +128,29 @@ def _comparison_predicate(inst: "ValueRef") -> str:
 
 def _successors(block: "ValueRef") -> list["ValueRef"]:
     terminator = list(block.instructions)[-1]
+    if terminator.opcode == "switch":
+        # Default target followed by one destination per case.
+        return [op for op in terminator.operands if op.value_kind.name == "basic_block"]
     if terminator.opcode != "br":
         return []
     operands = list(terminator.operands)
     # LLVM exposes conditional branch operands as condition, false, true.
     return operands if len(operands) == 1 else [operands[2], operands[1]]
+
+
+def _switch_cases(inst):
+    """LLVM 22 moved case constants out of the switch operand list."""
+    operands = list(inst.operands)
+    kind = SignalType.BOOLEAN if str(operands[0].type) == "i1" else SignalType.INTEGER
+    keys = re.findall(r"^\s*i\d+ (true|false|-?\d+), label ", str(inst), re.MULTILINE)
+    if len(keys) + 1 != sum(op.value_kind.name == "basic_block" for op in operands):
+        raise ValueError("Unsupported switch case labels")
+    return [
+        Constant(
+            key == "true" if kind is SignalType.BOOLEAN else int(key), signal_type=kind
+        )
+        for key in keys
+    ]
 
 
 def _ordered_blocks(function: "ValueRef", issues: list[str]) -> list["ValueRef"]:
@@ -181,6 +208,55 @@ def _binding():
     return binding
 
 
+def _normalize(binding, module, function):
+    """Expose static assignments before planning memory."""
+    name = function.name
+    with (
+        binding.create_pipeline_tuning_options(speed_level=3) as options,
+        binding.create_pass_builder(None, options) as builder,
+        binding.create_new_module_pass_manager() as inline,
+        binding.create_new_function_pass_manager() as passes,
+    ):
+        if name:
+            # Keep even internal alwaysinline entry points available for import.
+            function.linkage = "external"
+            inline.add_always_inliner_pass()
+            inline.run(module, builder)
+            function = module.get_function(name)
+        passes.add_sroa_pass()
+        passes.add_loop_simplify_pass()
+        passes.add_loop_unroll_pass()
+        # Expose computed indices and byte counts before static routing.
+        # Defer SCCP to the checked cleanup stage if it might round a cast
+        # or replace a mapped global input/state with its LLVM initializer.
+        has_globals = any(module.global_variables)
+        if not any(
+            inst.opcode in {"fpext", "fptrunc"}
+            or (has_globals and inst.opcode == "load")
+            for block in function.blocks
+            for inst in block.instructions
+        ):
+            passes.add_sccp_pass()
+        passes.run(function, builder)
+    module.verify()
+    return function
+
+
+def _simplify(binding, function):
+    """Run LLVM cleanup separately: it can introduce non-SFG instructions."""
+    with (
+        binding.create_pipeline_tuning_options(speed_level=3) as options,
+        binding.create_pass_builder(None, options) as builder,
+        binding.create_new_function_pass_manager() as passes,
+    ):
+        passes.add_sccp_pass()
+        passes.add_instruction_combine_pass()
+        passes.add_simplify_cfg_pass()
+        passes.add_dead_code_elimination_pass()
+        passes.add_lower_switch_pass()
+        passes.run(function, builder)
+
+
 def llvm_to_sfg(
     ir: str,
     function_name: str | None = None,
@@ -194,7 +270,7 @@ def llvm_to_sfg(
     Parameters
     ----------
     ir : str
-        LLVM assembly text containing scalar code and acyclic conditionals.
+        LLVM assembly text containing a statically expandable kernel.
     function_name : str, optional
         Exact LLVM symbol to import. Required if several definitions exist.
     arrays : mapping of str to LLVMArray, optional
@@ -210,7 +286,8 @@ def llvm_to_sfg(
     -------
     SFG
         Arguments in declaration order, with input/inout pointers expanded into
-        element ports. A scalar return, if any, precedes output-array writes.
+        element ports. Fixed vectors and aggregates flatten in lane/field order.
+        Return values precede output-array writes.
         Floating-point constants are Python floats; integer constants are signed
         Python integers. LLVM precision and overflow wrapping are not retained
         as simulation data types. Unused arguments remain SFG inputs.
@@ -230,19 +307,22 @@ def llvm_to_sfg(
     Supports scalar ``float``/``double``, integer, and boolean ``i1`` interfaces,
     ``fadd``, ``fsub``, ``fmul``, ``fdiv``, ``fneg``, and scalar sqrt, fabs, fma/fmuladd,
     copysign, minnum/maxnum, and minimum/maximum intrinsics.
-    Integers use ``SignalType.INTEGER`` and support assignment, ``add``, and
-    ``sub`` only, including selection through select/phi nodes.
-    Floating-point comparisons, boolean logic, selects, and acyclic branches/phi
+    Integers use ``SignalType.INTEGER`` and support assignment, ``add``, ``sub``,
+    and all scalar integer ``icmp`` predicates. Supply signed representatives
+    even for unsigned comparisons. Float/double extensions and truncations
+    are wires, not rounding operations.
+    Comparisons, boolean logic, selects, and acyclic branches/switches/phi
     nodes become comparisons and selectors. Both arithmetic branches execute;
     selectors do not provide short-circuit evaluation or guard invalid arithmetic.
-    Configured arrays support constant-address GEPs, scalar loads and stores,
-    and void returns. Array values are merged across acyclic branches. Unwritten
+    Fixed aggregate and vector insertions, extractions and permutations are
+    static wiring. Configured arrays support constant-address GEPs, scalar or
+    fixed-vector loads and stores, and whole-element memcpy and memset.
+    Array values are merged across acyclic branches. Unwritten
     inout/state branches retain their input/previous value. Output-only elements
     must be initialized on every path before a load or return.
-    Cyclic control flow, dynamic
-    addressing, vectors, integer arrays, other integer arithmetic, conversions,
-    and other calls are rejected, including unused instructions. Other functions
-    are not inspected.
+    LLVM normalization runs before validation. Remaining cycles, dynamic
+    addresses, vector arithmetic, integer arrays, other integer arithmetic,
+    other conversions and unsupported calls are rejected.
     """
     binding = _binding()
     try:
@@ -268,42 +348,116 @@ def llvm_to_sfg(
                 raise ValueError(
                     f"No LLVM function definition named {function_name!r}."
                 )
-        return _function_to_sfg(
-            function, list(module.global_variables), arrays or {}, infer_arrays
-        )
+        function = _normalize(binding, module, function)
+        # Validate before DCE: unused invalid accesses must not disappear.
+        plan = _plan(function, arrays or {}, infer_arrays)
+        if plan.issues:
+            for issue in plan.issues:
+                warnings.warn(
+                    f"{function.name}: {issue}", LLVMImportWarning, stacklevel=2
+                )
+            raise UnsupportedLLVMError(
+                f"Cannot import {function.name!r}: {len(plan.issues)} unsupported construct(s)."
+            )
+        with module.clone() as optimized:
+            candidate = next(
+                fn for fn in optimized.functions if fn.name == function.name
+            )
+            _simplify(binding, candidate)
+            optimized.verify()
+            # InstCombine can turn memcpy into integer loads, erase ports,
+            # fold casts with rounding, or rely on wrapping integer arithmetic.
+            # Only use a cleanup that preserves the B-ASIC contract.
+            if _sensitive_ops(function) == _sensitive_ops(candidate):
+                alternate = _plan(candidate, arrays or {}, infer_arrays)
+                if not alternate.issues:
+                    return _build(candidate, alternate)
+        return _build(function, plan)
 
 
-def _function_to_sfg(
+def _sensitive_ops(function):
+    return [
+        str(inst)
+        for block in function.blocks
+        for inst in block.instructions
+        if inst.opcode
+        in {"fpext", "fptrunc", "add", "sub", "load", "store", "getelementptr"}
+        or _memory_intrinsic(inst)
+    ]
+
+
+class _Plan(NamedTuple):
+    blocks: list["ValueRef"]
+    memory: _ArrayContext
+    literals: dict
+    issues: list[str]
+
+
+def _plan(
     function: "ValueRef",
-    globals_: Sequence["ValueRef"],
     arrays: Mapping[str, LLVMArray],
     infer_arrays: bool = False,
-) -> SFG:
+) -> "_Plan":
     """Validate the entire function before constructing any graph."""
     issues = []
     signature = function.global_value_type
     if signature.is_function_vararg:
         issues.append("Variadic functions are unsupported.")
     return_type = str(signature.get_function_return())
-    if return_type != "void" and not _is_value_type(return_type):
+    if return_type != "void" and not _supported_type(signature.get_function_return()):
         issues.append(
-            "The function must return a scalar float/double, integer, i1, or void."
+            "Unsupported return type; expected supported scalars, fixed aggregates or void."
         )
     arguments = list(function.arguments)
     blocks = _ordered_blocks(function, issues)
     instructions = [inst for block in blocks for inst in block.instructions]
+    globals_ = list(function.module.global_variables)
     if infer_arrays:
         arrays = _infer_arrays(function, globals_, instructions, arrays, issues)
     memory = _ArrayContext(function, globals_, arrays, issues)
     issues.extend(
         f"Unsupported argument {argument}: expected float/double, integer, i1, or a configured array pointer."
         for argument in arguments
-        if not _is_value_type(str(argument.type)) and argument not in memory.pointers
+        if not _supported_type(argument.type) and argument not in memory.pointers
     )
+    # Validate routing using placeholders, preserving undefined lanes only
+    # until they are overwritten or discarded. Cache decoded LLVM literals.
+    literals = {}
+    routes = {}
+
+    def placeholder(value):
+        if value in routes:
+            return routes[value]
+        if value.is_constant and value.value_kind.name not in {
+            "constant_fp",
+            "constant_int",
+        }:
+            if value not in literals:
+                literals[value] = _typed_literal(value.type, str(value))
+            return literals[value]
+        return _map_type(value.type, lambda *_: True)
+
     for inst in instructions:
         operands = list(inst.operands)
         opcode = inst.opcode
-        if opcode in {"getelementptr", "load", "store"}:
+        if opcode in _ASSIGNMENTS or (
+            opcode in {"ret", "store"} and operands and _composite(operands[0].type)
+        ):
+            try:
+                data = operands[:1] if opcode == "store" else operands
+                if not all(_supported_type(arg.type) for arg in data):
+                    raise ValueError("Unsupported aggregate or vector element type")
+                if opcode in _ASSIGNMENTS:
+                    routes[inst] = _route(inst, operands, placeholder)
+                    if routes[inst] is None:
+                        raise ValueError("Extraction of an undefined element")
+                elif any(item is None for item in _leaves(placeholder(operands[0]))):
+                    raise ValueError("Undefined element in return or store")
+            except ValueError as exc:
+                issues.append(f"{exc}: {str(inst).strip()}")
+            if opcode != "store":
+                continue
+        if opcode in {"getelementptr", "load", "store"} or _memory_intrinsic(inst):
             try:
                 memory.plan(inst)
             except _UnsupportedMemory as exc:
@@ -322,28 +476,38 @@ def _function_to_sfg(
                 "fneg",
                 "ret",
                 "fcmp",
+                "icmp",
+                "fpext",
+                "fptrunc",
                 "select",
                 "phi",
                 "br",
+                "switch",
                 "and",
                 "or",
                 "xor",
             }
             data_operands = operands
-            if opcode == "br":
+            if opcode == "switch":
+                data_operands = operands[:1]
+                try:
+                    literals[inst] = _switch_cases(inst)
+                except ValueError as exc:
+                    issues.append(f"{exc}: {str(inst).strip()}")
+            elif opcode == "br":
                 data_operands = operands[:1] if len(operands) == 3 else []
         if not supported:
             issues.append(f"Unsupported LLVM instruction: {str(inst).strip()}")
             continue
         result_types = _FLOAT_TYPES
-        if opcode in {"fcmp", "and", "or", "xor"}:
+        if opcode in {"fcmp", "icmp", "and", "or", "xor"}:
             result_types = {"i1"}
         elif opcode in {"select", "phi"}:
             result_types = _VALUE_TYPES
         elif opcode in {"add", "sub"}:
             result_types = set()
         if (
-            opcode not in {"ret", "br"}
+            opcode not in {"ret", "br", "switch"}
             and str(inst.type) not in result_types
             and not (
                 opcode in {"add", "sub", "select", "phi"}
@@ -354,7 +518,7 @@ def _function_to_sfg(
         operand_types = _FLOAT_TYPES
         if opcode in {"select", "phi", "ret"}:
             operand_types = _VALUE_TYPES
-        elif opcode in {"br", "and", "or", "xor"}:
+        elif opcode in {"icmp", "switch", "br", "and", "or", "xor"}:
             operand_types = {"i1"}
         issues.extend(
             f"Unsupported operand {operand} in {str(inst).strip()}"
@@ -362,7 +526,7 @@ def _function_to_sfg(
             if (
                 str(operand.type) not in operand_types
                 and not (
-                    opcode in {"add", "sub", "select", "phi", "ret"}
+                    opcode in {"add", "sub", "select", "phi", "ret", "icmp", "switch"}
                     and _is_integer_type(str(operand.type))
                 )
             )
@@ -379,6 +543,8 @@ def _function_to_sfg(
                 )
             )
         )
+        if opcode == "icmp" and _comparison_predicate(inst) not in _ICMP:
+            issues.append(f"Unsupported integer comparison: {str(inst).strip()}")
         if opcode == "fcmp" and _comparison_predicate(inst) not in {
             *_FCMP,
             "ord",
@@ -391,19 +557,16 @@ def _function_to_sfg(
         if opcode == "call" and re.search(r"\]\s*(?:,\s*!.*)?$", str(inst)):
             issues.append(f"Call operand bundles are unsupported: {str(inst).strip()}")
     memory.validate_paths(blocks, {block: _successors(block) for block in blocks})
-    if issues:
-        for issue in issues:
-            warnings.warn(f"{function.name}: {issue}", LLVMImportWarning, stacklevel=3)
-        raise UnsupportedLLVMError(
-            f"Cannot import {function.name!r}: {len(issues)} unsupported construct(s)."
-        )
+    return _Plan(blocks, memory, literals, issues)
+
+
+def _build(function, plan):
+    """Emit the chosen validation plan without any LLVM mutations."""
+    blocks, memory, literals, _ = plan
+    signature = function.global_value_type
 
     inputs, values = memory.create_inputs()
-    for argument in arguments:
-        if str(argument.type) == "i1":
-            values[argument].source.operation.signal_type = SignalType.BOOLEAN
-        elif _is_integer_type(str(argument.type)):
-            values[argument].source.operation.signal_type = SignalType.INTEGER
+    values.update(literals)
 
     def source(value: "ValueRef") -> "SignalSourceProvider":
         if value not in values:
@@ -427,6 +590,35 @@ def _function_to_sfg(
         if condition is false:
             return no
         return Select(condition, yes, no, name=name)
+
+    def compare_integer(inst, a, b, operand_type):
+        predicate = _comparison_predicate(inst)
+        op = _ICMP[predicate]
+        if predicate in {"eq", "ne"}:
+            return Comparison(op, a, b, name=inst.name)
+        if operand_type == "i1":
+            # Ordered boolean comparisons are not B-ASIC operations. Interpret
+            # true as -1 for signed comparisons, +1 for unsigned comparisons.
+            one = Constant(
+                -1 if predicate.startswith("s") else 1, signal_type=SignalType.INTEGER
+            )
+            zero = Constant(0, signal_type=SignalType.INTEGER)
+            return Comparison(
+                op, choose(a, one, zero), choose(b, one, zero), name=inst.name
+            )
+        if predicate.startswith("s"):
+            return Comparison(op, a, b, name=inst.name)
+        # Inputs and LLVM literals use signed representatives. For opposite
+        # signs unsigned ordering is exactly the reverse of signed ordering.
+        zero = Constant(0, signal_type=SignalType.INTEGER)
+        negative_a = Comparison("<", a, zero)
+        negative_b = Comparison("<", b, zero)
+        return choose(
+            Comparison("==", negative_a, negative_b),
+            Comparison(op, a, b),
+            negative_b if op.startswith("<") else negative_a,
+            inst.name,
+        )
 
     def compare(inst, a, b):
         predicate = _comparison_predicate(inst)
@@ -478,7 +670,7 @@ def _function_to_sfg(
             result = choose(condition, value, result)
         return result
 
-    edges = {}
+    edges = {block: {} for block in blocks}
     states = {}
     returns = []
 
@@ -510,11 +702,7 @@ def _function_to_sfg(
         }
 
     for block in blocks:
-        incoming = [
-            (pred, condition)
-            for (pred, target), condition in edges.items()
-            if target == block
-        ]
+        incoming = edges[block].items()
         path = true if not incoming else false
         for _, condition in incoming:
             path = choose(condition, true, path)
@@ -534,32 +722,56 @@ def _function_to_sfg(
                         memory.current.copy(),
                     )
                 )
-            elif opcode == "br":
+            elif opcode in {"br", "switch"}:
                 targets = _successors(block)
-                conditions = (
-                    [path]
-                    if len(operands) == 1
-                    else [
-                        choose(path, source(operands[0]), false),
-                        choose(path, choose(source(operands[0]), false, true), false),
+                if opcode == "switch":
+                    # Also handle switches retained by LLVM (e.g. optnone).
+                    selector = source(operands[0])
+                    matches = [
+                        Comparison("==", selector, case) for case in literals[inst]
                     ]
-                )
+                    default = path
+                    for match in matches:
+                        default = choose(match, false, default)
+                    conditions = [
+                        default,
+                        *(choose(path, match, false) for match in matches),
+                    ]
+                elif len(operands) == 1:
+                    conditions = [path]
+                else:
+                    condition = source(operands[0])
+                    conditions = [
+                        choose(path, condition, false),
+                        choose(condition, false, path),
+                    ]
                 for target, condition in zip(targets, conditions, strict=True):
-                    key = (block, target)
-                    edges[key] = (
-                        choose(condition, true, edges[key])
-                        if key in edges
+                    predecessors = edges[target]
+                    predecessors[block] = (
+                        choose(condition, true, predecessors[block])
+                        if block in predecessors
                         else condition
                     )
             elif opcode == "phi":
                 values[inst] = merge(
                     [
-                        (edges[pred, block], source(value))
+                        (edges[block][pred], source(value))
                         for pred, value in zip(
                             inst.incoming_blocks, operands, strict=True
                         )
                     ]
                 )
+            elif opcode in _ASSIGNMENTS:
+                values[inst] = _route(inst, operands, source)
+            elif opcode == "icmp":
+                values[inst] = compare_integer(
+                    inst,
+                    source(operands[0]),
+                    source(operands[1]),
+                    str(operands[0].type),
+                )
+            elif opcode in {"fpext", "fptrunc"}:
+                values[inst] = source(operands[0])
             elif opcode == "fcmp":
                 values[inst] = compare(inst, *(source(arg) for arg in operands))
             elif opcode == "select":
@@ -578,6 +790,8 @@ def _function_to_sfg(
                 values[inst] = memory.load(inst)
             elif opcode == "store":
                 memory.store(inst, source(operands[0]))
+            elif opcode == "call" and inst in memory.accesses:
+                memory.store(inst)
             elif opcode == "call":
                 values[inst] = intrinsic(
                     operands[-1].name, [source(arg) for arg in operands[:-1]], inst.name
@@ -589,13 +803,13 @@ def _function_to_sfg(
                 )
         states[block] = memory.current.copy()
     memory.current = merged_state([(path, state) for path, _, state in returns])
+    paths = [path for path, _, _ in returns]
     outputs = (
         []
         if str(signature.get_function_return()) == "void"
         else [
-            Output(
-                merge([(path, value) for path, value, _ in returns]), real_valued=True
-            )
+            Output(merge(list(zip(paths, lane, strict=True))), real_valued=True)
+            for lane in zip(*(_leaves(value) for _, value, _ in returns), strict=True)
         ]
     )
     outputs.extend(memory.outputs())
@@ -616,172 +830,3 @@ def llvm_file_to_sfg(
         arrays=arrays,
         infer_arrays=infer_arrays,
     )
-
-
-def _run_compiler(command: list[str], compiler: str) -> str:
-    result = subprocess.run(command, capture_output=True, text=True, check=False)
-    if result.returncode:
-        raise RuntimeError(
-            f"{compiler} failed (exit {result.returncode}):\n{result.stderr or result.stdout}"
-        )
-    if result.stderr.strip():
-        warnings.warn(result.stderr.strip(), LLVMImportWarning, stacklevel=3)
-    return result.stdout
-
-
-def c_to_sfg(
-    path: str | os.PathLike[str],
-    function_name: str | None = None,
-    *,
-    clang: str | os.PathLike[str] = "clang",
-    language: str | None = None,
-    extra_args: Sequence[str] = (),
-    arrays: Mapping[str, LLVMArray] | None = None,
-    infer_arrays: bool = False,
-) -> SFG:
-    """
-    Compile a C or C++ file to optimized LLVM IR, then attempt SFG import.
-
-    Parameters
-    ----------
-    path : path-like
-        Source file. ``.c`` selects C; other suffixes select C++.
-    function_name : str, optional
-        Exact LLVM function symbol; C++ entry points should use ``extern "C"``.
-    clang : path-like, default: "clang"
-        Clang executable compatible with llvmlite's LLVM reader.
-    language : {"c", "c++"}, optional
-        Override language detection. Defaults to C11 or C++17 respectively.
-    extra_args : sequence of str
-        Additional compiler arguments, for example ``["-Iinclude", "-DCOUNT=4"]``
-        or ``["-std=c++20"]``. Paths are relative to the current working directory.
-        Passed as individual arguments without a shell.
-    arrays : mapping of str to LLVMArray, optional
-        Array roles and interfaces, as for :func:`llvm_to_sfg`.
-    infer_arrays : bool, default: False
-        Infer unconfigured array I/O and global/static state, as for :func:`llvm_to_sfg`.
-
-    Returns
-    -------
-    SFG
-        The translated function. Compilation occurs in a temporary directory.
-
-    Raises
-    ------
-    RuntimeError
-        If Clang fails; includes the compiler diagnostics.
-    UnsupportedLLVMError
-        If optimization leaves unsupported constructs in the selected function.
-    FileNotFoundError
-        If the source file or compiler cannot be found.
-
-    Notes
-    -----
-    Requests O3 optimization, aggressive full loop unrolling and inlining, and
-    disables vectorization and floating-point contraction. These are requests,
-    not guarantees: the importer checks the resulting IR. Compiler diagnostics
-    are surfaced as :class:`LLVMImportWarning`. No fast-math flags are enabled.
-    """
-    _binding()  # Fail before invoking a compiler if the extra is missing.
-    path = Path(path).resolve(strict=True)
-    if language is None:
-        language = "c" if path.suffix == ".c" else "c++"
-    if language not in {"c", "c++"}:
-        raise ValueError("language must be 'c' or 'c++'.")
-    with TemporaryDirectory(prefix="b-asic-llvm-") as directory:
-        output = Path(directory) / "module.ll"
-        command = [
-            os.fspath(clang),
-            "-x",
-            language,
-            "-std=c11" if language == "c" else "-std=c++17",
-            *extra_args,
-            "-O3",
-            "-S",
-            "-emit-llvm",
-            "-fno-vectorize",
-            "-fno-slp-vectorize",
-            "-ffp-contract=off",
-            "-fno-math-errno",
-            "-funroll-loops",
-            "-mllvm",
-            "-unroll-threshold=1000000",
-            "-mllvm",
-            "-inline-threshold=1000000",
-            "-fno-discard-value-names",
-            "-o",
-            str(output),
-            str(path),
-        ]
-        _run_compiler(command, "Clang")
-        return llvm_file_to_sfg(
-            output, function_name, arrays=arrays, infer_arrays=infer_arrays
-        )
-
-
-def cpp_to_sfg(
-    path: str | os.PathLike[str],
-    function_name: str | None = None,
-    *,
-    clang: str | os.PathLike[str] = "clang",
-    extra_args: Sequence[str] = (),
-    arrays: Mapping[str, LLVMArray] | None = None,
-    infer_arrays: bool = False,
-) -> SFG:
-    """Compile C++ (including constexpr) using :func:`c_to_sfg` in C++ mode."""
-    return c_to_sfg(
-        path,
-        function_name,
-        clang=clang,
-        language="c++",
-        extra_args=extra_args,
-        arrays=arrays,
-        infer_arrays=infer_arrays,
-    )
-
-
-def rust_to_sfg(
-    path: str | os.PathLike[str],
-    function_name: str | None = None,
-    *,
-    rustc: str | os.PathLike[str] = "rustc",
-    extra_args: Sequence[str] = (),
-    arrays: Mapping[str, LLVMArray] | None = None,
-    infer_arrays: bool = False,
-) -> SFG:
-    """
-    Compile a Rust library source file to optimized LLVM IR and import an SFG.
-
-    Pass the crate root as ``path``; no Cargo build or main function is needed.
-    Select a function by its exact LLVM symbol, or omit ``function_name`` if
-    there is just one definition. Export a ``pub extern "C" fn`` with
-    ``#[unsafe(no_mangle)]`` to keep its source name.
-
-    The ``rustc`` executable must emit IR compatible with llvmlite. Additional
-    compiler arguments, such as ``["--edition=2024"]``, are passed individually.
-    Compiler warnings become :class:`LLVMImportWarning`; compilation errors
-    raise :class:`RuntimeError` with the diagnostics. The supported operations
-    and the ``arrays`` and ``infer_arrays`` options are the same as for
-    :func:`llvm_to_sfg`. See :ref:`rust-array-state` for fixed-size Rust array
-    arguments, memory or stream ports, and persistent state.
-    """
-    _binding()
-    path = Path(path).resolve(strict=True)
-    command = [
-        os.fspath(rustc),
-        "--crate-name",
-        "b_asic_kernel",
-        "--crate-type=lib",
-        *extra_args,
-        "--emit=llvm-ir",
-        "-Copt-level=3",
-        "-Ccodegen-units=1",
-        "-Cpanic=abort",
-        "-Cno-vectorize-loops",
-        "-Cno-vectorize-slp",
-        "-o",
-        "-",
-        str(path),
-    ]
-    ir = _run_compiler(command, "rustc")
-    return llvm_to_sfg(ir, function_name, arrays=arrays, infer_arrays=infer_arrays)

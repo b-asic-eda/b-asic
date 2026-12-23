@@ -2,10 +2,14 @@
 
 import math
 import re
+import struct
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
+from b_asic.core_operations import Constant
+from b_asic.llvm._assignments import _composite, _leaves, _map_type
+from b_asic.signal_type import SignalType
 from b_asic.special_operations import Delay, Input, MemoryRead, MemoryWrite, Output
 
 if TYPE_CHECKING:
@@ -72,6 +76,41 @@ class LLVMArray:
 
 class _UnsupportedMemory(ValueError):
     """An access cannot be given static array semantics."""
+
+
+def _memory_intrinsic(inst):
+    if inst.opcode != "call":
+        return None
+    callee = list(inst.operands)[-1]
+    if callee.value_kind.name != "function":
+        return None
+    match = re.fullmatch(r"llvm\.(memcpy|memset)\.p0(?:\.p0)?\.i\d+", callee.name)
+    return match[1] if match else None
+
+
+def _access_type(typ):
+    """Return the scalar type and width of a contiguous load/store."""
+    if typ.type_kind.name == "vector":
+        return str(next(iter(typ.elements))), typ.element_count
+    if typ.is_array:
+        # LLVM arrays of scalar floats are dense, unlike structs and
+        # arrays of vectors whose ABI layout may contain padding.
+        count = 1
+        while typ.is_array:
+            count *= typ.element_count
+            typ = next(iter(typ.elements))
+        return str(typ), count
+    return str(typ), 1
+
+
+type _Address = tuple[str, int]
+
+
+@dataclass(frozen=True)
+class _Access:
+    reads: tuple[_Address, ...] = ()
+    writes: tuple[_Address, ...] = ()
+    fill: float | None = None
 
 
 def _signed_index(value: "ValueRef") -> int:
@@ -160,7 +199,7 @@ class _ArrayContext:
             )
             if token:
                 self.global_tokens[token[1]] = name
-        self.accesses: dict[ValueRef, tuple[str, int]] = {}
+        self.accesses: dict[ValueRef, _Access] = {}
         self.written: set[tuple[str, int]] = set()
         self.current: dict[tuple[str, int], SignalSourceProvider] = {}
         self.delays: dict[tuple[str, int], Delay] = {}
@@ -214,9 +253,57 @@ class _ArrayContext:
                     )
         raise _UnsupportedMemory(f"Unconfigured or unsupported array pointer: {value}.")
 
+    def _range(self, pointer, count, *, write=False):
+        name, start = self._pointer(pointer)
+        array = self.arrays[name]
+        if start + count > array.size:
+            raise _UnsupportedMemory(
+                f"Access to {name}[{start + count - 1}] is out of bounds."
+            )
+        if write and array.role == "input" and count:
+            raise _UnsupportedMemory(f"Cannot write input array {name!r}.")
+        return tuple((name, i) for i in range(start, start + count))
+
+    def _transfer(self, inst, operands):
+        if len(operands) != 5 or re.search(r"\]\s*(?:,\s*!.*)?$", str(inst)):
+            raise _UnsupportedMemory(
+                "Memory intrinsic operand bundles are unsupported."
+            )
+        dst, src, length, volatile, _ = operands
+        if volatile.value_kind.name != "constant_int" or volatile.get_constant_value():
+            raise _UnsupportedMemory("Volatile memory intrinsics are unsupported.")
+        if length.value_kind.name != "constant_int":
+            raise _UnsupportedMemory("Memory length must be a compile-time constant.")
+        size = length.get_constant_value()
+        if not size:
+            return _Access()
+        element = self.arrays[self._pointer(dst)[0]].element_type
+        width = 4 if element == "float" else 8
+        count, remainder = divmod(size, width)
+        if remainder:
+            raise _UnsupportedMemory("Memory length must cover whole elements.")
+        writes = self._range(dst, count, write=True)
+        if _memory_intrinsic(inst) == "memset":
+            if src.value_kind.name != "constant_int":
+                raise _UnsupportedMemory("memset requires a constant fill byte.")
+            pattern = bytes([src.get_constant_value()]) * width
+            fill = struct.unpack("f" if width == 4 else "d", pattern)[0]
+            return _Access(writes=writes, fill=fill)
+        if self.arrays[self._pointer(src)[0]].element_type != element:
+            raise _UnsupportedMemory("memcpy requires matching element types.")
+        reads = self._range(src, count)
+        if reads != writes and set(reads).intersection(writes):
+            raise _UnsupportedMemory("Overlapping memcpy ranges are unsupported.")
+        return _Access(reads, writes)
+
     def plan(self, inst: "ValueRef") -> None:
         """Record a validated constant-address GEP, load, or store."""
         operands = list(inst.operands)
+        if inst.opcode == "call":
+            access = self._transfer(inst, operands)
+            self.accesses[inst] = access
+            self.written.update(access.writes)
+            return
         if inst.opcode == "getelementptr":
             indices = operands[1:]
             if any(index.value_kind.name != "constant_int" for index in indices):
@@ -238,27 +325,27 @@ class _ArrayContext:
             raise _UnsupportedMemory(
                 "Volatile and atomic memory accesses are unsupported."
             )
-        address = self._pointer(operands[0] if inst.opcode == "load" else operands[1])
-        name, index = address
+        store = inst.opcode == "store"
+        pointer = operands[1] if store else operands[0]
+        name, _ = self._pointer(pointer)
         array = self.arrays[name]
-        if not 0 <= index < array.size:
-            raise _UnsupportedMemory(f"Access to {name}[{index}] is out of bounds.")
-        value_type = str(inst.type if inst.opcode == "load" else operands[0].type)
+        value_type, count = _access_type(operands[0].type if store else inst.type)
         if value_type != array.element_type:
             raise _UnsupportedMemory(
                 f"Access type {value_type} does not match {name}'s {array.element_type} elements."
             )
-        if inst.opcode == "store":
-            if array.role == "input":
-                raise _UnsupportedMemory(f"Cannot write input array {name!r}.")
-            if operands[0].value_kind.name not in {
+        addresses = self._range(pointer, count, write=store)
+        if store:
+            if not _composite(operands[0].type) and operands[0].value_kind.name not in {
                 "argument",
                 "instruction",
                 "constant_fp",
             }:
                 raise _UnsupportedMemory(f"Unsupported stored value: {operands[0]}.")
-            self.written.add(address)
-        self.accesses[inst] = address
+            self.written.update(addresses)
+            self.accesses[inst] = _Access(writes=addresses)
+        else:
+            self.accesses[inst] = _Access(reads=addresses)
 
     def validate_paths(
         self,
@@ -278,16 +365,17 @@ class _ArrayContext:
             for inst in block.instructions:
                 if inst not in self.accesses:
                     continue
-                address = self.accesses[inst]
-                if inst.opcode == "store":
-                    written.add(address)
-                elif (
-                    self.arrays[address[0]].role == "output" and address not in written
-                ):
-                    self.issues.append(
-                        f"Output array {address[0]}[{address[1]}] is read before it is "
-                        "written on every incoming path."
-                    )
+                access = self.accesses[inst]
+                for address in access.reads:
+                    if (
+                        self.arrays[address[0]].role == "output"
+                        and address not in written
+                    ):
+                        self.issues.append(
+                            f"Output array {address[0]}[{address[1]}] is read before it is "
+                            "written on every incoming path."
+                        )
+                written.update(access.writes)
             initialized[block] = written
             if list(block.instructions)[-1].opcode == "ret":
                 exits.append(written)
@@ -327,13 +415,20 @@ class _ArrayContext:
                     inputs.append(operation)
                     self.array_inputs[name, index] = operation
 
+        def scalar_input(typ, name):
+            operation = Input(name=name, real_valued=True)
+            if typ == "i1":
+                operation.signal_type = SignalType.BOOLEAN
+            elif typ.startswith("i"):
+                operation.signal_type = SignalType.INTEGER
+            inputs.append(operation)
+            return operation
+
         for arg, name in self.argument_names.items():
             if name in self.arrays:
                 add_array(name)
             else:
-                operation = Input(name=name, real_valued=True)
-                inputs.append(operation)
-                values[arg] = operation
+                values[arg] = _map_type(arg.type, scalar_input, name)
         for name in sorted(self.globals.keys() & self.arrays.keys()):
             add_array(name)
         return inputs, values
@@ -348,21 +443,31 @@ class _ArrayContext:
             )
         return self.delays[address]
 
-    def load(self, inst: "ValueRef") -> "SignalSourceProvider":
+    def _read(self, address: _Address) -> "SignalSourceProvider":
         """Forward stores within an iteration; read delays across iterations."""
-        address = self.accesses[inst]
         if address in self.current:
             return self.current[address]
         if self.arrays[address[0]].role == "state":
             return self._delay(address)
         return self.array_inputs[address]
 
-    def store(self, inst: "ValueRef", value: "SignalSourceProvider") -> None:
-        """Keep the final stored value for each output or state element."""
-        address = self.accesses[inst]
-        self.current[address] = value
-        if self.arrays[address[0]].role == "state":
-            self._delay(address)
+    def load(self, inst):
+        addresses = iter(self.accesses[inst].reads)
+        return _map_type(inst.type, lambda *_: self._read(next(addresses)))
+
+    def store(self, inst, value=None):
+        """Snapshot all sources before committing a static block assignment."""
+        access = self.accesses[inst]
+        if access.fill is not None:
+            values = (Constant(access.fill),) * len(access.writes)
+        elif value is None:
+            values = tuple(self._read(address) for address in access.reads)
+        else:
+            values = _leaves(value)
+        for address, item in zip(access.writes, values, strict=True):
+            self.current[address] = item
+            if self.arrays[address[0]].role == "state":
+                self._delay(address)
 
     def outputs(self) -> list[Output]:
         """Commit state simultaneously and expose final output-array writes."""
