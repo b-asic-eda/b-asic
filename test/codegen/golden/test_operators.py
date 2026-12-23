@@ -37,6 +37,7 @@ from b_asic.core_operations import (
 from b_asic.data_type import DataType, NumRepresentation
 from b_asic.quantization import OverflowMode, QuantizationMode
 from b_asic.signal_type import SignalType
+from b_asic.special_arithmetic_operations import AbsNeg, AbsNegMode
 from b_asic.special_operations import Input, MemoryRead, MemoryWrite, Output
 from b_asic.utility_operations import DontCare
 from b_asic.wdf_operations import SymmetricTwoportAdaptor
@@ -157,6 +158,14 @@ def test_integer_operator(tmp_path, assert_golden, name, factory, latency, forma
         ops.append(AddSub(False, signal_type=kind, in1_scale=1))
     pe = make_pe(ops, latency=latency)
     check_pe(tmp_path, assert_golden, f"operators/{name}/{format_name}", printer, pe)
+
+
+@pytest.mark.parametrize("format_name", [*REAL_FIXED, "fp16", "fp32", *INTEGER_FORMATS])
+def test_absneg_operator(tmp_path, assert_golden, format_name):
+    kind, printer = _operand_format(format_name)
+    ops = [AbsNeg(mode, signal_type=kind) for mode in AbsNegMode]
+    pe = make_pe(ops, start_times=range(len(ops)))
+    check_pe(tmp_path, assert_golden, f"operators/absneg/{format_name}", printer, pe)
 
 
 @pytest.mark.parametrize(

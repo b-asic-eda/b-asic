@@ -623,12 +623,13 @@ class ProcessingElement(Resource):
         # Loop through all params and set these values
         control_table = {}
         from b_asic.comparison_operations import ComparisonType  # noqa: PLC0415
+        from b_asic.special_arithmetic_operations import AbsNegMode  # noqa: PLC0415
 
         def control_value(operation, parameter):
             value = operation.params[parameter]
             return (
-                list(ComparisonType).index(value)
-                if isinstance(value, ComparisonType)
+                list(type(value)).index(value)
+                if isinstance(value, (ComparisonType, AbsNegMode))
                 else value
             )
 
@@ -639,7 +640,7 @@ class ProcessingElement(Resource):
             int_bits = 0
             frac_bits = 0
             is_complex = False
-            is_signed = True
+            is_signed = not isinstance(params[param_name], AbsNegMode)
 
             for pro in self.collection:
                 val = control_value(pro.operation, param_name)
