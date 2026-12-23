@@ -2,6 +2,29 @@
 ``b_asic.resources``
 ********************
 
+Splitting by read delay
+-----------------------
+
+:meth:`~b_asic.resources.ProcessCollection.split_on_length` accepts one or
+more strictly increasing integer cutoffs, either as positional arguments
+or as a single sequence::
+
+    direct, stored = variables.split_on_length()
+    direct, short, long = variables.split_on_length(0, 2)
+    direct, one, two, long = variables.split_on_length(range(3))
+
+With no arguments the cutoff is zero. In the second example, delays 1 and
+2 go into ``short``, and delays above 2 go into ``long``. Each cutoff
+belongs to the lower interval. Empty intervals still have a collection,
+so there is always one more collection than supplied cutoffs. An explicit
+empty sequence returns a one-element tuple containing the unsplit collection.
+
+Each memory variable contributes only its matching reads to each interval.
+For example, reads at delays 1 and 4 produce two fragments with the same
+write time and source, not a chain of transfers. Other processes are grouped
+by execution time. Each collection retains the schedule time and cyclic
+setting, but physical memory ports must be assigned again.
+
 Memory port allocation
 ----------------------
 

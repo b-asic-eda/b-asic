@@ -14,6 +14,7 @@ from b_asic.process import (
     MemoryVariable,
     OperatorProcess,
     PlainMemoryVariable,
+    Process,
 )
 from b_asic.research.interleaver import (
     generate_matrix_transposer,
@@ -576,6 +577,75 @@ class TestProcessCollectionPlainMemoryVariable:
             short, long = collection.split_on_length(split_time)
             assert len(short) == 1
             assert len(long) == 1
+
+    def test_split_on_length_multiple_cutoffs(self):
+        reads = {0: 0, 1: 1, 2: 1, 3: 3, 4: 5, 5: 7}
+        variable = PlainMemoryVariable(3, 2, reads.copy(), "broadcast")
+        collection = ProcessCollection([variable], schedule_time=4, cyclic=True)
+        collection._memory_port_assignment[variable, None] = 0
+
+        parts = collection.split_on_length(0, 1, 2, 5)
+        assert isinstance(parts, tuple)
+        assert [len(part) for part in parts] == [1, 1, 0, 1, 1]
+        assert all(part.schedule_time == 4 and part._cyclic for part in parts)
+        assert all(not part._memory_port_assignment for part in parts)
+        fragments = [v for part in parts for v in part]
+        assert [v.reads for v in fragments] == [
+            {0: 0},
+            {1: 1, 2: 1},
+            {3: 3, 4: 5},
+            {5: 7},
+        ]
+        assert [v.execution_time for v in fragments] == [0, 1, 5, 7]
+        for fragment in fragments:
+            assert isinstance(fragment, PlainMemoryVariable)
+            assert fragment.start_time == 3
+            assert fragment.write_port == 2
+            assert fragment.name == "broadcast"
+        assert variable.reads == reads
+        assert collection._memory_port_assignment == {(variable, None): 0}
+
+    def test_split_on_length_matches_successive_splits(self):
+        source = Input()
+        sinks = [Output(source) for _ in range(4)]
+        reads = {sink.input(0): d for sink, d in zip(sinks, (0, 1, 3, 5), strict=True)}
+        variable = MemoryVariable(2, source.output(0), reads)
+        collection = ProcessCollection([variable], schedule_time=8)
+        direct, positive = collection.split_on_length()
+        early, late = positive.split_on_length(length=3)
+        for parts in (
+            collection.split_on_length(0, 3),
+            collection.split_on_length([0, 3]),
+        ):
+            for part, expected in zip(parts, (direct, early, late), strict=True):
+                (fragment,) = part
+                assert isinstance(fragment, MemoryVariable)
+                assert fragment.write_port is source.output(0)
+                assert fragment.reads == expected.collection[0].reads
+
+    def test_split_on_length_processes_and_empty_bins(self):
+        processes = [Process(0, d) for d in (3, 0, 2, 1, 4)]
+        collection = ProcessCollection(processes, schedule_time=5)
+        parts = collection.split_on_length(range(3))
+        assert [part.collection for part in parts] == [
+            [processes[1]],
+            [processes[3]],
+            [processes[2]],
+            [processes[0], processes[4]],
+        ]
+        (unsplit,) = collection.split_on_length([])
+        assert unsplit.collection == processes
+        assert len(ProcessCollection([], 5).split_on_length(0, 1, 2)) == 4
+
+    @pytest.mark.parametrize("cutoffs", [(1, 1), (2, 1), ([0, 2, 1],)])
+    def test_split_on_length_unordered(self, cutoffs):
+        with pytest.raises(ValueError, match="strictly increasing"):
+            ProcessCollection([], 5).split_on_length(*cutoffs)
+
+    @pytest.mark.parametrize("cutoffs", [(0, 1.5), ([True],), ("12",), ([0, 1], 2)])
+    def test_split_on_length_invalid_types(self, cutoffs):
+        with pytest.raises(TypeError, match="integer"):
+            ProcessCollection([], 5).split_on_length(*cutoffs)
 
     def test_from_name(self):
         a = PlainMemoryVariable(0, 0, {0: 2}, name="cool name 1337")

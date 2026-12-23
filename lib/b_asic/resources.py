@@ -8,14 +8,15 @@ import io
 import itertools
 import math
 import re
+from bisect import bisect_left
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import reduce
 from itertools import combinations
 from pathlib import Path
 from random import Random
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, overload
 
 import matplotlib.pyplot as plt
 import networkx as nx
@@ -2929,43 +2930,78 @@ class ProcessCollection:
                 adr_pipe_depth=0 if adr_pipe_depth is None else adr_pipe_depth,
             )
 
+    @overload
     def split_on_length(
         self, length: int = 0
-    ) -> tuple["ProcessCollection", "ProcessCollection"]:
+    ) -> tuple["ProcessCollection", "ProcessCollection"]: ...
+
+    @overload
+    def split_on_length(
+        self, length: int, *lengths: int
+    ) -> tuple["ProcessCollection", ...]: ...
+
+    @overload
+    def split_on_length(
+        self, length: Sequence[int]
+    ) -> tuple["ProcessCollection", ...]: ...
+
+    def split_on_length(
+        self, length: int | Sequence[int] = 0, *lengths: int
+    ) -> tuple["ProcessCollection", ...]:
         """
-        Split into two ProcessCollections based on execution time length.
+        Split processes at one or more inclusive length cutoffs.
+
+        Memory variables are split by read delay, so a variable may appear in
+        multiple collections with different subsets of its original reads.
+        Other processes are grouped by execution time.
 
         Parameters
         ----------
-        length : int, default: 0
-            The execution time length to split on. Length is inclusive for the smaller
-            collection.
+        length : int or sequence of int, default: 0
+            First cutoff, or a sequence of all cutoffs in strictly increasing
+            order. An empty sequence returns one unsplit collection.
+        *lengths : int
+            Additional cutoffs in strictly increasing order when *length* is
+            an integer.
 
         Returns
         -------
-        tuple(:class:`~b_asic.resources.ProcessCollection`, :class:`~b_asic.resources.ProcessCollection`)
-            A tuple of two ProcessCollections, one with shorter than or equal execution
-            times and one with longer execution times.
+        tuple of ProcessCollection
+            One collection per cutoff and one for the remaining longer
+            processes, in order, including empty collections. For example,
+            ``split_on_length(0, 2)`` returns lengths up to 0, above 0 through
+            2, and above 2. Passing ``(0, 2)`` as a sequence is equivalent.
         """
-        short: list[Process] = []
-        long: list[Process] = []
-        for process in self.collection:
-            if process.execution_time <= length:
-                short.append(process)
+        cutoffs: tuple[int, ...]
+        if isinstance(length, int):
+            cutoffs = (length, *lengths)
+        elif (
+            not lengths
+            and isinstance(length, Sequence)
+            and not isinstance(length, (str, bytes))
+        ):
+            cutoffs = tuple(length)
+        else:
+            raise TypeError(
+                "Pass either integer cutoffs or a single sequence of integers"
+            )
+        if any(isinstance(c, bool) or not isinstance(c, int) for c in cutoffs):
+            raise TypeError("Length cutoffs must be integers")
+        if any(a >= b for a, b in itertools.pairwise(cutoffs)):
+            raise ValueError("Length cutoffs must be strictly increasing")
+
+        groups: list[list[Process]] = [[] for _ in range(len(cutoffs) + 1)]
+        for process in self:
+            index = bisect_left(cutoffs, process.execution_time)
+            # If the last read fits the first interval, all earlier reads do too.
+            if index > 0 and isinstance(process, MemoryProcess):
+                for group, fragment in process._split_on_lengths(cutoffs).items():
+                    groups[group].append(fragment)
             else:
-                if isinstance(process, MemoryProcess):
-                    # Split this MemoryProcess into two new processes
-                    p_short, p_long = process.split_on_length(length)
-                    if p_short is not None:
-                        short.append(p_short)
-                    if p_long is not None:
-                        long.append(p_long)
-                else:
-                    # Not a MemoryProcess: has only a single read
-                    long.append(process)
-        return (
-            ProcessCollection(short, self.schedule_time, self._cyclic),
-            ProcessCollection(long, self.schedule_time, self._cyclic),
+                groups[index].append(process)
+        return tuple(
+            ProcessCollection(group, self.schedule_time, self._cyclic)
+            for group in groups
         )
 
     def unfold(self, factor: int) -> "ProcessCollection":
