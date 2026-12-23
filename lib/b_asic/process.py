@@ -1,5 +1,7 @@
 """B-ASIC classes representing resource usage."""
 
+from bisect import bisect_left
+from collections import defaultdict
 from typing import Any, Optional, cast
 
 from b_asic.operation import Operation
@@ -307,30 +309,19 @@ class MemoryProcess(Process):
             Process containing reads with lifetimes greater than *length*,
             or None if there are no such reads.
         """
-        reads = self.reads
-        short_reads = dict(filter(lambda t: t[1] <= length, reads.items()))
-        long_reads = dict(filter(lambda t: t[1] > length, reads.items()))
-        short_process = None
-        long_process = None
-        if short_reads:
-            # Create a new Process of type self (which is a derived variant of
-            # MemoryProcess) by calling the self constructor
-            short_process = type(self)(
-                self.start_time,  # type: ignore
-                self.write_port,  # type: ignore
-                short_reads,  # type: ignore
-                self.name,  # type: ignore
-            )
-        if long_reads:
-            # Create a new Process of type self (which is a derived variant of
-            # MemoryProcess) by calling the self constructor
-            long_process = type(self)(
-                self.start_time,  # type: ignore
-                self.write_port,  # type: ignore
-                long_reads,  # type: ignore
-                self.name,  # type: ignore
-            )
-        return short_process, long_process
+        parts = self._split_on_lengths((length,))
+        return parts.get(0), parts.get(1)
+
+    def _split_on_lengths(self, cutoffs: tuple[int, ...]) -> dict[int, "MemoryProcess"]:
+        """Group reads by inclusive upper bound, omitting empty intervals."""
+        groups: defaultdict[int, dict[Any, int]] = defaultdict(dict)
+        for port, delay in self.reads.items():
+            groups[bisect_left(cutoffs, delay)][port] = delay
+        # Both concrete memory variable types accept the same arguments.
+        return {
+            index: type(self)(self.start_time, self.write_port, reads, self.name)  # type: ignore[call-arg, arg-type]
+            for index, reads in groups.items()
+        }
 
     def _add_life_time(self, life_time: int) -> None:
         """
