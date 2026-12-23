@@ -43,6 +43,7 @@ from b_asic.core_operations import (
 from b_asic.data_type import DataType, NumRepresentation, _VhdlDataType
 from b_asic.quantization import OverflowMode, QuantizationMode
 from b_asic.signal_type import SignalType
+from b_asic.special_arithmetic_operations import AbsNegMode
 from b_asic.special_operations import MemoryRead, MemoryWrite, Output
 from b_asic.wdf_operations import SymmetricTwoportAdaptor
 
@@ -1679,6 +1680,33 @@ class VhdlPrinter(Printer):
     ) -> tuple[WLS, CODE]:
         return self._print_fixed_signs(absolute=True, **kwargs)
 
+    @staticmethod
+    def _absneg_flip(pe: "ProcessingElement", sign: str) -> str:
+        """Select when to negate, sharing one negator across the scheduled modes."""
+        conditions = {
+            AbsNegMode.NEG: "true",
+            AbsNegMode.ABS: f"{sign} = '1'",
+            AbsNegMode.NEGABS: f"{sign} = '0'",
+        }
+        entry = pe.control_table["mode"]
+        if entry.is_static:
+            return conditions[list(AbsNegMode)[entry.get_static_value()]]
+        return " or ".join(
+            f'(mode = b"{bin_str(index, entry.bits)}" and {conditions[mode]})'
+            for index, mode in enumerate(AbsNegMode)
+            if index in entry.values.values()
+        )
+
+    def print_AbsNeg_fixed_point_real(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
+        return self._print_fixed_signs(absneg=pe, **kwargs)
+
+    def print_AbsNeg_integer(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
+        return self._print_fixed_signs(absneg=pe, **kwargs)
+
     def _print_fixed_signs(
         self,
         *,
@@ -1686,6 +1714,7 @@ class VhdlPrinter(Printer):
         negate_imag: bool = False,
         absolute: bool = False,
         copy_sign: bool = False,
+        absneg: "ProcessingElement | None" = None,
         **kwargs,
     ) -> tuple[WLS, CODE]:
         """Widen before negating so the most-negative input can saturate correctly."""
@@ -1712,6 +1741,9 @@ class VhdlPrinter(Printer):
             value = f"-{operand}" if negate else operand
             if absolute:
                 value = f"abs({operand})"
+            if absneg is not None:
+                flip = self._absneg_flip(absneg, f"{operand}({self.bits})")
+                value = f"-{operand} when {flip} else {operand}"
             if copy_sign and self._dt.is_signed:
                 common.signal_declaration(
                     declarations, "copy_sign_word", self._slv_type_str
@@ -3062,6 +3094,11 @@ class VhdlPrinter(Printer):
     ) -> tuple[WLS, CODE]:
         return self._print_fp_signs(absolute=True, **kwargs)
 
+    def print_AbsNeg_floating_point_real(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
+        return self._print_fp_signs(negate_real=True, absneg=pe, **kwargs)
+
     def print_Negation_floating_point_complex(
         self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
@@ -3091,6 +3128,7 @@ class VhdlPrinter(Printer):
         negate_imag: bool = False,
         absolute: bool = False,
         copy_sign: bool = False,
+        absneg: "ProcessingElement | None" = None,
         **kwargs,
     ) -> tuple[WLS, CODE]:
         """Change IEEE sign bits without changing NaN payloads or magnitudes."""
@@ -3119,6 +3157,9 @@ class VhdlPrinter(Printer):
             if absolute or copy_sign:
                 sign = "'0'" if absolute else f"fp_sign_word({self.bits - 1})"
                 value = f"{sign} & {operand}({self.bits - 2} downto 0)"
+            if absneg is not None:
+                flip = self._absneg_flip(absneg, f"{operand}({self.bits - 1})")
+                value = f"{value} when {flip} else {operand}"
             common.write(code, 1, f"{result} <= {value};")
             components.append(self._dt.scalar_from_bits(result))
         self._write_value_result(declarations, code, components)

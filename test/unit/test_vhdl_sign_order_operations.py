@@ -5,6 +5,7 @@ from itertools import product
 import pytest
 
 from b_asic import (
+    AbsNeg,
     Absolute,
     Comparator,
     ComplexConjugate,
@@ -26,6 +27,62 @@ from test.unit.test_vhdl_floating_point_comparisons import floating_value
 
 OPERATIONS = [Negation, ComplexConjugate, CopySign, Absolute, Min, Max, Comparator]
 BINARY = {CopySign, Min, Max, Comparator}
+
+
+@pytest.mark.vhdl
+@pytest.mark.parametrize("kind", ["fixed", "float", "integer"])
+def test_shared_absneg(tmp_path, kind):
+    floating = kind == "float"
+    integer = kind == "integer"
+    dt = (
+        DataType((4, 3), num_repr=NumRepresentation.FLOATING_POINT)
+        if floating
+        else DataType((4, 4))
+    )
+    printer = VhdlPrinter(dt=dt, integer_bits=8)
+    x = Input(signal_type=SignalType.INTEGER if integer else SignalType.ALGORITHM)
+    processes = []
+    for i, mode in enumerate(("neg", "abs", "negabs")):
+        op = AbsNeg(mode, x, latency=0, execution_time=1)
+        op.graph_id = f"absneg{i}"
+        processes.append(OperatorProcess(i, op))
+    pe = ProcessingElement(ProcessCollection(processes, 4), entity_name="dut")
+    code = (
+        printer.print_ProcessingElement_integer(pe)
+        if integer
+        else printer.print_ProcessingElement(pe)
+    )
+    (tmp_path / "dut.vhdl").write_text(code)
+    checks = []
+    for raw in (0, 3, 128, 253):
+        magnitude = raw & 127 if floating else abs(raw if raw < 128 else raw - 256)
+        negative = raw ^ 128 if floating else -raw
+        negabs = magnitude | 128 if floating else -magnitude
+        for i, expected in enumerate((negative, magnitude, negabs)):
+            checks.append(
+                f'a <= b"{raw:08b}"; cnt <= b"{i:02b}"; wait for 1 ns; '
+                f'assert y = b"{expected & 255:08b}" severity failure;'
+            )
+    simulate(
+        tmp_path,
+        ["dut.vhdl"],
+        f"""library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+entity tb is end;
+architecture sim of tb is
+    signal cnt : unsigned(1 downto 0);
+    signal a, y : {"std_logic_vector" if floating else "signed"}(7 downto 0);
+begin
+    dut : entity work.dut port map ('0', '1', cnt, a, y);
+    process begin
+        {chr(10).join(checks)}
+        report "PASS";
+        wait;
+    end process;
+end;
+""",
+    )
 
 
 def fixed_result(cls, a, b):
