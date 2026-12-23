@@ -23,6 +23,28 @@ def entity(
     *,
     control_reset: bool = False,
 ) -> None:
+    """
+    Write the VHDL entity for a scheduled processing element.
+
+    Parameters
+    ----------
+    f : TextIO
+        Destination for the entity declaration.
+    pe : :class:`~b_asic.architecture.ProcessingElement`
+        Processing element containing the scheduled operator processes.
+    dt : _VhdlDataType
+        Data format used to derive the operand and result port types.
+    controls : iterable of Control, optional
+        Dynamic controls driven by the enclosing architecture. Local controls
+        and constants do not need input ports.
+    control_reset : bool, default: False
+        Include a synchronous reset input for registered local controls.
+
+    Raises
+    ------
+    ValueError
+        If the collection contains a process other than an operator process.
+    """
     if not all(isinstance(process, OperatorProcess) for process in pe.collection):
         raise ValueError(
             "HDL can only be generated for ProcessCollection of OperatorProcesses"
@@ -43,7 +65,25 @@ def ports(
     *,
     control_reset: bool = False,
 ) -> list[str]:
-    """Build the ordered port declarations shared by a PE entity and its component."""
+    """
+    Build matching port lists for the PE entity and its component declaration.
+
+    Parameters
+    ----------
+    pe : :class:`~b_asic.architecture.ProcessingElement`
+        Processing element defining the schedule, operands and interfaces.
+    dt : _VhdlDataType
+        Data format used to derive each port type.
+    control_ports : iterable of tuple of str
+        Name and VHDL type of each externally driven control, in port order.
+    control_reset : bool, default: False
+        Append a reset input for registered local controls.
+
+    Returns
+    -------
+    list of str
+        Ordered VHDL port declarations, including any external memory interfaces.
+    """
     declarations = [
         "clk : in std_logic",
         "en : in std_logic",
@@ -83,6 +123,41 @@ def architecture(
     compress_control_columns: bool = True,
     control_reset: bool = False,
 ) -> None:
+    """
+    Write the PE architecture around an arithmetic core.
+
+    All dynamic local controls share one schedule-indexed ROM.
+
+    Parameters
+    ----------
+    f : TextIO
+        Destination for the architecture.
+    pe : :class:`~b_asic.architecture.ProcessingElement`
+        Processing element whose schedule determines the control ROM contents.
+    dt : _VhdlDataType
+        Data format used for operands, results and inferred controls.
+    core_code : tuple of str
+        VHDL declarations and concurrent statements for the arithmetic core.
+    register_split : tuple of int
+        Number of pipeline stages before and after the core, respectively.
+    control_cycle : dict of str to int, optional
+        Consumption cycle of each inferred control relative to the operation
+        start. Unspecified controls use the input pipeline depth.
+    pipeline_control_signals : bool, default: False
+        Register inferred controls and address their ROMs one cycle early.
+    external_control : bool, default: False
+        Receive dynamic arithmetic controls through input ports. Memory I/O
+        controls are always generated locally.
+    controls : sequence of Control, optional
+        Scheduled binary fields with their VHDL types and register timing.
+        If omitted, infer local arithmetic controls from the PE. An empty
+        sequence suppresses inference. Static fields become constants.
+    compress_control_columns : bool, default: True
+        Remove constant bits and reuse compatible bit columns in the local ROM.
+    control_reset : bool, default: False
+        Reset registered local controls to the word for the first cycle.
+        The entity must expose the corresponding reset port.
+    """
     common.write(f, 0, f"architecture rtl of {pe.entity_name} is", end="\n\n")
     n_in, n_out = register_split
     if controls is None and not external_control:
@@ -120,6 +195,7 @@ def _declarative_region_common(
     n_in: int,
     n_out: int,
 ) -> None:
+    """Declare typed core operands and the input and output pipeline registers."""
     input_types = [dt.for_port(pe, port) for port in range(pe.input_count)]
     output_types = (
         [dt.for_port(pe, port, output=True) for port in range(pe.output_count)]
@@ -154,6 +230,7 @@ def _declarative_region_common(
 def _statement_region_common(
     f: TextIO, pe: "ProcessingElement", n_in: int, n_out: int
 ) -> None:
+    """Connect the core to the PE ports, advancing pipeline stages only on enable."""
     # Generate pipeline registers
     if n_in > 0 or n_out > 0:
         common.synchronous_process_prologue(f)

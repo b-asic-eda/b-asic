@@ -112,6 +112,7 @@ def architecture(
     pipeline_control_signals: bool = False,
     external_control: bool = False,
     controls=(),
+    share_memory_control: bool | None = None,
     compress_control_columns: bool = True,
     control_reset: bool = False,
 ) -> None:
@@ -138,6 +139,10 @@ def architecture(
         If True, use std_logic_vector for data signals. If False, use dt.type_str.
     pipeline_control_signals : bool, default: False
         If True, register the control signals.
+    share_memory_control : bool, optional
+        Combine RAM addresses, write enables and forwarding selectors in one
+        local control table instead of separate ROMs. By default, use a table
+        when controls are supplied. External controls are already decoded.
     compress_control_columns : bool
         Share compatible columns in the local control ROM.
     control_reset : bool, default: False
@@ -164,17 +169,21 @@ def architecture(
     )  # Next power-of-two
 
     common.write(f, 0, f"architecture rtl of {memory.entity_name} is", end="\n\n")
-    control.local_constants(f, controls)
-    local_table = (
-        control.LocalControlTable(
-            controls, memory.schedule_time, compress=compress_control_columns
-        )
-        if controls and not external_control
-        else None
+    scheduled = controls or control.memory_controls(
+        memory,
+        {"output_sync": output_sync, "pipeline_mem_control": pipeline_control_signals},
     )
-    if local_table is not None:
+    if share_memory_control is None:
+        share_memory_control = bool(controls)
+    decoded_control = external_control or share_memory_control
+    if decoded_control:
+        control.local_constants(f, scheduled)
+    local_table = None
+    if share_memory_control and not external_control:
+        local_table = control.LocalControlTable(
+            scheduled, schedule_time, compress=compress_control_columns
+        )
         local_table.declarations(f)
-    decoded_control = external_control or local_table is not None
 
     #
     # Architecture declarative region begin
@@ -249,10 +258,6 @@ def architecture(
 
     ports = memory.port_assignment
     single_port = memory.input_count == memory.output_count == 1
-    scheduled = controls or control.memory_controls(
-        memory,
-        {"output_sync": output_sync, "pipeline_mem_control": pipeline_control_signals},
-    )
     forward_controls = [
         item for item in scheduled if item.port.startswith("ctrl_forward")
     ]

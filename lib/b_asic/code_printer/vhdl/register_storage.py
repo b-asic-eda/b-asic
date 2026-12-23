@@ -67,6 +67,7 @@ def architecture(
     controls=(),
     compress_control_columns: bool = True,
     control_reset: bool = False,
+    share_memory_control: bool | None = None,
 ) -> None:
     """
     Generate architecture for register-based storage.
@@ -93,14 +94,20 @@ def architecture(
     pipeline_back_edge_mux : bool, default: False
         If True, register the back-edge multiplexer select signal, decoding it
         one clock cycle earlier to compensate for the added register stage.
+    external_control : bool, default: False
+        Receive decoded selectors from the enclosing architecture instead of
+        generating local control, regardless of ``share_memory_control``.
+    controls : sequence, optional
+        Scheduled binary selector fields. If omitted, derive the fields needed
+        for shared control from the memory assignment and mux pipeline settings.
     compress_control_columns : bool
         Share compatible columns in the local control ROM.
     control_reset : bool, default: False
         Reset the registered local control word when the schedule restarts.
-    controls : sequence
-        Control ports supplied by the enclosing architecture.
-    external_control : bool, default: False
-        Receive control signals from the enclosing architecture or generate them locally.
+    share_memory_control : bool, optional
+        Combine back-edge and output mux selectors in one local control ROM.
+        If False, decode each selector directly from the schedule counter.
+        By default, share control only when controls are supplied.
     """
     schedule_time = len(forward_backward_table)
 
@@ -121,17 +128,24 @@ def architecture(
     #
     # Write architecture header
     common.write(f, 0, f"architecture rtl of {memory.entity_name} is", end="\n\n")
-    control.local_constants(f, controls)
-    local_table = (
-        control.LocalControlTable(
-            controls, memory.schedule_time, compress=compress_control_columns
+    if share_memory_control is None:
+        share_memory_control = bool(controls)
+    decoded_control = external_control or share_memory_control
+    local_table = None
+    if decoded_control:
+        scheduled = controls or control.memory_controls(
+            memory,
+            {
+                "pipeline_back_edge_mux": pipeline_back_edge_mux,
+                "pipeline_output_mux": pipeline_output_mux,
+            },
         )
-        if controls and not external_control
-        else None
-    )
-    if local_table is not None:
-        local_table.declarations(f)
-    decoded_control = external_control or local_table is not None
+        control.local_constants(f, scheduled)
+        if not external_control:
+            local_table = control.LocalControlTable(
+                scheduled, schedule_time, compress=compress_control_columns
+            )
+            local_table.declarations(f)
 
     needs_counter = not decoded_control and (bool(back_edge_table) or has_output_mux)
     if needs_counter:
