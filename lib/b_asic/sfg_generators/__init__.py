@@ -29,6 +29,7 @@ from .matrix_decomposition import (
     eigenvalue_decomposition,
     ldlt_decomposition,
     qr_decomposition,
+    singular_value_decomposition,
 )
 from .matrix_inversion import (
     Leaf,
@@ -105,6 +106,7 @@ __all__ = [
     "schur_matrix_inverse",
     "sequential_kalman_filter",
     "shell_sort",
+    "singular_value_decomposition",
     "state_feedback_controller",
     "steady_state_kalman_filter",
     "strassen_matrix_multiplication",
