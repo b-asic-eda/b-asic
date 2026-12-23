@@ -67,6 +67,34 @@ the unit is centralized. If an exact match is shared across units, a single
 The optional ``"*"`` entry sets the default for unlisted units (otherwise
 ``True``).
 
+Choose how to search for don't-care merges with ``control_compression_strategy``:
+
+* ``"greedy"`` (default) visits columns in generation order. It tries a direct
+  match before an inverted match and never revisits a placement.
+* ``"heuristic"`` also tries first-fit with the most specified columns first,
+  breaking ties by the zero and one masks. It keeps the original packing on
+  ties. Both passes are deterministic for the same input.
+* ``"hybrid"`` starts with the heuristic and uses CP-SAT to search for a
+  narrower packing, choosing the stored column and polarity together. It
+  keeps the heuristic if no improvement is found.
+
+With fully centralized control and one schedule counter, a single search
+packs all PE, memory and interconnect mux controls together. With unfolded
+memory, PE controls use one ROM and memory and mux controls use a second.
+Each local ROM in a distributed design is packed separately. All searches
+respect the per-unit settings above.
+
+By default, ``control_compression_time_limit=None`` lets the hybrid search
+run without a time limit. A positive value limits the search in seconds per
+ROM, including model construction. With a time limit, the result can vary
+and need not be optimal. Use ``0`` to keep just the heuristic. For example::
+
+    printer.print(
+        centralize_control=True,
+        control_compression_strategy="hybrid",
+        control_compression_time_limit=0.25,
+    )
+
 To trace merges, call ``b_asic.logger.getLogger("DEBUG")`` before printing.
 Each merge reports the two control bits, the shared ROM column, the polarity
 and whether the match was exact or relied on don't-cares.

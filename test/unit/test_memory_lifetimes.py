@@ -394,11 +394,18 @@ def test_architecture_rejects_fractional_memory_period():
 @pytest.mark.parametrize("centralized", [False, True])
 @pytest.mark.parametrize("registered", [False, True])
 @pytest.mark.parametrize(
-    "compression",
-    [True, {"multipliers": False, "storage0": False}],
-    ids=["default", "mixed"],
+    ("compression", "strategy"),
+    [
+        (True, "greedy"),
+        ({"multipliers": False, "storage0": False}, "greedy"),
+        (True, "heuristic"),
+        (True, "hybrid"),
+    ],
+    ids=["default", "mixed", "heuristic", "hybrid"],
 )
-def test_unfolded_vhdl_roundtrip(tmp_path, centralized, registered, compression):
+def test_unfolded_vhdl_roundtrip(
+    tmp_path, centralized, registered, compression, strategy
+):
     from test.unit.test_multiport_codegen import simulate
 
     arch = unfolded_architecture()
@@ -408,6 +415,7 @@ def test_unfolded_vhdl_roundtrip(tmp_path, centralized, registered, compression)
         path=tmp_path,
         centralize_control=centralized,
         compress_control_columns=compression,
+        control_compression_strategy=strategy,
         pipeline_pe_control=registered,
         pipeline_mem_control=registered,
         multiplexer_control_registered=registered,

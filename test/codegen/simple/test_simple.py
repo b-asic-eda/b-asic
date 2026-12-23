@@ -183,14 +183,81 @@ def test_inverse_columns_share_storage_across_timing_domains():
     )
 
 
-def test_exact_control_columns():
+@pytest.mark.parametrize(
+    ("columns", "widths"),
+    [
+        # First-fit joins the first two, preventing both later matches.
+        (["010-", "01-0", "0110", "0101"], (3, 2, 2)),
+        # Both first-fit orders need three. Changing polarity allows two.
+        (["01---", "001--", "-010-", "--010", "-0-1-", "0-1--"], (3, 3, 2)),
+        # Pairwise inverted matches cannot all hold around an odd cycle.
+        (["01-", "-01", "1-0"], (2, 2, 2)),
+    ],
+)
+def test_control_compression_strategies(columns, widths):
+    controls = [
+        control.Control(str(i), str(i), "std_logic", 1, list(bits))
+        for i, bits in enumerate(columns)
+    ]
+    period = len(columns[0])
+    for strategy, width in zip(("greedy", "heuristic", "hybrid"), widths, strict=True):
+        packed = control.compress_columns(controls, period, "", strategy=strategy)
+        assert len(packed.rows[0]) == width
+        # Check the emitted wiring, without requiring a particular optimal solution.
+        wires = {}
+        for index in range(width):
+            bits = "".join(row[-1 - index] for row in packed.rows)
+            wires[f"control_word({index})"] = bits
+            wires[f"(not control_word({index}))"] = bits.translate(
+                str.maketrans("01", "10")
+            )
+        for item in controls:
+            (wire,) = packed.fields[item.name]
+            for expected, actual in zip(item.values, wires[wire], strict=True):
+                assert expected in ("-", actual)
+
+    heuristic = control.compress_columns(controls, period, "", strategy="heuristic")
+    assert heuristic == control.compress_columns(
+        controls, period, "", strategy="heuristic"
+    )
+    assert heuristic == control.compress_columns(
+        controls, period, "", strategy="hybrid", time_limit=0
+    )
+
+
+def test_hybrid_time_limit(monkeypatch):
+    from ortools.sat.python import cp_model
+
+    controls = [
+        control.Control(str(i), str(i), "std_logic", 1, list(bits))
+        for i, bits in enumerate(["01-", "-01", "1-0"])
+    ]
+    limits = []
+    solve = cp_model.CpSolver.solve
+
+    def record_limit(solver, model):
+        limits.append(solver.parameters.max_time_in_seconds)
+        return solve(solver, model)
+
+    monkeypatch.setattr(cp_model.CpSolver, "solve", record_limit)
+    control.compress_columns(controls, 3, "", strategy="hybrid")
+    control.compress_columns(controls, 3, "", strategy="hybrid", time_limit=None)
+    control.compress_columns(controls, 3, "", strategy="hybrid", time_limit=10)
+    control.compress_columns(controls, 3, "", strategy="hybrid", time_limit=0)
+    assert len(limits) == 3  # Zero skips the solver entirely.
+    assert limits[:2] == [float("inf"), float("inf")]
+    assert 0 < limits[2] <= 10
+
+
+@pytest.mark.parametrize("strategy", ["greedy", "heuristic", "hybrid"])
+def test_exact_control_columns(strategy):
     controls = [
         control.Control("a", "a", "std_logic", 1, list("01--")),
         control.Control("b", "b", "std_logic", 1, list("10--"), True),
         control.Control("c", "c", "std_logic", 1, list("0-10")),
     ]
-    shared = control.compress_columns(controls, 4, "")
-    exact = control.compress_columns(controls, 4, "", compress=False)
+    shared = control.compress_columns(controls, 4, "", strategy=strategy)
+    exact = control.compress_columns(controls, 4, "", compress=False, strategy=strategy)
     assert shared.rows == list("0110")
     assert exact.rows == ["00", "-1", "1-", "0-"]
     assert exact.fields["b"] == ["(not control_word_reg(0))"]
@@ -242,12 +309,15 @@ def test_control_column_merge_logging(caplog, mode):
 
 
 @pytest.mark.parametrize("duplicate", ["01--", "10--"])
-def test_mixed_columns_respect_exact_consumers(duplicate):
+@pytest.mark.parametrize("strategy", ["greedy", "heuristic", "hybrid"])
+def test_mixed_columns_respect_exact_consumers(duplicate, strategy):
     strict = control.Control("a", "a", "std_logic", 1, list("01--"), unit="a")
     shared = control.Control("b", "b", "std_logic", 1, list(duplicate), unit="b")
     fill = control.Control("c", "c", "std_logic", 1, list("0-10"), unit="b")
     for items in ([strict, shared, fill], [shared, fill, strict]):
-        packed = control.compress_columns(items, 4, "", compress={"a": False})
+        packed = control.compress_columns(
+            items, 4, "", compress={"a": False}, strategy=strategy
+        )
         assert packed.rows == [
             x + y for x, y in zip("0-10", items[0].values, strict=True)
         ]
@@ -266,6 +336,27 @@ def test_filled_column_reuses_exact_match():
     packed = control.compress_columns(controls, 4, "", compress={"mem": False})
     assert packed.rows == list("0110")
     assert all(field == ["control_word(0)"] for field in packed.fields.values())
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("control_compression_strategy", "unsupported"),
+        ("control_compression_time_limit", -1),
+        ("control_compression_time_limit", float("nan")),
+        ("control_compression_time_limit", True),
+    ],
+)
+def test_invalid_compression_options(arch_simple, key, value):
+    printer = VhdlPrinter(dt=DataType(7))
+    with pytest.raises(ValueError, match=key):
+        printer.print_Architecture(arch_simple, **{key: value})
+    with pytest.raises(ValueError, match=key):
+        printer.print_Memory(next(iter(arch_simple.memories)), **{key: value})
+    with pytest.raises(ValueError, match=key):
+        printer.print_ProcessingElement(
+            next(iter(arch_simple.processing_elements)), **{key: value}
+        )
 
 
 def test_per_unit_mux_compression(tmp_path, arch_simple):

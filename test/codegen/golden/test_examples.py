@@ -81,7 +81,8 @@ def test_complete_example(
     assert_golden(f"examples/{example}/{format_name}/{configuration}", tmp_path)
 
 
-def test_mixed_control_columns(tmp_path, assert_golden, arch_first_order_iir):
+@pytest.mark.parametrize("strategy", ["greedy", "heuristic", "hybrid"])
+def test_mixed_control_columns(tmp_path, assert_golden, arch_first_order_iir, strategy):
     arch = _ordered_architecture(arch_first_order_iir, "RAM")
     # The identical adder selectors share without filling idle cycles.
     # The RAM can still merge a sparse write address with the multiplier.
@@ -90,6 +91,7 @@ def test_mixed_control_columns(tmp_path, assert_golden, arch_first_order_iir):
         centralize_control=True,
         pipeline_control=True,
         compress_control_columns={"adder": False},
+        control_compression_strategy=strategy,
     )
     (tmp_path / "first_order_iir.vhdl").write_text(code, encoding="utf-8")
     assert_golden("control/mixed_central", tmp_path)

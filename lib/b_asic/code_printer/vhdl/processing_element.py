@@ -122,6 +122,8 @@ def architecture(
     controls: Sequence[control.Control] | None = None,
     compress_control_columns: control.CompressionOption = True,
     control_reset: bool = False,
+    control_compression_strategy: control.CompressionStrategy = "greedy",
+    control_compression_time_limit: float | None = None,
 ) -> None:
     """
     Write the PE architecture around an arithmetic core.
@@ -155,6 +157,10 @@ def architecture(
     compress_control_columns : bool or dict, default: True
         Allow merging across different don't-care positions. Identical and
         complementary columns always share. A dict selects by entity name.
+    control_compression_strategy : {"greedy", "heuristic", "hybrid"}, default: "greedy"
+        Search strategy for merging don't-care columns.
+    control_compression_time_limit : float or None, default: None
+        Seconds per ROM for the hybrid solver, or None for no time limit.
     control_reset : bool, default: False
         Reset registered local controls to the word for the first cycle.
         The entity must expose the corresponding reset port.
@@ -172,6 +178,8 @@ def architecture(
         io_controls if external_control else all_controls,
         pe.schedule_time,
         compress=control.compression_for(compress_control_columns, pe.entity_name),
+        strategy=control_compression_strategy,
+        time_limit=control_compression_time_limit,
     )
     local_table.declarations(f)
     common.write(f, 1, "-- Pipeline, operand, and control signals")
