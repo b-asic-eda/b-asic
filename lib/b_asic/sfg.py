@@ -166,6 +166,8 @@ class SFG(AbstractOperation):
         name: Name = Name(""),
         input_sources: Sequence[SignalSourceProvider | None] | None = None,
         probes: "Probe | Sequence[Probe] | None" = None,
+        *,
+        _take_ownership: bool = False,
     ) -> None:
         if isinstance(inputs, Input):
             inputs = [inputs]
@@ -196,6 +198,21 @@ class SFG(AbstractOperation):
         self._original_input_signals_to_indices = {}
         self._original_output_signals_to_indices = {}
         self._precedence_list = []
+
+        if _take_ownership:
+            # Generators can hand over a fresh, fully connected graph. Index
+            # it in place instead of constructing a second copy of every node.
+            if (
+                input_signals is not None
+                or output_signals is not None
+                or probes is not None
+            ):
+                raise ValueError("Taking ownership requires operation interfaces only")
+            self._input_operations = list(inputs) if inputs is not None else []
+            self._output_operations = list(outputs) if outputs is not None else []
+            self._refresh_components()
+            self._finalize_construction()
+            return
 
         # Setup input signals.
         if input_signals is not None:
@@ -345,6 +362,9 @@ class SFG(AbstractOperation):
                 if probe not in self._original_components_to_new:
                     self._add_operation_connected_tree_copy(probe)
 
+        self._finalize_construction()
+
+    def _finalize_construction(self) -> None:
         for operation in self.operations:
             operation._signal_type_parent = self
         self.validate_signal_types()
@@ -481,6 +501,32 @@ class SFG(AbstractOperation):
                 "Output index out of range (expected"
                 f" 0-{self.output_count - 1}, got {index})"
             )
+        return self._evaluate_output_indices(
+            (index,), input_values, results, delays, prefix
+        )[0]
+
+    def evaluate_outputs(
+        self,
+        input_values: Sequence[Num],
+        results: MutableResultMap | None = None,
+        delays: MutableDelayMap | None = None,
+        prefix: str = "",
+    ) -> Sequence[Num]:
+        """Evaluate all outputs in one iteration, sharing intermediate results."""
+        if not self.output_count:
+            return []
+        return self._evaluate_output_indices(
+            range(self.output_count), input_values, results, delays, prefix
+        )
+
+    def _evaluate_output_indices(
+        self,
+        indices: Sequence[int],
+        input_values: Sequence[Num],
+        results: MutableResultMap | None,
+        delays: MutableDelayMap | None,
+        prefix: str,
+    ) -> list[Num]:
         if len(input_values) != self.input_count:
             raise ValueError(
                 "Wrong number of inputs supplied to SFG for evaluation"
@@ -500,13 +546,16 @@ class SFG(AbstractOperation):
             op.value = arg
 
         deferred_delays = []
-        value = self._evaluate_source(
-            self._output_operations[index].input(0).signals[0].source,
-            results,
-            delays,
-            prefix,
-            deferred_delays,
-        )
+        values = [
+            self._evaluate_source(
+                self._output_operations[index].input(0).signals[0].source,
+                results,
+                delays,
+                prefix,
+                deferred_delays,
+            )
+            for index in indices
+        ]
         # Observe before advancing delay states, using the same cached values
         # as ordinary outputs. Probes may be the only consumers of a branch.
         from b_asic.utility_operations import Probe  # noqa: PLC0415
@@ -533,8 +582,9 @@ class SFG(AbstractOperation):
                     new_deferred_delays,
                 )
             deferred_delays = new_deferred_delays
-        results[self.key(index, prefix)] = value
-        return value
+        for index, value in zip(indices, values, strict=True):
+            results[self.key(index, prefix)] = value
+        return values
 
     def connect_external_signals_to_components(self) -> bool:
         """
