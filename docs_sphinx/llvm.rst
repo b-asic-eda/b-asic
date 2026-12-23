@@ -250,7 +250,10 @@ unless you supply its values. Inferred array I/O uses the ``"memory"`` interface
 
 LLVM erases C pointer lengths. The inferred pointer extent covers the observed
 constant element accesses, including holes; it does not recover unused trailing
-elements of the original declaration. Read/write pointer arrays default to
+elements of the original declaration. Nested global arrays retain their shape.
+When typed pointer accesses describe consistent, complete array blocks, inference
+also preserves those dimensions. Otherwise the inferred pointer is flat.
+Read/write pointer arrays default to
 inout, so their contents are supplied anew each iteration. They do not become
 persistent state automatically. Different pointers/globals are assumed disjoint,
 as with explicit array mappings.
@@ -268,7 +271,8 @@ Pointer syntax does not specify whether an algorithm's arrays belong in a
 memory or on ordinary SFG ports. For example, the same FFT can use either
 interface. Supply an ``arrays`` mapping to any of the import helpers to make
 the interpretation explicit. Keys are LLVM argument names; prefix global
-symbols with ``@``. Array sizes count scalar elements, not bytes.
+symbols with ``@``. Specify a flat ``size`` or a multidimensional ``shape``.
+Both count scalar elements, not bytes.
 
 Consider a two-point FFT butterfly operating in place:
 
@@ -344,8 +348,8 @@ Thus the graph models the computed transform, not a bus trace of every access.
 Untouched output locations are not overwritten. C functions with array outputs
 can return ``void``.
 
-All indices must resolve to constant addresses after optimization. Nested arrays
-are flattened in row-major order. Clang's constant byte-offset GEPs are accepted
+All indices must resolve to constant addresses after optimization.
+Clang's constant byte-offset GEPs are accepted
 when they land on whole elements. Set ``element_type="double"`` for arrays of
 LLVM doubles; it defaults to ``"float"``. The importer validates access widths
 and bounds against the configured size. Values still use B-ASIC's generic data
@@ -358,6 +362,55 @@ names for overlapping buffers. Dynamic addresses, partial-element accesses,
 pointer reinterpretation to other element widths, volatile/atomic accesses,
 and overlapping copies between different starting addresses are unsupported.
 Local scratch allocations must be promoted to SSA values during normalization.
+
+Multidimensional arrays
+~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``shape`` to describe a dense matrix or higher-dimensional array. For
+example, a 4-by-8 matrix of doubles has 32 scalar elements. In row-major
+order (the default), the last index varies fastest. In column-major order,
+the first index varies fastest:
+
+.. code-block:: python
+
+    from b_asic import LLVMArray
+
+    rows = LLVMArray("input", shape=(4, 8), element_type="double")
+    columns = LLVMArray(
+        "input", shape=(4, 8), element_type="double", layout="column-major",
+    )
+    assert rows.size == columns.size == 32
+    assert rows.flat_index(1, 2) == 10
+    assert columns.flat_index(1, 2) == 9
+    assert columns.coordinates(9) == (1, 2)
+
+Pass either description in the usual ``arrays`` mapping, for example
+``arrays={"a": columns}``. Port names, constants and delays use logical
+coordinates such as ``a[1][2]``. Both memory and stream ports remain ordered
+by physical address. For the column-major example, the first three input
+ports are ``a[0][0]``, ``a[1][0]`` and ``a[2][0]``.
+
+The compiler has already encoded the physical offsets in the LLVM IR.
+``layout`` describes that storage; it does not transpose the kernel or
+rewrite pointer arithmetic. A column-major 4-by-8 matrix may therefore
+appear in LLVM as ``[8 x [4 x double]]`` or simply as a pointer. Inference
+uses LLVM's row-major nesting. Supply an explicit shape and layout to
+recover source-level dimensions when the compiler reverses or erases them.
+
+For constants and persistent state, nested ``initial_values`` must match
+the logical shape. A flat sequence is already in physical address order:
+
+.. code-block:: python
+
+    table = LLVMArray(
+        "constant", shape=(2, 3), layout="column-major",
+        initial_values=[[1, 2, 3], [4, 5, 6]],
+    )
+    assert table.initial_values == (1, 4, 2, 5, 3, 6)
+
+The analysis report retains shape and layout in ``report.arrays``.
+Sparse ``indices`` remain physical addresses; use ``coordinates`` to convert
+them back to logical indices.
 
 Block copies and fills
 ~~~~~~~~~~~~~~~~~~~~~~
