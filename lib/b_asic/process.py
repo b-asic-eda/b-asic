@@ -256,12 +256,16 @@ class MemoryProcess(Process):
 
         Plain memory variables without operation ports use the algorithm type.
         """
+        port = self._signal_type_port
+        return port.signal_type if port is not None else SignalType.ALGORITHM
+
+    @property
+    def _signal_type_port(self) -> OutputPort | None:
+        """Return the producer for type inference, or None for plain storage."""
         if type(self) is MemoryProcess:
-            return SignalType.ALGORITHM
+            return None
         port = self.root_write_port
-        return (
-            port.signal_type if isinstance(port, OutputPort) else SignalType.ALGORITHM
-        )
+        return port if isinstance(port, OutputPort) else None
 
     @property
     def root_write_port(self) -> "OutputPort":

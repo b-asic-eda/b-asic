@@ -23,7 +23,7 @@ from pulp import (
 
 import b_asic.logger
 from b_asic._cp_utils import _solve_cp_problem
-from b_asic._ilp_utils import _solve_ilp_problem
+from b_asic._ilp_utils import _ILPInfeasibleError, _solve_ilp_problem
 from b_asic._memory_ports import _memory_access_groups, _MemoryAssignment
 from b_asic.architecture import Memory, ProcessingElement
 from b_asic.operation import Operation
@@ -608,10 +608,18 @@ def _ilp_coloring(
     max_mems: int,
     solver: LpSolver | None = None,
 ) -> tuple[dict, dict]:
-    pe_exclusion_graphs = {
-        op_type_name: group.exclusion_graph_from_execution_time()
-        for op_type_name, group in op_groups.items()
-    }
+    pe_exclusion_graphs = {}
+    for op_type_name, group in op_groups.items():
+        graph = group.exclusion_graph_from_execution_time()
+        # _create_pe_variables returns constants for a single PE. Check that
+        # fixed assignment here rather than adding constant constraints to PuLP.
+        if max_pes[op_type_name] == 1:
+            if graph.number_of_edges():
+                raise _ILPInfeasibleError(
+                    f"Conflicting operations cannot share a single {op_type_name} PE."
+                )
+        else:
+            pe_exclusion_graphs[op_type_name] = graph
 
     mem_graph_nodes = list(mem_exclusion_graph.nodes())
     mem_graph_edges = list(mem_exclusion_graph.edges())
@@ -623,11 +631,13 @@ def _ilp_coloring(
     # pe_x[i][node][color] - whether PE node "node" in exclusion graph "i" is given "color"
     # pe_c[i][color] - whether "color" is used in exclusion graph "i"
     pe_x, pe_c = _create_pe_variables(problem, op_groups, max_pes)
+    if not mem_graph_nodes and not pe_exclusion_graphs:
+        return pe_x, mem_x
 
     # Objective: minimize the total amount of colors used
     problem += lpSum(mem_c[color] for color in range(max_mems)) + lpSum(
         pe_c[op_type_name][color]
-        for op_type_name in pe_exclusion_graphs
+        for op_type_name in op_groups
         for color in range(max_pes[op_type_name])
     )
 
@@ -646,7 +656,7 @@ def _ilp_coloring(
     for node in mem_graph_nodes:
         for color in range(max_mems):
             problem += mem_x[node][color] <= mem_c[color]
-    max_clique = next(nx.find_cliques(mem_exclusion_graph))
+    max_clique = next(nx.find_cliques(mem_exclusion_graph), [])
     for color, node in enumerate(max_clique):
         mem_x[node][color].setInitialValue(1)
         mem_x[node][color].fixValue()

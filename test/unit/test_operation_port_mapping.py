@@ -280,6 +280,28 @@ def test_joint_mux_problem_uses_physical_pe_endpoints(stored):
             assert destination_port == 0
 
 
+def test_joint_ilp_single_pe_checks_mapped_ports_without_memory():
+    schedule = Mock()
+    schedule.get_memory_variables.return_value = ProcessCollection([], 8)
+    resources = {R2Butterfly.type_name(): 1}
+    first = OperatorProcess(0, mapped_butterfly())
+    schedule.get_operations.return_value = ProcessCollection(
+        [first, OperatorProcess(2, mapped_butterfly())], 8
+    )
+    pes, memories, _ = assign_processing_elements_and_memories(
+        schedule, resources=resources
+    )
+    assert len(pes) == 1
+    assert not memories
+
+    # The execution times do not overlap, but the physical ports do.
+    schedule.get_operations.return_value = ProcessCollection(
+        [first, OperatorProcess(1, mapped_butterfly())], 8
+    )
+    with pytest.raises(ValueError, match="cannot share a single r2bfly PE"):
+        assign_processing_elements_and_memories(schedule, resources=resources)
+
+
 def test_joint_mux_problem_contains_physical_port_conflicts():
     first, second = [OperatorProcess(t, mapped_butterfly()) for t in (0, 1)]
     type_name = R2Butterfly.type_name()
@@ -294,7 +316,14 @@ def test_joint_mux_problem_contains_physical_port_conflicts():
 
 @pytest.mark.parametrize(
     "strategy",
-    ["left_edge", "greedy_graph_color", "greedy_min_mux", "ilp_min_mux", "cp_min_mux"],
+    [
+        "left_edge",
+        "greedy_graph_color",
+        "ilp_graph_color",
+        "greedy_min_mux",
+        "ilp_min_mux",
+        "cp_min_mux",
+    ],
 )
 @pytest.mark.parametrize("stored", [False, True])
 def test_joint_assignment_preserves_shared_interfaces(strategy, stored):

@@ -486,6 +486,32 @@ class TestProcessCollectionPlainMemoryVariable:
         assert exclusion_graph.degree(p2) == 1
         assert exclusion_graph.degree(p3) == 3
 
+    @pytest.mark.parametrize("total_ports", [1, 2])
+    def test_wrapped_port_conflicts(self, total_ports):
+        a = PlainMemoryVariable(4, 0, {0: 2, 1: 7})
+        b = PlainMemoryVariable(0, 0, {0: 1})
+        c = PlainMemoryVariable(1, 0, {0: 2})
+        d = PlainMemoryVariable(5, 0, {0: 2})
+        collection = ProcessCollection([a, b, c, d], 5)
+        graph = collection.exclusion_graph_from_ports(1, 1, total_ports)
+        assert set(graph) == {a, b, c, d}
+        expected = {(a, b), (b, d)}  # shared read, shared write
+        if total_ports == 1:
+            expected.update({(a, c), (b, c)})
+        assert set(graph.edges) == expected
+
+    def test_wrapped_execution_conflicts(self):
+        a = PlainMemoryVariable(4, 0, {0: 2})
+        b = PlainMemoryVariable(0, 0, {0: 1})
+        c = PlainMemoryVariable(1, 0, {0: 3})
+        full = PlainMemoryVariable(2, 0, {0: 5})
+        empty = PlainMemoryVariable(4, 0, {0: 0})
+        graph = ProcessCollection(
+            [a, b, c, full, empty], 5
+        ).exclusion_graph_from_execution_time()
+        assert set(graph.edges) == {(a, b), (a, full), (b, full), (c, full)}
+        assert graph.degree(empty) == 0
+
     def test_processing_element_bound(self):
         a = PlainMemoryVariable(2, 0, {0: 1}, "cmul1.0")
         b = PlainMemoryVariable(4, 0, {0: 7}, "cmul4.0")

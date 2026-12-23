@@ -318,6 +318,17 @@ def test_resource_assignment_separates_types(strategy, ports):
     Architecture(pes, memories, direct_interconnects=direct)
 
 
+def test_memory_revalidates_disconnected_read_types():
+    source = Input(signal_type=SignalType.BOOLEAN)
+    destination = Output(signal_type=SignalType.INTEGER)
+    variable = MemoryVariable(0, source.output(0), {destination.input(0): 1})
+    # Boolean storage may drive an integer input, but not an algorithm input.
+    memory = Memory(ProcessCollection([variable], 4))
+    destination.signal_type = SignalType.ALGORITHM
+    with pytest.raises(TypeError, match="Memory read has incompatible signal types"):
+        memory.validate_signal_types()
+
+
 def test_manual_resources_reject_mixed_types():
     schedule = _typed_schedule()
     variables = schedule.get_memory_variables()

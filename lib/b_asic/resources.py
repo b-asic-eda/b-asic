@@ -913,29 +913,18 @@ class ProcessCollection:
         # Create new exclusion graph. Nodes are Processes
         exclusion_graph = self._signal_type_exclusion_graph()
         exclusion_graph.add_nodes_from(self._collection)
-        for node1 in exclusion_graph:
-            node1_stop_times = {
-                read_time % self.schedule_time for read_time in node1.read_times
-            }
-            node1_start_time = node1.start_time % self.schedule_time
-            if total_ports == 1 and node1.start_time in node1_stop_times:
+        # With one shared port, reads and writes compete in the same slot.
+        slots: defaultdict[tuple[int, bool], list[Process]] = defaultdict(list)
+        for process in exclusion_graph:
+            write = process.start_time % self.schedule_time
+            reads = {time % self.schedule_time for time in process.read_times}
+            if total_ports == 1 and write in reads:
                 raise ValueError("Cannot read and write in same cycle.")
-            for node2 in exclusion_graph:
-                if node1 == node2:
-                    continue
-                node2_stop_times = tuple(
-                    read_time % self.schedule_time for read_time in node2.read_times
-                )
-                node2_start_time = node2.start_time % self.schedule_time
-                if write_ports == 1 and node1_start_time == node2_start_time:
-                    exclusion_graph.add_edge(node1, node2)
-                if read_ports == 1 and node1_stop_times.intersection(node2_stop_times):
-                    exclusion_graph.add_edge(node1, node2)
-                if total_ports == 1 and (
-                    node1_start_time in node2_stop_times
-                    or node2_start_time in node1_stop_times
-                ):
-                    exclusion_graph.add_edge(node1, node2)
+            slots[write, total_ports == 2].append(process)
+            for read in reads:
+                slots[read, False].append(process)
+        for processes in slots.values():
+            exclusion_graph.add_edges_from(combinations(processes, 2))
         return exclusion_graph
 
     def exclusion_graph_from_execution_time(self) -> nx.Graph:
@@ -951,46 +940,16 @@ class ProcessCollection:
         exclusion_graph = nx.Graph()
         exclusion_graph.add_nodes_from(self._collection)
         exclusion_graph.add_edges_from(self._physical_port_exclusion_graph().edges())
-        for process1 in self._collection:
-            for process2 in self._collection:
-                if process1 == process2:
-                    continue
-                t1 = set(
-                    range(
-                        process1.start_time,
-                        min(
-                            process1.start_time + process1.execution_time,
-                            self._schedule_time,
-                        ),
-                    )
-                ).union(
-                    set(
-                        range(
-                            process1.start_time
-                            + process1.execution_time
-                            - self._schedule_time,
-                        )
-                    )
-                )
-                t2 = set(
-                    range(
-                        process2.start_time,
-                        min(
-                            process2.start_time + process2.execution_time,
-                            self._schedule_time,
-                        ),
-                    )
-                ).union(
-                    set(
-                        range(
-                            process2.start_time
-                            + process2.execution_time
-                            - self._schedule_time,
-                        )
-                    )
-                )
-                if t1.intersection(t2):
-                    exclusion_graph.add_edge(process1, process2)
+        occupied = {
+            process: {
+                (process.start_time + offset) % self.schedule_time
+                for offset in range(min(process.execution_time, self.schedule_time))
+            }
+            for process in exclusion_graph
+        }
+        for first, second in combinations(occupied, 2):
+            if not occupied[first].isdisjoint(occupied[second]):
+                exclusion_graph.add_edge(first, second)
         return exclusion_graph
 
     def _physical_port_exclusion_graph(self) -> nx.Graph:
@@ -1015,27 +974,35 @@ class ProcessCollection:
         from b_asic.comparison_operations import Comparison  # noqa: PLC0415
 
         graph = nx.Graph()
-        keys = {}
+        groups = defaultdict(list)
         operations = [
             process.operation
             for process in self
             if isinstance(process, OperatorProcess)
         ]
+        roots = {
+            process: process._signal_type_port
+            for process in self
+            if isinstance(process, MemoryProcess)
+        }
+        operations.extend(port.operation for port in roots.values() if port is not None)
         resolved = _resolve_signal_types(operations)
         for process in self:
             if isinstance(process, OperatorProcess):
                 operation = process.operation
-                keys[process] = (
+                signature = (
                     (Comparison,)
                     if isinstance(operation, Comparison)
                     else tuple(resolved[p] for p in operation.inputs),
                     tuple(resolved[p] for p in operation.outputs),
                 )
+                groups[signature].append(process)
             elif isinstance(process, MemoryProcess):
-                keys[process] = process.signal_type
-        for first, second in combinations(keys, 2):
-            if keys[first] != keys[second]:
-                graph.add_edge(first, second)
+                root = roots[process]
+                kind = resolved[root] if root is not None else SignalType.ALGORITHM
+                groups[kind].append(process)
+        for first, second in combinations(groups.values(), 2):
+            graph.add_edges_from(itertools.product(first, second))
         return graph
 
     def split_on_type_name(self) -> dict[TypeName, "ProcessCollection"]:
