@@ -54,6 +54,7 @@ class LLVMAnalysis:
 
     function_name: str
     functions: dict[str, str]
+    specialize: dict[str, bool | int | float]
     instructions: tuple[str, ...]
     basic_block_count: int
     inputs: tuple[LLVMPort, ...]
@@ -90,6 +91,13 @@ class LLVMAnalysis:
             f"Basic blocks: {self.basic_block_count}",
             f"Estimated graph size: ~{self.estimated_graph_size} operations",
         ]
+        if self.specialize:
+            lines.append(
+                "Specialized arguments: "
+                + ", ".join(
+                    f"{name}={value!r}" for name, value in self.specialize.items()
+                )
+            )
         for heading, groups in (
             ("Inputs", self.inputs),
             ("Outputs", self.outputs),
@@ -388,7 +396,7 @@ def _loop_hints(function, instructions, metadata):
             if arg in seen
         ]
         if args:
-            yield f"{reason} Exit condition depends on {', '.join(args)}; use a compile-time trip count."
+            yield f"{reason} Exit condition depends on {', '.join(args)}; use a compile-time trip count or bind scalar bounds with specialize."
         else:
             yield f"{reason} Check the trip count, early exits and LLVM unroll limits."
 
@@ -439,7 +447,7 @@ def _suggestions(function, instructions, diagnostics, metadata):
             yield "Integer arithmetic is limited to add and sub; specialize other integer calculations at compile time."
 
 
-def _report(function, plan, functions, explicit, llvm_version):
+def _report(function, plan, functions, explicit, llvm_version, specialize):
     metadata = _Metadata(function)
     instructions = [inst for block in plan.blocks for inst in block.instructions]
     locations = {
@@ -470,6 +478,7 @@ def _report(function, plan, functions, explicit, llvm_version):
     return LLVMAnalysis(
         function.name,
         functions,
+        dict(specialize or {}),
         tuple(str(inst).strip() for inst in instructions),
         len(plan.blocks),
         *ports,

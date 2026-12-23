@@ -7,7 +7,7 @@ import re
 import warnings
 from collections import deque
 from collections.abc import Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -48,6 +48,7 @@ from b_asic.llvm._memory import (
     _signed_index,
     _UnsupportedMemory,
 )
+from b_asic.llvm._specialization import _Bindings, _specialized_ir
 from b_asic.sfg import SFG
 from b_asic.signal_type import SignalType
 from b_asic.special_operations import Output
@@ -221,7 +222,7 @@ def _binding():
     return binding
 
 
-def _normalize(binding, module, function):
+def _normalize(binding, module, function, *, specialized, arrays):
     """Expose static assignments before planning memory."""
     name = function.name
     with (
@@ -237,19 +238,33 @@ def _normalize(binding, module, function):
             inline.run(module, builder)
             function = module.get_function(name)
         passes.add_sroa_pass()
-        passes.add_loop_simplify_pass()
-        passes.add_loop_unroll_pass()
         # Expose computed indices and byte counts before static routing.
         # Defer SCCP to the checked cleanup stage if it might round a cast
         # or replace a mapped global input/state with its LLVM initializer.
-        has_globals = any(module.global_variables)
-        if not any(
+        # During specialization LLVM may fold ordinary immutable globals,
+        # but an explicit mapping can override even a constant initializer.
+        protect_globals = any(
+            not specialized or "@" + value.name in arrays
+            for value in module.global_variables
+        )
+        can_propagate = not any(
             inst.opcode in {"fpext", "fptrunc"}
-            or (has_globals and inst.opcode == "load")
+            or (protect_globals and inst.opcode == "load")
             for block in function.blocks
             for inst in block.instructions
-        ):
+        )
+        if specialized:
+            # Resolve bound trip counts and remove untaken branches before
+            # unrolling, including paths that cannot be represented in an SFG.
+            if can_propagate:
+                passes.add_sccp_pass()
+            passes.add_simplify_cfg_pass()
+        passes.add_loop_simplify_pass()
+        passes.add_loop_unroll_pass()
+        if can_propagate:
             passes.add_sccp_pass()
+        if specialized:
+            passes.add_simplify_cfg_pass()
         passes.run(function, builder)
     module.verify()
     return function
@@ -274,6 +289,7 @@ def llvm_to_sfg(
     ir: str,
     function_name: str | None = None,
     *,
+    specialize: _Bindings | None = None,
     arrays: Mapping[str, LLVMArray] | None = None,
     infer_arrays: bool = False,
     source_map: dict[str, LLVMSourceLocation] | None = None,
@@ -287,6 +303,10 @@ def llvm_to_sfg(
         LLVM assembly text containing a statically expandable kernel.
     function_name : str, optional
         Exact LLVM symbol to import. Required if several definitions exist.
+    specialize : mapping of str to bool, int or float, optional
+        Bind scalar parameters by LLVM argument name before importer optimization.
+        Bound arguments do not become graph inputs. Use argN for an unnamed
+        argument at zero-based position N.
     arrays : mapping of str to LLVMArray, optional
         Interpret pointer arguments by name and globals by ``@name``. Input
         and output arrays can use memory or ordinary stream ports. State
@@ -343,14 +363,14 @@ def llvm_to_sfg(
     addresses, vector arithmetic, integer arrays, other integer arithmetic,
     other conversions and unsupported calls are rejected.
     """
-    with _prepare(ir, function_name, arrays, infer_arrays) as (
+    with _prepare(ir, function_name, arrays, infer_arrays, specialize) as (
         function,
         plan,
         signatures,
     ):
         if plan.issues:
             report = _report(
-                function, plan, signatures, arrays or {}, _reader_version()
+                function, plan, signatures, arrays or {}, _reader_version(), specialize
             )
             for issue in report.diagnostics:
                 warnings.warn(
@@ -368,23 +388,26 @@ def analyze_llvm(
     ir: str,
     function_name: str | None = None,
     *,
+    specialize: _Bindings | None = None,
     arrays: Mapping[str, LLVMArray] | None = None,
     infer_arrays: bool = False,
 ) -> LLVMAnalysis:
     """
     Inspect the import plan without expanding it into an SFG.
 
-    Uses the same selection, normalization and array options as :func:`llvm_to_sfg`.
+    Uses the same specialization, normalization and array options as :func:`llvm_to_sfg`.
     Unsupported constructs are reported instead of warning or raising.
     Invalid IR, ambiguous function selection and invalid configuration still
     raise exceptions. The result holds no references to the LLVM module.
     """
-    with _prepare(ir, function_name, arrays, infer_arrays) as (
+    with _prepare(ir, function_name, arrays, infer_arrays, specialize) as (
         function,
         plan,
         signatures,
     ):
-        return _report(function, plan, signatures, arrays or {}, _reader_version())
+        return _report(
+            function, plan, signatures, arrays or {}, _reader_version(), specialize
+        )
 
 
 def _signatures(module):
@@ -419,10 +442,13 @@ def _module(ir):
 
 
 @contextmanager
-def _prepare(ir, function_name, arrays, infer_arrays):
+def _prepare(ir, function_name, arrays, infer_arrays, specialize):
     """Keep the original or optimized module alive until its plan is consumed."""
     binding = _binding()
-    with _module(ir) as module:
+    if specialize is not None and not isinstance(specialize, Mapping):
+        raise TypeError("specialize must be a mapping of argument names to scalars.")
+    with ExitStack() as stack:
+        module = stack.enter_context(_module(ir))
         functions = [fn for fn in module.functions if not fn.is_declaration]
         signatures = _signatures(module)
         if function_name is None:
@@ -438,9 +464,19 @@ def _prepare(ir, function_name, arrays, infer_arrays):
                 raise ValueError(
                     f"No LLVM function definition named {function_name!r}. Available: {list(signatures)}."
                 )
-        function = _normalize(binding, module, function)
+        if specialize:
+            name = function.name
+            names = [arg.name for arg in function.arguments]
+            module = stack.enter_context(_module(_specialized_ir(function, specialize)))
+            function = next(fn for fn in module.functions if fn.name == name)
+            for arg, original in zip(function.arguments, names, strict=True):
+                arg.name = original
+        function = _normalize(
+            binding, module, function, specialized=bool(specialize), arrays=arrays or {}
+        )
         # Validate before DCE: unused invalid accesses must not disappear.
-        plan = _plan(function, arrays or {}, infer_arrays)
+        bound = frozenset(specialize or {})
+        plan = _plan(function, arrays or {}, infer_arrays, bound)
         if plan.issues:
             yield function, plan, signatures
             return
@@ -454,7 +490,7 @@ def _prepare(ir, function_name, arrays, infer_arrays):
             # fold casts with rounding, or rely on wrapping integer arithmetic.
             # Only use a cleanup that preserves the B-ASIC contract.
             if _sensitive_ops(function) == _sensitive_ops(candidate):
-                alternate = _plan(candidate, arrays or {}, infer_arrays)
+                alternate = _plan(candidate, arrays or {}, infer_arrays, bound)
                 if not alternate.issues:
                     yield candidate, alternate, signatures
                     return
@@ -483,7 +519,8 @@ class _Plan(NamedTuple):
 def _plan(
     function: "ValueRef",
     arrays: Mapping[str, LLVMArray],
-    infer_arrays: bool = False,
+    infer_arrays: bool,
+    bound: frozenset[str],
 ) -> "_Plan":
     """Validate the entire function before constructing any graph."""
     issues = []
@@ -503,7 +540,7 @@ def _plan(
         arrays = _infer_arrays(
             function, globals_, instructions, arrays, issues, infer_arrays=infer_arrays
         )
-    memory = _ArrayContext(function, globals_, arrays, issues)
+    memory = _ArrayContext(function, globals_, arrays, issues, bound=bound)
     issues.extend(
         f"Unsupported argument {argument}: expected float/double, integer, i1, or a configured array pointer."
         for argument in arguments
@@ -923,6 +960,7 @@ def llvm_file_to_sfg(
     path: str | os.PathLike[str],
     function_name: str | None = None,
     *,
+    specialize: _Bindings | None = None,
     arrays: Mapping[str, LLVMArray] | None = None,
     infer_arrays: bool = False,
     source_map: dict[str, LLVMSourceLocation] | None = None,
@@ -931,6 +969,7 @@ def llvm_file_to_sfg(
     return llvm_to_sfg(
         Path(path).read_text(encoding="utf-8"),
         function_name,
+        specialize=specialize,
         arrays=arrays,
         infer_arrays=infer_arrays,
         source_map=source_map,
