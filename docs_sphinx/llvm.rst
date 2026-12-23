@@ -44,12 +44,13 @@ Writing code that becomes a static SFG
 * Configure pointer arguments and mutable globals with ``LLVMArray`` or enable
   ``infer_arrays=True``. Keep their
   addresses constant after loop unrolling, and distinguish input/output buffers
-  from persistent state. Local temporary arrays are useful when optimization
-  can eliminate their allocations and accesses.
+  from persistent state. Fixed-size local temporaries need no configuration.
+  Initialize each element before reading it and keep its address inside the
+  kernel (see :ref:`llvm-local-allocations`).
 * Small helper functions must inline. Avoid recursion depending on runtime
   values and external calls. ``sqrtf`` and ``fabsf`` can work when Clang lowers
   them to the supported LLVM intrinsics; inspect the IR if a call remains.
-* Keep device/file I/O, assertions that survive optimization, allocation, and other side
+* Keep device/file I/O, assertions that survive optimization, heap allocation, and other side
   effects outside the imported function. Use ``extra_args`` for include paths
   and compile-time definitions, e.g. ``["-Iinclude", "-DCOUNT=4"]``. These paths
   are relative to the Python process's current working directory.
@@ -361,7 +362,48 @@ Clang. An in-place algorithm should use one ``inout`` array rather than two
 names for overlapping buffers. Dynamic addresses, partial-element accesses,
 pointer reinterpretation to other element widths, volatile/atomic accesses,
 and overlapping copies between different starting addresses are unsupported.
-Local scratch allocations must be promoted to SSA values during normalization.
+
+.. _llvm-local-allocations:
+
+Local allocations
+~~~~~~~~~~~~~~~~~
+
+A local array can hold intermediate results without adding graph ports or
+delays. For example, each call below computes two values, replaces one, and
+returns their sum:
+
+.. code-block:: c
+
+    float kernel(float x, float y, int replace) {
+        float tmp[2];
+        tmp[0] = x + y;
+        tmp[1] = x - y;
+        if (replace)
+            tmp[1] = y;
+        return tmp[0] + tmp[1];
+    }
+
+The last store to each element supplies the next load. Here the two possible
+values of ``tmp[1]`` merge through a selector. Removing the first assignment
+to ``tmp[1]`` would leave it undefined when ``replace`` is zero. Every element
+read must be initialized on **every incoming path**. Unused elements need
+not be written. For a value that must survive until the next invocation,
+use persistent state instead (for example, a C ``static`` variable).
+
+LLVM often promotes these temporaries to SSA values. For remaining ``alloca``
+instructions, B-ASIC tracks the elements as internal signals. It accepts
+fixed-size scalars, fixed vectors and dense nested arrays of ``float``,
+``double``, ``i8``, ``i16``, ``i32`` or ``i64``, as well as scalar and array
+``i1`` values. Packed boolean vectors and arrays of padded vectors are not
+supported as local storage. The allocation count and addresses must resolve
+at compile time. Use ``specialize`` for a count supplied as a scalar parameter.
+
+Constant-index ``getelementptr``, loads, stores and whole-element
+``llvm.memcpy`` and ``llvm.memset`` transfers use the same address and type
+checks as external arrays. A copy reads its source at the point of the call.
+Whole-object ``llvm.lifetime.start`` and ``llvm.lifetime.end`` markers delimit
+storage reuse; a new lifetime starts uninitialized. Do not return or store a
+local pointer, pass it to an uninlined helper, or use volatile or atomic accesses.
 
 Multidimensional arrays
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -764,7 +806,10 @@ Omit ``function_name`` only when the module contains exactly one function
 definition; declarations of intrinsics or external functions do not count.
 All entry points use the same normalization pipeline. It requests inlining of
 ``alwaysinline`` helpers, promotion of local storage (SROA), loop simplification
-and unrolling. The importer validates this form before dead-code removal.
+and unrolling. A second SROA pass can remove allocations whose indices became
+constant during unrolling and propagation. For local allocations the importer
+also checks an unpromoted form, since promotion can hide uninitialized reads.
+The importer validates the result before dead-code removal.
 It then tries constant propagation, instruction combining, control-flow
 simplification, dead-code elimination and switch lowering. If cleanup changes
 memory accesses, precision casts or integer arithmetic, or introduces unsupported
@@ -807,7 +852,10 @@ building an SFG:
 
 The report keeps the original LLVM signatures and lists bound arguments
 in ``specialize``. It groups the remaining scalar and array ports, persistent state (``state``) and
-fixed storage (``constants``) separately. Each group has a ``count`` of scalar
+fixed storage (``constants``) and remaining local temporaries (``locals``)
+separately. Locals are not included in ``arrays`` or ``inferred_arrays``, and
+their storage does not add operations to the graph size estimate.
+Each group has a ``count`` of scalar
 elements; ``indices`` identifies sparse writes, state or coefficient accesses.
 ``arrays`` contains the effective configuration,
 including explicit overrides, while ``inferred_arrays`` contains only inferred

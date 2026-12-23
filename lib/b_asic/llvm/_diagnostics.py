@@ -27,7 +27,7 @@ class LLVMSourceLocation:
 
 @dataclass(frozen=True)
 class LLVMPort:
-    """One group of scalar ports, delays or constant elements."""
+    """One group of scalar ports, delays, constants or local signals."""
 
     name: str
     type: str
@@ -63,6 +63,7 @@ class LLVMAnalysis:
     outputs: tuple[LLVMPort, ...]
     state: tuple[LLVMPort, ...]
     constants: tuple[LLVMPort, ...]
+    locals: tuple[LLVMPort, ...]
     arrays: dict[str, LLVMArray]
     inferred_arrays: dict[str, LLVMArray]
     diagnostics: tuple[LLVMDiagnostic, ...]
@@ -105,6 +106,7 @@ class LLVMAnalysis:
             ("Outputs", self.outputs),
             ("Persistent state", self.state),
             ("Constants", self.constants),
+            ("Local temporaries", self.locals),
         ):
             if groups:
                 lines.append(f"\n{heading}:")
@@ -319,7 +321,7 @@ def _estimate(instructions, memory, ports):
     for inst in instructions:
         opcode = inst.opcode
         handler = INSTRUCTIONS.get(opcode)
-        if (handler and handler.wiring) or opcode in {"getelementptr", "load"}:
+        if (handler and handler.wiring) or opcode == "load" or inst in memory.lifetimes:
             continue
         if opcode == "call" and inst in memory.accesses:
             size += int(memory.accesses[inst].fill is not None)
@@ -399,6 +401,18 @@ def _loop_hints(function, instructions, metadata):
 
 def _suggestions(function, instructions, diagnostics, metadata):
     for issue in diagnostics:
+        if issue.message.startswith("Local temporary"):
+            yield "Initialize each local element on every incoming path before reading it."
+            continue
+        if issue.message.startswith("Local pointer"):
+            yield "Keep local addresses inside the kernel; inline helpers and pass values instead of pointers."
+            continue
+        if issue.opcode == "alloca":
+            yield "Use a fixed-size local scalar, vector or dense array; specialize variable allocation counts."
+            continue
+        if "lifetime" in issue.message:
+            yield "Access the whole local object within its lifetime and initialize it after each lifetime start."
+            continue
         if "Cyclic control flow" in issue.message:
             yield from _loop_hints(function, instructions, metadata)
         elif "pointer" in issue.message.lower() or "Cannot infer" in issue.message:
@@ -418,8 +432,8 @@ def _suggestions(function, instructions, diagnostics, metadata):
                 yield "Use nonvolatile, constant-length transfers of whole elements with matching array types."
             else:
                 yield "Inline helper functions or replace external calls with supported LLVM intrinsics."
-        elif issue.opcode in {"alloca", "load", "store"}:
-            yield "Promote local storage and use constant addresses with matching element types and array roles."
+        elif issue.opcode in {"load", "store"}:
+            yield "Use constant addresses with matching element types and array roles."
         elif issue.opcode in {
             "fptosi",
             "fptoui",
@@ -478,6 +492,15 @@ def _report(function, plan, functions, explicit, llvm_version, specialize):
         tuple(str(inst).strip() for inst in instructions),
         len(plan.blocks),
         *ports,
+        tuple(
+            LLVMPort(
+                name,
+                local.element_type + "".join(f"[{dim}]" for dim in local.shape),
+                "internal signals",
+                local.size,
+            )
+            for name, local in plan.memory.locals.items()
+        ),
         arrays,
         {name: arr for name, arr in arrays.items() if name not in explicit},
         tuple(diagnostics),

@@ -9,6 +9,7 @@ from b_asic.llvm._memory import (
     _GLOBAL_HEADER,
     LLVMArray,
     _access_type,
+    _allocation,
     _ArrayContext,
     _memory_intrinsic,
     _shape,
@@ -120,7 +121,14 @@ def _infer_arrays(function, globals_, instructions, explicit, issues, *, infer_a
 
     for inst in instructions:
         operands = list(inst.operands)
-        if inst.opcode == "getelementptr":
+        if inst.opcode == "alloca":
+            try:
+                name, local = _allocation(inst, layout)
+            except _UnsupportedMemory:
+                continue
+            origins[inst] = name
+            types[name] = {local.element_type}
+        elif inst.opcode == "getelementptr":
             name = origin(operands[0])
             if name is not None:
                 origins[inst] = name
@@ -184,6 +192,7 @@ def _infer_arrays(function, globals_, instructions, explicit, issues, *, infer_a
     accesses = {}
     for inst in instructions:
         if inst.opcode not in {
+            "alloca",
             "getelementptr",
             "load",
             "store",
@@ -198,6 +207,8 @@ def _infer_arrays(function, globals_, instructions, explicit, issues, *, infer_a
             access = probe.accesses[inst]
             for kind, addresses in enumerate((access.reads, access.writes)):
                 for name, index in addresses:
+                    if name in probe.locals:
+                        continue
                     groups = accesses.setdefault(name, (set(), set()))
                     groups[kind].add(index)
 

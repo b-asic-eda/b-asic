@@ -197,7 +197,7 @@ def _build(function, plan, source_map):
 
     def merged_state(incoming):
         # Inout/state values missing from a predecessor retain their initial value.
-        # Partially initialized output-only values cannot be loaded until a later
+        # Partially initialized locals and outputs cannot be loaded until a later
         # store defines them on every path (validated before building the graph).
         addresses = set().union(*(state.keys() for _, state in incoming))
         return {
@@ -211,7 +211,7 @@ def _build(function, plan, source_map):
                 ]
             )
             for address in sorted(addresses)
-            if memory.arrays[address[0]].role != "output"
+            if memory.storage[address[0]].role not in {"output", "local"}
             or all(address in state for _, state in incoming)
         }
 

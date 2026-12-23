@@ -165,6 +165,10 @@ class _UnsupportedMemory(ValueError):
     """An access cannot be given static array semantics."""
 
 
+class _UnresolvedAddress(_UnsupportedMemory):
+    """Promotion of a spilled pointer or index may resolve this access."""
+
+
 # llvmlite's is_constant describes the address, not the storage it points to.
 _GLOBAL_HEADER = re.compile(
     r'(@(?:"(?:[^"\\]|\\.)*"|[-a-zA-Z$._0-9]+))\s*=\s*.*?\b(global|constant)\s+'
@@ -181,6 +185,20 @@ def _memory_intrinsic(inst):
     return match[1] if match else None
 
 
+def _lifetime_intrinsic(inst):
+    if inst.opcode != "call":
+        return None
+    callee = list(inst.operands)[-1]
+    if callee.value_kind.name == "function":
+        match = re.fullmatch(r"llvm\.lifetime\.(start|end)\.p0", callee.name)
+        if match:
+            return match[1]
+    return None
+
+
+_WIDTHS = {"float": 4, "double": 8, "i1": 1, "i8": 1, "i16": 2, "i32": 4, "i64": 8}
+
+
 def _access_type(typ, layout):
     """Return the scalar type and width of a contiguous load/store."""
     if typ.type_kind.name == "vector":
@@ -193,7 +211,8 @@ def _access_type(typ, layout):
         if typ.type_kind.name == "vector":
             element = str(next(iter(typ.elements)))
             if (
-                element in {"float", "double"}
+                element in _WIDTHS
+                and element != "i1"
                 and _vector_stride(str(typ), element, layout) == typ.element_count
             ):
                 return element, count * typ.element_count
@@ -208,7 +227,7 @@ type _Address = tuple[str, int]
 class _Access:
     reads: tuple[_Address, ...] = ()
     writes: tuple[_Address, ...] = ()
-    fill: float | None = None
+    fill: float | int | None = None
 
 
 def _signed_index(value: "ValueRef") -> int:
@@ -229,7 +248,7 @@ def _vector_stride(vector, element, layout):
         binding.create_target_data(layout) as data,
     ):
         typ = next(module.global_variables).global_value_type
-        return data.get_abi_size(typ) // (4 if element == "float" else 8)
+        return data.get_abi_size(typ) // _WIDTHS[element]
 
 
 def _shape(type_text: str, layout: str) -> tuple[list[int], str]:
@@ -238,14 +257,57 @@ def _shape(type_text: str, layout: str) -> tuple[list[int], str]:
     while match := re.fullmatch(r"\[(\d+) x (.*)\]", type_text):
         dimensions.append(int(match[1]))
         type_text = match[2]
-    if match := re.fullmatch(r"<(\d+) x (float|double)>", type_text):
+    if match := re.fullmatch(r"<(\d+) x (float|double|i8|i16|i32|i64)>", type_text):
         lanes, element = int(match[1]), match[2]
         if dimensions and _vector_stride(type_text, element, layout) != lanes:
             raise _UnsupportedMemory("Arrays of padded vectors are unsupported.")
         return [*dimensions, lanes], element
-    if type_text not in {"float", "double", "i8"}:
+    if type_text not in _WIDTHS:
         raise _UnsupportedMemory(f"Unsupported array element type: {type_text}.")
     return dimensions, type_text
+
+
+@dataclass(frozen=True)
+class _Local:
+    """A fixed-size, invocation-local object, never an array interface."""
+
+    shape: tuple[int, ...]
+    element_type: str
+    role = "local"
+
+    @property
+    def size(self):
+        return math.prod(self.shape)
+
+    def coordinates(self, index):
+        indices = []
+        for extent in reversed(self.shape):
+            index, coordinate = divmod(index, extent)
+            indices.append(coordinate)
+        return tuple(reversed(indices))
+
+
+def _allocation(inst, layout):
+    # Opaque pointer results don't expose the allocated type via ValueRef.
+    match = re.match(r"\s*(%.*) = alloca ([^,]+)", str(inst))
+    count = next(iter(inst.operands))
+    if not match or str(inst.type) != "ptr":
+        raise _UnsupportedMemory("Unsupported local allocation or address space.")
+    if count.value_kind.name != "constant_int" or _signed_index(count) <= 0:
+        raise _UnsupportedMemory(
+            "Local allocation size must be a positive compile-time constant."
+        )
+    shape, element = _shape(match[2], layout)
+    if count.get_constant_value() != 1:
+        if (
+            match[2].startswith("<")
+            and _vector_stride(match[2], element, layout) != shape[0]
+        ):
+            raise _UnsupportedMemory("Arrays of padded vectors are unsupported.")
+        shape.insert(0, count.get_constant_value())
+    if not all(shape):
+        raise _UnsupportedMemory("Local allocation dimensions must be positive.")
+    return match[1], _Local(tuple(shape), element)
 
 
 class _ArrayContext:
@@ -261,6 +323,11 @@ class _ArrayContext:
         bound: frozenset[str] = frozenset(),
     ) -> None:
         self.arrays = arrays
+        self.locals: dict[str, _Local] = {}
+        self.storage: dict[str, LLVMArray | _Local] = dict(arrays)
+        self.lifetimes: dict[ValueRef, tuple[str, str]] = {}
+        self.invalid_local = False
+        self.unresolved_locals: set[str] = set()
         self.layout = function.module.data_layout
         self.issues = issues
         self.arguments = list(function.arguments)
@@ -328,14 +395,14 @@ class _ArrayContext:
 
     def element_name(self, name: str, index: int) -> str:
         """Use logical coordinates for labels, never for pointer arithmetic."""
-        return name + "".join(f"[{i}]" for i in self.arrays[name].coordinates(index))
+        return name + "".join(f"[{i}]" for i in self.storage[name].coordinates(index))
 
     def _gep(
         self, base: tuple[str, int], type_text: str, indices: Sequence[int]
     ) -> tuple[str, int]:
         name, offset = base
         dimensions, element = _shape(type_text, self.layout)
-        if element not in {self.arrays[name].element_type, "i8"}:
+        if element not in {self.storage[name].element_type, "i8"}:
             raise _UnsupportedMemory("GEP changes the configured array element type.")
         if not indices or len(indices) > len(dimensions) + 1:
             raise _UnsupportedMemory("Unsupported GEP indexing depth.")
@@ -346,14 +413,19 @@ class _ArrayContext:
             index * math.prod(dimensions[level:]) for level, index in enumerate(indices)
         )
         if element == "i8":
-            width = 4 if self.arrays[name].element_type == "float" else 8
+            width = _WIDTHS[self.storage[name].element_type]
             if displacement % width:
+                kind = (
+                    "integer"
+                    if self.storage[name].element_type.startswith("i")
+                    else "floating-point"
+                )
                 raise _UnsupportedMemory(
-                    "Byte GEPs must address whole floating-point elements."
+                    f"Byte GEPs must address whole {kind} elements."
                 )
             displacement //= width
         offset += displacement
-        if not 0 <= offset <= self.arrays[name].size:
+        if not 0 <= offset <= self.storage[name].size:
             raise _UnsupportedMemory(
                 f"Array pointer {name}[{offset}] is outside its configured bounds."
             )
@@ -379,11 +451,11 @@ class _ArrayContext:
                         match[1],
                         [int(index[1]) for index in indices],
                     )
-        raise _UnsupportedMemory(f"Unconfigured or unsupported array pointer: {value}.")
+        raise _UnresolvedAddress(f"Unconfigured or unsupported array pointer: {value}.")
 
     def _range(self, pointer, count, *, write=False):
         name, start = self._pointer(pointer)
-        array = self.arrays[name]
+        array = self.storage[name]
         if start + count > array.size:
             raise _UnsupportedMemory(
                 f"Access to {name}[{start + count - 1}] is out of bounds."
@@ -405,8 +477,8 @@ class _ArrayContext:
         size = length.get_constant_value()
         if not size:
             return _Access()
-        element = self.arrays[self._pointer(dst)[0]].element_type
-        width = 4 if element == "float" else 8
+        element = self.storage[self._pointer(dst)[0]].element_type
+        width = _WIDTHS[element]
         count, remainder = divmod(size, width)
         if remainder:
             raise _UnsupportedMemory("Memory length must cover whole elements.")
@@ -415,9 +487,14 @@ class _ArrayContext:
             if src.value_kind.name != "constant_int":
                 raise _UnsupportedMemory("memset requires a constant fill byte.")
             pattern = bytes([src.get_constant_value()]) * width
-            fill = struct.unpack("f" if width == 4 else "d", pattern)[0]
+            if element == "i1":
+                fill = bool(pattern[0] & 1)
+            elif element.startswith("i"):
+                fill = int.from_bytes(pattern, signed=True)
+            else:
+                fill = struct.unpack("f" if width == 4 else "d", pattern)[0]
             return _Access(writes=writes, fill=fill)
-        if self.arrays[self._pointer(src)[0]].element_type != element:
+        if self.storage[self._pointer(src)[0]].element_type != element:
             raise _UnsupportedMemory("memcpy requires matching element types.")
         reads = self._range(src, count)
         if reads != writes and set(reads).intersection(writes):
@@ -425,9 +502,36 @@ class _ArrayContext:
         return _Access(reads, writes)
 
     def plan(self, inst: "ValueRef") -> None:
-        """Record a validated constant-address GEP, load, or store."""
+        """Record a validated static allocation, address or access."""
         operands = list(inst.operands)
+        if inst.opcode == "alloca":
+            if operands[0].value_kind.name == "argument" or (
+                operands[0].value_kind.name == "constant_int"
+                and _signed_index(operands[0]) <= 0
+            ):
+                self.invalid_local = True
+            name, local = _allocation(inst, self.layout)
+            if name in self.storage:
+                raise _UnsupportedMemory(f"Ambiguous local storage name {name}.")
+            self.locals[name] = self.storage[name] = local
+            self.pointers[inst] = (name, 0)
+            return
         if inst.opcode == "call":
+            if event := _lifetime_intrinsic(inst):
+                # LLVM 22 dropped the leading byte count.
+                name, offset = self._pointer(operands[-2])
+                if name not in self.locals or offset or len(operands) not in {2, 3}:
+                    raise _UnsupportedMemory(
+                        "Lifetime markers require a whole local allocation."
+                    )
+                local = self.locals[name]
+                if len(operands) == 3 and _signed_index(operands[0]) not in {
+                    -1,
+                    local.size * _WIDTHS[local.element_type],
+                }:
+                    raise _UnsupportedMemory("Partial local lifetimes are unsupported.")
+                self.lifetimes[inst] = (name, event)
+                return
             access = self._transfer(inst, operands)
             self.accesses[inst] = access
             self.written.update(access.writes)
@@ -435,7 +539,9 @@ class _ArrayContext:
         if inst.opcode == "getelementptr":
             indices = operands[1:]
             if any(index.value_kind.name != "constant_int" for index in indices):
-                raise _UnsupportedMemory(
+                # An induction variable stored on the stack may itself need
+                # promotion before its indexing loop can be unrolled.
+                raise _UnresolvedAddress(
                     "Array addresses must be compile-time constants."
                 )
             match = re.search(
@@ -456,7 +562,7 @@ class _ArrayContext:
         store = inst.opcode == "store"
         pointer = operands[1] if store else operands[0]
         name, _ = self._pointer(pointer)
-        array = self.arrays[name]
+        array = self.storage[name]
         value_type, count = _access_type(
             operands[0].type if store else inst.type, self.layout
         )
@@ -464,12 +570,18 @@ class _ArrayContext:
             raise _UnsupportedMemory(
                 f"Access type {value_type} does not match {name}'s {array.element_type} elements."
             )
+        if (
+            value_type == "i1"
+            and (operands[0].type if store else inst.type).type_kind.name == "vector"
+        ):
+            raise _UnsupportedMemory("Packed boolean vector accesses are unsupported.")
         addresses = self._range(pointer, count, write=store)
         if store:
             if not _composite(operands[0].type) and operands[0].value_kind.name not in {
                 "argument",
                 "instruction",
                 "constant_fp",
+                "constant_int",
             }:
                 raise _UnsupportedMemory(f"Unsupported stored value: {operands[0]}.")
             self.written.update(addresses)
@@ -477,44 +589,100 @@ class _ArrayContext:
         else:
             self.accesses[inst] = _Access(reads=addresses)
 
+    def check_local_uses(self, inst, operands):
+        """Only direct, statically resolvable uses of a local pointer are safe."""
+        if not self.locals or inst.opcode in {"load", "getelementptr"}:
+            return
+        if inst.opcode == "store":
+            operands = operands[:1]
+        if _memory_intrinsic(inst) or _lifetime_intrinsic(inst):
+            return
+        for operand in operands:
+            if operand in self.pointers:
+                name, _ = self.pointers[operand]
+                if name in self.locals:
+                    raise _UnsupportedMemory(
+                        f"Local pointer {name} escapes or has an unsupported use."
+                    )
+
+    def reset_local(self, inst):
+        """Discard signals at a lifetime boundary."""
+        name, _ = self.lifetimes[inst]
+        self.current = {
+            key: value for key, value in self.current.items() if key[0] != name
+        }
+
     def validate_paths(
         self,
         blocks: Sequence["ValueRef"],
         successors: Mapping["ValueRef", Sequence["ValueRef"]],
         issue_instructions: dict[int, "ValueRef"],
     ) -> None:
-        """Prove output loads and final values are initialized on every CFG path."""
+        """Prove reads and required outputs are initialized on every CFG path."""
         predecessors = {block: [] for block in blocks}
         for block, targets in successors.items():
             for target in targets:
                 predecessors[target].append(block)
         initialized = {}
+        live = {}
+        initially_live = self.locals.keys() - {
+            name for name, event in self.lifetimes.values() if event == "start"
+        }
         exits = []
         for block in blocks:
-            incoming = [initialized.get(pred, set()) for pred in predecessors[block]]
+            # A back edge means that this form still needs loop unrolling.
+            # Do not mistake its unknown predecessor state for a missing store.
+            if any(pred not in initialized for pred in predecessors[block]):
+                continue
+            incoming = [initialized[pred] for pred in predecessors[block]]
             written = set.intersection(*incoming) if incoming else set()
+            lifetimes = [live[pred] for pred in predecessors[block]]
+            active = (
+                set.intersection(*lifetimes) if lifetimes else initially_live.copy()
+            )
             for inst in block.instructions:
+                if inst in self.lifetimes:
+                    name, event = self.lifetimes[inst]
+                    written = {address for address in written if address[0] != name}
+                    if event == "start":
+                        active.add(name)
+                    else:
+                        active.discard(name)
+                    continue
                 if inst not in self.accesses:
                     continue
                 access = self.accesses[inst]
+                # Each side of a transfer addresses a single contiguous object.
+                touched = {side[0][0] for side in (access.reads, access.writes) if side}
+                outside = (touched & self.locals.keys()) - active
+                for name in sorted(outside):
+                    self.invalid_local = True
+                    issue_instructions[len(self.issues)] = inst
+                    self.issues.append(
+                        f"Local allocation {name} is accessed outside its lifetime."
+                    )
                 for address in access.reads:
-                    if (
-                        self.arrays[address[0]].role == "output"
-                        and address not in written
-                    ):
+                    if address[0] in outside or address[0] in self.unresolved_locals:
+                        continue
+                    role = self.storage[address[0]].role
+                    if role in {"local", "output"} and address not in written:
+                        if role == "local":
+                            self.invalid_local = True
                         issue_instructions[len(self.issues)] = inst
+                        kind = "Local temporary" if role == "local" else "Output array"
                         self.issues.append(
-                            f"Output array {self.element_name(*address)} is read before it is "
+                            f"{kind} {self.element_name(*address)} is read before it is "
                             "written on every incoming path."
                         )
                 written.update(access.writes)
             initialized[block] = written
+            live[block] = active
             if list(block.instructions)[-1].opcode == "ret":
                 exits.append(written)
         required = {
             address
             for address in self.written
-            if self.arrays[address[0]].role == "output"
+            if self.storage[address[0]].role == "output"
         }
         for address in sorted(required):
             if any(address not in written for written in exits):
@@ -601,14 +769,20 @@ class _ArrayContext:
         """Snapshot all sources before committing a static block assignment."""
         access = self.accesses[inst]
         if access.fill is not None:
-            values = (Constant(access.fill),) * len(access.writes)
+            if isinstance(access.fill, bool):
+                source = Constant(access.fill, signal_type=SignalType.BOOLEAN)
+            elif isinstance(access.fill, int):
+                source = Constant(access.fill, signal_type=SignalType.INTEGER)
+            else:
+                source = Constant(access.fill)
+            values = (source,) * len(access.writes)
         elif value is None:
             values = tuple(self._read(address) for address in access.reads)
         else:
             values = _leaves(value)
         for address, item in zip(access.writes, values, strict=True):
             self.current[address] = item
-            if self.arrays[address[0]].role == "state":
+            if self.storage[address[0]].role == "state":
                 self._delay(address)
 
     def outputs(self) -> list[Output]:

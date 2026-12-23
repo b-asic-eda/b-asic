@@ -19,7 +19,12 @@ from b_asic.llvm._instructions import (
     _supported_type,
 )
 from b_asic.llvm._lowering import _build
-from b_asic.llvm._memory import LLVMArray, _ArrayContext, _memory_intrinsic
+from b_asic.llvm._memory import (
+    LLVMArray,
+    _ArrayContext,
+    _lifetime_intrinsic,
+    _memory_intrinsic,
+)
 from b_asic.llvm._specialization import _Bindings, _specialized_ir
 from b_asic.sfg import SFG
 
@@ -100,22 +105,32 @@ def _binding():
     return binding
 
 
-def _normalize(binding, module, function, *, specialized, arrays):
-    """Expose static assignments before planning memory."""
+def _inline(binding, module, function):
     name = function.name
+    if not name:
+        return function
     with (
         binding.create_pipeline_tuning_options(speed_level=3) as options,
         binding.create_pass_builder(None, options) as builder,
         binding.create_new_module_pass_manager() as inline,
+    ):
+        # Keep even internal alwaysinline entry points available for import.
+        function.linkage = "external"
+        inline.add_always_inliner_pass()
+        inline.run(module, builder)
+        return module.get_function(name)
+
+
+def _normalize(binding, function, *, specialized, arrays, promote=True):
+    """Expose static assignments before planning memory."""
+    module = function.module
+    with (
+        binding.create_pipeline_tuning_options(speed_level=3) as options,
+        binding.create_pass_builder(None, options) as builder,
         binding.create_new_function_pass_manager() as passes,
     ):
-        if name:
-            # Keep even internal alwaysinline entry points available for import.
-            function.linkage = "external"
-            inline.add_always_inliner_pass()
-            inline.run(module, builder)
-            function = module.get_function(name)
-        passes.add_sroa_pass()
+        if promote:
+            passes.add_sroa_pass()
         # Expose computed indices and byte counts before static routing.
         # Defer SCCP to the checked cleanup stage if it might round a cast
         # or replace a mapped global input/state with its LLVM initializer.
@@ -143,9 +158,11 @@ def _normalize(binding, module, function, *, specialized, arrays):
             passes.add_sccp_pass()
         if specialized:
             passes.add_simplify_cfg_pass()
+        if promote:
+            # Unrolling and propagation may have made every index constant.
+            passes.add_sroa_pass()
         passes.run(function, builder)
     module.verify()
-    return function
 
 
 def _simplify(binding, function):
@@ -239,8 +256,10 @@ def llvm_to_sfg(
     Array values are merged across acyclic branches. Unwritten
     inout/state branches retain their input/previous value. Output-only elements
     must be initialized on every path before a load or return.
+    Fixed-size nonescaping local allocations are internal signals. Each
+    loaded element must be written on every incoming path in its lifetime.
     LLVM normalization runs before validation. Remaining cycles, dynamic
-    addresses, scalable vectors, integer arrays, other integer arithmetic,
+    addresses, scalable vectors, external integer arrays, other integer arithmetic,
     other conversions and unsupported calls are rejected.
     """
     with _prepare(ir, function_name, arrays, infer_arrays, specialize) as (
@@ -351,14 +370,39 @@ def _prepare(ir, function_name, arrays, infer_arrays, specialize):
             function = next(fn for fn in module.functions if fn.name == name)
             for arg, original in zip(function.arguments, names, strict=True):
                 arg.name = original
-        function = _normalize(
-            binding, module, function, specialized=bool(specialize), arrays=arrays or {}
-        )
-        # Validate before DCE: unused invalid accesses must not disappear.
+        function = _inline(binding, module, function)
+        arrays = arrays or {}
         bound = frozenset(specialize or {})
-        plan = _plan(function, arrays or {}, infer_arrays, bound)
+        native = None
+        if any(
+            inst.opcode == "alloca"
+            for block in function.blocks
+            for inst in block.instructions
+        ):
+            # Promotion can turn a partially initialized load into an arbitrary
+            # incoming value, or a valid block copy into unsupported bitcasts.
+            # Keep a checked, unpromoted form for both cases.
+            original = stack.enter_context(module.clone())
+            local_fn = next(fn for fn in original.functions if fn.name == function.name)
+            _normalize(
+                binding,
+                local_fn,
+                specialized=bool(specialize),
+                arrays=arrays,
+                promote=False,
+            )
+            native = _plan(local_fn, arrays, infer_arrays, bound)
+            if native.memory.invalid_local:
+                yield local_fn, native, signatures
+                return
+        _normalize(binding, function, specialized=bool(specialize), arrays=arrays)
+        # Validate before DCE: unused invalid accesses must not disappear.
+        plan = _plan(function, arrays, infer_arrays, bound)
         if plan.issues:
-            yield function, plan, signatures
+            if native is not None and not native.issues:
+                yield local_fn, native, signatures
+            else:
+                yield function, plan, signatures
             return
         with module.clone() as optimized:
             candidate = next(
@@ -384,6 +428,7 @@ def _sensitive_ops(function):
         for inst in block.instructions
         if ((handler := INSTRUCTIONS.get(inst.opcode)) and handler.sensitive)
         or _memory_intrinsic(inst)
+        or _lifetime_intrinsic(inst)
     ]
 
 
