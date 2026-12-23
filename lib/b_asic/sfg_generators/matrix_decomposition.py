@@ -1,17 +1,21 @@
 r"""
-Signal flow graph generators for Cholesky, LDLT, and QR decompositions.
+Signal flow graph generators for matrix decompositions.
 
-Cholesky and LDLT accept packed lower-triangular inputs for symmetric (real)
+Cholesky, LDLT and Jacobi accept packed lower-triangular inputs for symmetric (real)
 or Hermitian (complex/split) matrices, like the matrix inverse generators.
 QR accepts every entry of a general real or complex square matrix in row-major order.
-All generators use reciprocals and reciprocal square roots for normalization.
+Jacobi uses real arithmetic for both real and split Hermitian matrices.
 
 With memory interfaces, each output factor uses its own named memory, starting
 at address zero. Split components occupy consecutive real/imaginary addresses.
 """
 
+import math
+from numbers import Real
 from typing import Literal
 
+from b_asic.comparison_operations import GreaterThanOrEqual, Select
+from b_asic.core_operations import Absolute, Constant, CopySign, Hypot, Reciprocal
 from b_asic.sfg import SFG
 from b_asic.sfg_generators._matrix_arithmetic import _MatrixArithmetic
 
@@ -220,6 +224,236 @@ def qr_decomposition(
         outputs,
         f"{method.capitalize()} QR decomposition" if name is None else name,
     )
+
+
+def eigenvalue_decomposition(
+    N: int,
+    name: str | None = None,
+    *,
+    sweeps: int = 6,
+    eps_safe: float = 1e-30,
+    eigenvalues_only: bool = False,
+    double_with_addition: bool = False,
+    pe: Literal["addsub", "mads"] | None = None,
+    mem: bool = False,
+    data_type: Literal["real", "split"] = "real",
+    multiplication_method: Literal["four", "three", "threealt"] = "four",
+) -> SFG:
+    r"""
+    Generate a fixed-sweep cyclic Jacobi decomposition :math:`A \approx V D V^H`.
+
+    Parameters
+    ----------
+    N : int
+        Positive dimension of the real symmetric or complex Hermitian matrix.
+    name : str, optional
+        Graph name. Defaults to "Jacobi eigenvalue decomposition".
+    sweeps : int, default: 6
+        Positive number of unrolled sweeps. Each visits all pairs (p, q)
+        with p < q in lexicographic order, without early termination.
+    eps_safe : float, default: 1e-30
+        Positive finite absolute threshold. Pivots with magnitude strictly
+        below this value use the identity rotation. Choose a threshold
+        representable in the target arithmetic.
+    eigenvalues_only : bool, default: False
+        If True, omit eigenvector accumulation and output only the N real
+        eigenvalues. No "V" memory is used in this mode. For N=2, only
+        the first sweep is needed.
+    double_with_addition : bool, default: False
+        Double the guarded pivot magnitude using ``r + r`` instead of
+        constant multiplication by two. With ``pe="addsub"``, use AddSub.
+    pe : {"addsub", "mads", None}, optional
+        Select AddSub, multiply-add/subtract, or separate arithmetic operations.
+    mem : bool, default: False
+        Use the unnamed input memory and separate "D" and "V" output
+        memories. Addresses start at zero in each memory.
+    data_type : {"real", "split"}, default: "real"
+        Read the lower triangle in packed row order. Split mode interleaves
+        real and imaginary parts of each entry, ignoring imaginary diagonal
+        inputs. All operations and interface signals are real.
+    multiplication_method : {"four", "three", "threealt"}, default: "four"
+        Split complex product implementation for the sine terms in matrix
+        and eigenvector updates. Scaling by the real cosine is unaffected.
+
+    Returns
+    -------
+    SFG
+        N real eigenvalues ``D[i]`` in unsorted diagonal order, followed by
+        the optional eigenvector matrix ``V[i,j]`` in row-major order. Column j
+        corresponds to ``D[j]``. Only V is interleaved into ``_real`` and
+        ``_imag`` outputs in split mode, including its diagonal.
+    """
+    _validate_decomposition_arguments(N, pe)
+    if data_type not in ("real", "split"):
+        raise ValueError('data_type must be "real" or "split"')
+    if isinstance(sweeps, bool) or not isinstance(sweeps, int) or sweeps < 1:
+        raise ValueError("sweeps must be a positive integer")
+    if (
+        isinstance(eps_safe, bool)
+        or not isinstance(eps_safe, Real)
+        or not math.isfinite(eps_safe)
+        or eps_safe <= 0
+    ):
+        raise ValueError("eps_safe must be a positive finite real number")
+
+    a = _MatrixArithmetic(data_type, multiplication_method, pe)
+    real = _MatrixArithmetic("real", multiplication_method, pe)
+    matrix = [[a.input(i, j, mem) for j in range(i + 1)] for i in range(N)]
+    diagonal = [a.components(matrix[i][i])[0] for i in range(N)]
+    # Leave the identity implicit until each row's first rotation.
+    vectors = [] if eigenvalues_only else [[None] * N for _ in range(N)]
+    if N == 1 and not eigenvalues_only:
+        vectors[0][0] = a.constant(1)
+    # With no other pair to rotate, the pivot stays zero or below threshold.
+    if N == 2 and eigenvalues_only:
+        sweeps = 1
+    threshold = Constant(eps_safe)
+    for sweep in range(sweeps):
+        for p in range(N - 1):
+            for q in range(p + 1, N):
+                _jacobi_step(
+                    matrix,
+                    diagonal,
+                    vectors,
+                    p,
+                    q,
+                    threshold,
+                    a,
+                    real,
+                    last_sweep=sweep == sweeps - 1,
+                    double_with_addition=double_with_addition,
+                )
+        # Split expressions are lazy. Bound their construction depth to one
+        # sweep instead of recursively building the entire eigenvector history.
+        if data_type == "split":
+            for row in vectors:
+                for value in row:
+                    a.components(value)
+
+    outputs = [
+        real.output(i, i, value, mem, name=f"D[{i}]", address=i, memory_name="D")
+        for i, value in enumerate(diagonal)
+    ]
+    outputs.extend(
+        a.output(
+            i,
+            j,
+            value,
+            mem,
+            name=f"V[{i},{j}]",
+            address=i * N + j,
+            memory_name="V",
+            real_valued=False,
+        )
+        for i, row in enumerate(vectors)
+        for j, value in enumerate(row)
+    )
+    return a.graph(outputs, "Jacobi eigenvalue decomposition" if name is None else name)
+
+
+def _jacobi_step(
+    matrix,
+    diagonal,
+    vectors,
+    p,
+    q,
+    threshold,
+    a,
+    real,
+    *,
+    last_sweep,
+    double_with_addition,
+):
+    """Apply one plane rotation, storing only the lower triangle of A."""
+    # The stored pivot is A[q,p], so its phase gives the lower sine.
+    pivot = matrix[q][p]
+    re, im = a.components(pivot)
+    r = Absolute(re, real_valued=True) if im is None else Hypot(re, im)
+    active = GreaterThanOrEqual(r, threshold)
+    # Both Select branches execute. Keep the two denominators nonzero even
+    # for equal diagonals and a zero pivot, then set t=0 for skipped pairs.
+    safe_r = Select(active, r, Constant(1))
+    twice_r = _qr_addsub(real, safe_r, safe_r) if double_with_addition else 2 * safe_r
+    delta = _qr_addsub(real, diagonal[q], diagonal[p], False)
+    denominator = _qr_addsub(
+        real, Absolute(delta, real_valued=True), Hypot(delta, twice_r)
+    )
+    numerator = CopySign(twice_r, delta)
+    inv_denominator = Reciprocal(denominator, real_valued=True)
+    t = Select(active, _qr_mac(real, None, numerator, inv_denominator), Constant(0))
+    shift = _qr_mac(real, None, t, r)
+    diagonal[p] = _qr_addsub(real, diagonal[p], shift, False)
+    diagonal[q] = _qr_addsub(real, diagonal[q], shift)
+    # Later rotations in this row still read the cleared (or skipped) pivot.
+    # Only the last q of the final sweep retires column p completely.
+    retire_p = last_sweep and q == len(matrix) - 1
+    if not retire_p:
+        matrix[q][p] = a.from_components(
+            Select(active, Constant(0), re),
+            None if im is None else Select(active, Constant(0), im),
+        )
+
+    # The last pair only needs the tangent for the diagonal update.
+    if not vectors and last_sweep and p == len(matrix) - 2:
+        return
+
+    c = Reciprocal(Hypot(Constant(1), t), real_valued=True)
+    s_mag = _qr_mac(real, None, t, c)
+    # Keep the sign of a real pivot in the phase, not in the diagonal shift.
+    if im is None:
+        lower = upper = _qr_mac(real, None, s_mag, CopySign(Constant(1), re))
+    else:
+        inv_r = a.from_components(Reciprocal(safe_r, real_valued=True))
+        phase = _qr_mac(a, None, pivot, inv_r)
+        lower = _qr_mac(a, None, a.from_components(s_mag), phase)
+        upper = lower.negate_imaginary()
+    cosine = a.from_components(c)
+
+    def rotate_p(g, h, sine=lower):
+        return _qr_mac(a, _qr_mac(a, None, cosine, g), sine, h, False)
+
+    def rotate_q(g, h, sine=upper):
+        return _qr_mac(a, _qr_mac(a, None, cosine, h), sine, g)
+
+    # An untouched identity row contributes the rotation coefficients
+    # directly. Elsewhere None denotes a known zero, not a graph node.
+    for k, row in enumerate(vectors):
+        g, h = row[p], row[q]
+        if g is None and h is None:
+            if k == p:
+                row[p], row[q] = cosine, upper
+            elif k == q:
+                row[p], row[q] = -lower, cosine
+        elif g is None:
+            row[p] = _qr_mac(a, None, lower, h, False)
+            row[q] = _qr_mac(a, None, cosine, h)
+        elif h is None:
+            row[p] = _qr_mac(a, None, cosine, g)
+            row[q] = _qr_mac(a, None, upper, g)
+        else:
+            row[p], row[q] = rotate_p(g, h), rotate_q(g, h)
+
+    for row in matrix[q + 1 :]:
+        g, h = row[p], row[q]
+        row[p], row[q] = rotate_p(g, h), rotate_q(g, h)
+
+    # Above p both entries are reflected, so the two sine signs swap.
+    # These columns are already finished on the final sweep.
+    if not last_sweep:
+        for k in range(p):
+            g, h = matrix[p][k], matrix[q][k]
+            matrix[p][k] = rotate_p(g, h, upper)
+            matrix[q][k] = rotate_q(g, h, lower)
+
+    # Between p and q only the cross terms need the opposite imaginary sign.
+    for k in range(p + 1, q):
+        g, h = matrix[k][p], matrix[q][k]
+        cross_g, cross_h = g, h
+        if a.data_type == "split":
+            cross_g, cross_h = g.negate_imaginary(), h.negate_imaginary()
+        if not retire_p:
+            matrix[k][p] = rotate_p(g, cross_h)
+        matrix[q][k] = rotate_q(cross_g, h, lower)
 
 
 def _ldlt_decomposition(A, arithmetic, *, hermitian=True):
