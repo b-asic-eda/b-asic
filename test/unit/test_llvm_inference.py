@@ -151,21 +151,27 @@ define void @copy() {
 @pytest.mark.parametrize("initializer", ["undef", "poison"])
 def test_unknown_global_reset_is_not_guessed(initializer):
     with (
-        pytest.warns(LLVMImportWarning, match="Cannot infer state"),
+        pytest.warns(LLVMImportWarning) as caught,
         pytest.raises(UnsupportedLLVMError),
     ):
         llvm_to_sfg(
             f"@s = global float {initializer}\ndefine float @f() {{ %v = load float, ptr @s\nret float %v }}",
             infer_arrays=True,
         )
+    inference, validation = caught
+    assert "Cannot infer state" in str(inference.message)
+    assert "Unconfigured or unsupported array pointer: @s" in str(validation.message)
 
 
 def test_unused_pointer_needs_explicit_extent():
     with (
-        pytest.warns(LLVMImportWarning, match="Cannot infer"),
+        pytest.warns(LLVMImportWarning) as caught,
         pytest.raises(UnsupportedLLVMError),
     ):
         llvm_to_sfg("define float @f(ptr %unused) { ret float 0.0 }", infer_arrays=True)
+    inference, validation = caught
+    assert "Cannot infer" in str(inference.message)
+    assert "Unsupported argument ptr %unused" in str(validation.message)
 
 
 def test_inference_is_opt_in():
