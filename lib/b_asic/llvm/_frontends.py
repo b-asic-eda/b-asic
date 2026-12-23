@@ -7,10 +7,10 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from b_asic.llvm._diagnostics import LLVMSourceLocation
 from b_asic.llvm._importer import (
     LLVMImportWarning,
     _binding,
-    llvm_file_to_sfg,
     llvm_to_sfg,
 )
 from b_asic.llvm._memory import LLVMArray
@@ -28,6 +28,15 @@ def _run_compiler(command: list[str], compiler: str) -> str:
     return result.stdout
 
 
+def _save_ir(ir, destination, source):
+    if destination is None:
+        return
+    path = Path(destination)
+    if path.resolve() == source or (path.exists() and path.samefile(source)):
+        raise ValueError("save_ir must not overwrite the source file.")
+    path.write_text(ir, encoding="utf-8", newline="")
+
+
 def c_to_sfg(
     path: str | os.PathLike[str],
     function_name: str | None = None,
@@ -37,6 +46,8 @@ def c_to_sfg(
     extra_args: Sequence[str] = (),
     arrays: Mapping[str, LLVMArray] | None = None,
     infer_arrays: bool = False,
+    save_ir: str | os.PathLike[str] | None = None,
+    source_map: dict[str, LLVMSourceLocation] | None = None,
 ) -> SFG:
     """
     Compile a C or C++ file to optimized LLVM IR, then attempt SFG import.
@@ -59,6 +70,11 @@ def c_to_sfg(
         Array roles and interfaces, as for :func:`llvm_to_sfg`.
     infer_arrays : bool, default: False
         Infer unconfigured array I/O and global/static state, as for :func:`llvm_to_sfg`.
+
+    save_ir : path-like, optional
+        Save the compiler's textual LLVM IR before validation, even if import fails.
+    source_map : dict, optional
+        Fill with SFG operation IDs and available source locations.
 
     Returns
     -------
@@ -94,6 +110,7 @@ def c_to_sfg(
             "-x",
             language,
             "-std=c11" if language == "c" else "-std=c++17",
+            "-gline-tables-only",
             *extra_args,
             "-O3",
             "-S",
@@ -113,9 +130,15 @@ def c_to_sfg(
             str(path),
         ]
         _run_compiler(command, "Clang")
-        return llvm_file_to_sfg(
-            output, function_name, arrays=arrays, infer_arrays=infer_arrays
-        )
+        ir = output.read_bytes().decode("utf-8")
+    _save_ir(ir, save_ir, path)
+    return llvm_to_sfg(
+        ir,
+        function_name,
+        arrays=arrays,
+        infer_arrays=infer_arrays,
+        source_map=source_map,
+    )
 
 
 def cpp_to_sfg(
@@ -126,6 +149,8 @@ def cpp_to_sfg(
     extra_args: Sequence[str] = (),
     arrays: Mapping[str, LLVMArray] | None = None,
     infer_arrays: bool = False,
+    save_ir: str | os.PathLike[str] | None = None,
+    source_map: dict[str, LLVMSourceLocation] | None = None,
 ) -> SFG:
     """Compile C++ (including constexpr) using :func:`c_to_sfg` in C++ mode."""
     return c_to_sfg(
@@ -136,6 +161,8 @@ def cpp_to_sfg(
         extra_args=extra_args,
         arrays=arrays,
         infer_arrays=infer_arrays,
+        save_ir=save_ir,
+        source_map=source_map,
     )
 
 
@@ -147,6 +174,8 @@ def rust_to_sfg(
     extra_args: Sequence[str] = (),
     arrays: Mapping[str, LLVMArray] | None = None,
     infer_arrays: bool = False,
+    save_ir: str | os.PathLike[str] | None = None,
+    source_map: dict[str, LLVMSourceLocation] | None = None,
 ) -> SFG:
     """
     Compile a Rust library source file to optimized LLVM IR and import an SFG.
@@ -162,7 +191,9 @@ def rust_to_sfg(
     raise :class:`RuntimeError` with the diagnostics. The supported operations
     and the ``arrays`` and ``infer_arrays`` options are the same as for
     :func:`llvm_to_sfg`. See :ref:`rust-array-state` for fixed-size Rust array
-    arguments, memory or stream ports, and persistent state.
+    arguments, memory or stream ports, and persistent state. As with
+    :func:`c_to_sfg`, ``save_ir`` retains the emitted IR even on import failure,
+    and ``source_map`` collects available operation source positions.
     """
     _binding()
     path = Path(path).resolve(strict=True)
@@ -171,6 +202,7 @@ def rust_to_sfg(
         "--crate-name",
         "b_asic_kernel",
         "--crate-type=lib",
+        "-Cdebuginfo=line-tables-only",
         *extra_args,
         "--emit=llvm-ir",
         "-Copt-level=3",
@@ -183,4 +215,11 @@ def rust_to_sfg(
         str(path),
     ]
     ir = _run_compiler(command, "rustc")
-    return llvm_to_sfg(ir, function_name, arrays=arrays, infer_arrays=infer_arrays)
+    _save_ir(ir, save_ir, path)
+    return llvm_to_sfg(
+        ir,
+        function_name,
+        arrays=arrays,
+        infer_arrays=infer_arrays,
+        source_map=source_map,
+    )

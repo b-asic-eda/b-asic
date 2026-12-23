@@ -599,5 +599,82 @@ To inspect compiler output manually, start with::
     clang -O3 -S -emit-llvm -fno-vectorize -fno-slp-vectorize -ffp-contract=off -fno-math-errno -funroll-loops -mllvm -unroll-threshold=1000000 -mllvm -inline-threshold=1000000 kernel.c -o kernel.ll
 
 Use ``clang -x c++ -std=c++17`` with the same optimization flags for C++.
-The Python helper keeps its generated IR in a temporary directory that is
-removed after import.
+
+Inspecting a kernel before conversion
+--------------------------------------
+
+Use :func:`~b_asic.llvm.list_llvm_functions` to see the definitions and LLVM
+signatures in a module, excluding declarations. :func:`~b_asic.llvm.analyze_llvm`
+runs the same normalization, inference and validation as conversion without
+building an SFG:
+
+.. code-block:: python
+
+    from b_asic import analyze_llvm, list_llvm_functions, llvm_to_sfg
+
+    ir = """
+    define float @gain(ptr %samples, float %scale) {
+      %p = getelementptr float, ptr %samples, i64 3
+      %x = load float, ptr %p
+      %y = fmul float %x, %scale
+      ret float %y
+    }
+    """
+    print(list_llvm_functions(ir))  # {'gain': 'float (ptr, float)'}
+    report = analyze_llvm(ir, "gain", infer_arrays=True)
+    print(report)
+    assert report.inferred_arrays["samples"].size == 4
+    if report.supported:
+        graph = llvm_to_sfg(ir, "gain", arrays=report.arrays)
+
+The report groups scalar ports, array ports and persistent state in interface
+order. Each group has a ``count`` of scalar elements; ``indices`` identifies
+sparse writes or state accesses. ``arrays`` contains the effective configuration,
+including explicit overrides, while ``inferred_arrays`` contains only inferred
+entries. Instruction and block counts describe the selected normalized plan.
+``estimated_graph_size`` counts interface operations, delays, constants and
+approximate arithmetic and selector costs. It is not a bound: shared values,
+discarded operations and path merges can change the final count.
+
+For unsupported IR, inspect ``report.diagnostics``, ``report.unsupported_instructions``
+(counts by opcode, once per instruction) and ``report.suggestions``. For example,
+a remaining loop can have a runtime-dependent exit or an explicit directive
+disabling unrolling. When the IR does not establish a cause, the report lists
+things to check rather than guessing the optimizer's decision. Analysis does
+not emit import warnings. Invalid IR, selection errors and invalid explicit
+configuration still raise exceptions. Conversion retains the warnings and
+exposes the same report as ``UnsupportedLLVMError.report``.
+
+Saving IR and tracing operations
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The C, C++ and Rust helpers accept ``save_ir``. They save the compiler's
+output **before** importer normalization, even if the subsequent import fails.
+They request source line tables by default. All conversion entry points accept
+a ``source_map`` dictionary, populated on success with graph IDs and available
+source locations:
+
+.. code-block:: python
+
+    from pathlib import Path
+    from b_asic import UnsupportedLLVMError, analyze_llvm, c_to_sfg
+
+    locations = {}
+    try:
+        graph = c_to_sfg("kernel.c", "kernel", save_ir="kernel.ll",
+                         source_map=locations)
+    except UnsupportedLLVMError as error:
+        print(error.report)
+    else:
+        for operation_id, location in locations.items():
+            print(operation_id, location)
+
+    report = analyze_llvm(Path("kernel.ll").read_text(encoding="utf-8"), "kernel")
+    print(report.compiler_version, report.llvm_version)
+    for index, location in report.source_locations.items():
+        print(location, report.instructions[index])
+
+The LLVM reader version comes from llvmlite. Compiler identity is read from
+the module and may be absent. Debug information may be missing or optimized
+away; operations synthesized during lowering do not necessarily correspond to
+a single source line. Unavailable mappings are omitted.
