@@ -25,10 +25,11 @@ class LLVMArray:
 
     Parameters
     ----------
-    role : {"input", "output", "inout", "state"}
+    role : {"input", "output", "inout", "state", "constant"}
         Input arrays are supplied anew each iteration. Output arrays expose
         final stored values. Inout arrays do both without persisting internally.
-        State arrays persist between iterations as delays.
+        State arrays persist between iterations as delays. Constant arrays
+        supply fixed, read-only values without external ports or delays.
     size : int
         Number of scalar elements. Addresses are zero-based element indices,
         with nested LLVM arrays flattened in row-major order.
@@ -36,26 +37,26 @@ class LLVMArray:
         For input/output arrays, use MemoryRead/MemoryWrite or ordinary
         Input/Output ports respectively. Streams expose a separate scalar port
         per element in the same SFG iteration, not a serialized bus protocol.
-        State always uses Delay operations, independent of this setting.
+        This setting does not affect state or constant arrays.
     initial_values : sequence of float, optional
-        Reset values for state, one per element. Pointer state defaults to zero.
-        Globals require explicit values unless ``infer_arrays=True`` reads their
-        supported LLVM initializers.
+        Fixed values for constants (required) or reset values for state, one
+        per element. Pointer state defaults to zero. Explicit global state
+        mappings require reset values.
     element_type : {"float", "double"}, default: "float"
         LLVM scalar element type, used to reject reinterpretation and mixed
         access widths. SFG constants and reset values are Python floats.
     """
 
-    role: Literal["input", "output", "inout", "state"]
+    role: Literal["input", "output", "inout", "state", "constant"]
     size: int
     interface: Literal["memory", "stream"] = "memory"
     initial_values: Sequence[float] | None = None
     element_type: Literal["float", "double"] = "float"
 
     def __post_init__(self) -> None:
-        if self.role not in {"input", "output", "inout", "state"}:
+        if self.role not in {"input", "output", "inout", "state", "constant"}:
             raise ValueError(
-                "Array role must be 'input', 'output', 'inout', or 'state'."
+                "Array role must be 'input', 'output', 'inout', 'state', or 'constant'."
             )
         if type(self.size) is not int or self.size <= 0:
             raise ValueError("Array size must be a positive integer.")
@@ -63,19 +64,29 @@ class LLVMArray:
             raise ValueError("Array interface must be 'memory' or 'stream'.")
         if self.element_type not in {"float", "double"}:
             raise ValueError("Array element_type must be 'float' or 'double'.")
+        if self.role == "constant" and self.initial_values is None:
+            raise ValueError("Constant arrays require initial_values.")
         if self.initial_values is not None:
-            if self.role != "state":
-                raise ValueError("Only state arrays can have initial_values.")
+            if self.role not in {"state", "constant"}:
+                raise ValueError(
+                    "Only state and constant arrays can have initial_values."
+                )
             initial = tuple(float(value) for value in self.initial_values)
             if len(initial) != self.size:
                 raise ValueError(
-                    "State initial_values must have one value per element."
+                    "Array initial_values must have one value per element."
                 )
             object.__setattr__(self, "initial_values", initial)
 
 
 class _UnsupportedMemory(ValueError):
     """An access cannot be given static array semantics."""
+
+
+# llvmlite's is_constant describes the address, not the storage it points to.
+_GLOBAL_HEADER = re.compile(
+    r'(@(?:"(?:[^"\\]|\\.)*"|[-a-zA-Z$._0-9]+))\s*=\s*.*?\b(global|constant)\s+'
+)
 
 
 def _memory_intrinsic(inst):
@@ -194,15 +205,14 @@ class _ArrayContext:
             except _UnsupportedMemory as exc:
                 issues.append(str(exc))
             self.pointers[value] = (name, 0)
-            token = re.match(
-                r'(@(?:"(?:[^"\\]|\\.)*"|[-a-zA-Z$._0-9]+))\s*=', str(value)
-            )
+            token = _GLOBAL_HEADER.match(str(value))
             if token:
                 self.global_tokens[token[1]] = name
         self.accesses: dict[ValueRef, _Access] = {}
         self.written: set[tuple[str, int]] = set()
         self.current: dict[tuple[str, int], SignalSourceProvider] = {}
         self.delays: dict[tuple[str, int], Delay] = {}
+        self.constants: dict[_Address, Constant] = {}
         self.array_inputs: dict[tuple[str, int], Input] = {}
 
     def _gep(
@@ -260,8 +270,8 @@ class _ArrayContext:
             raise _UnsupportedMemory(
                 f"Access to {name}[{start + count - 1}] is out of bounds."
             )
-        if write and array.role == "input" and count:
-            raise _UnsupportedMemory(f"Cannot write input array {name!r}.")
+        if write and array.role in {"input", "constant"} and count:
+            raise _UnsupportedMemory(f"Cannot write {array.role} array {name!r}.")
         return tuple((name, i) for i in range(start, start + count))
 
     def _transfer(self, inst, operands):
@@ -446,10 +456,19 @@ class _ArrayContext:
         return self.delays[address]
 
     def _read(self, address: _Address) -> "SignalSourceProvider":
-        """Forward stores within an iteration; read delays across iterations."""
+        """Forward stores, otherwise read the element's original source."""
         if address in self.current:
             return self.current[address]
-        if self.arrays[address[0]].role == "state":
+        name, index = address
+        array = self.arrays[name]
+        if array.role == "constant":
+            if address not in self.constants:
+                assert array.initial_values is not None
+                self.constants[address] = Constant(
+                    array.initial_values[index], name=f"{name}[{index}]"
+                )
+            return self.constants[address]
+        if array.role == "state":
             return self._delay(address)
         return self.array_inputs[address]
 

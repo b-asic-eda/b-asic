@@ -43,44 +43,50 @@ def _leaves(value):
         yield value
 
 
-def _literal(typ, text):
+def _literal(typ, text, scalar):
     """Decode LLVM's printed constants; llvmlite only exposes instruction operands."""
     if text in {"undef", "poison"}:
         return _map_type(typ, lambda *_: None)
     if text == "zeroinitializer":
-        return _map_type(typ, lambda t, _: _scalar(t, "0"))
+        return _map_type(typ, lambda t, _: scalar(t, "0"))
     if not _composite(typ):
-        return _scalar(str(typ), text)
+        return scalar(str(typ), text)
     children = _children(typ)
     if text.startswith("splat (") and typ.is_vector:
-        return (_typed_literal(children[0], text[7:-1]),) * len(children)
+        return (_typed_literal(children[0], text[7:-1], scalar),) * len(children)
     if text.startswith("<{"):
         text = text[1:-1]
     if not text.startswith(("[", "{", "<")):
         raise ValueError("Unsupported aggregate constant")
-    # Split only at top-level commas (nested types and constants contain commas).
-    parts = []
+    return tuple(
+        _typed_literal(t, part, scalar)
+        for t, part in zip(children, _fields(text[1:-1]), strict=True)
+    )
+
+
+def _fields(text):
+    """Split at top-level commas only, keeping nested types and literals intact."""
     depth = 0
-    start = 1
-    for i, char in enumerate(text[1:-1], 1):
+    start = 0
+    for i, char in enumerate(text):
         if char in "[{<(":
             depth += 1
         elif char in "]}>)":
             depth -= 1
         elif char == "," and not depth:
-            parts.append(text[start:i].strip())
+            yield text[start:i].strip()
             start = i + 1
-    parts.append(text[start:-1].strip())
-    return tuple(
-        _typed_literal(t, part) for t, part in zip(children, parts, strict=True)
-    )
+    yield text[start:].strip()
 
 
-def _typed_literal(typ, text):
-    prefix = str(typ).split(" = type ", 1)[0] + " "
-    if not text.startswith(prefix):
+def _float_value(typ, token):
+    if typ not in {"float", "double"}:
         raise ValueError("Unsupported aggregate element type")
-    return _literal(typ, text[len(prefix) :])
+    return (
+        struct.unpack(">d", bytes.fromhex(token[2:]))[0]
+        if re.fullmatch(r"0x[0-9A-Fa-f]{16}", token)
+        else float(token)
+    )
 
 
 def _scalar(typ, token):
@@ -90,14 +96,14 @@ def _scalar(typ, token):
         return Constant(token == "true", signal_type=SignalType.BOOLEAN)
     if typ.startswith("i"):
         return Constant(int(token), signal_type=SignalType.INTEGER)
-    if typ not in {"float", "double"}:
+    return Constant(_float_value(typ, token))
+
+
+def _typed_literal(typ, text, scalar=_scalar):
+    prefix = str(typ).split(" = type ", 1)[0] + " "
+    if not text.startswith(prefix):
         raise ValueError("Unsupported aggregate element type")
-    value = (
-        struct.unpack(">d", bytes.fromhex(token[2:]))[0]
-        if re.fullmatch(r"0x[0-9A-Fa-f]{16}", token)
-        else float(token)
-    )
-    return Constant(value)
+    return _literal(typ, text[len(prefix) :], scalar)
 
 
 def _replace(value, indices, replacement):
