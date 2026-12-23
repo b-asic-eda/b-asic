@@ -22,15 +22,16 @@ from b_asic import (
 @pytest.mark.parametrize(
     ("mode", "positive", "negative", "complex_result", "zero_sign"),
     [
-        ("neg", -3, 3, 3 - 4j, -1),
-        ("abs", 3, 3, 5, 1),
-        ("negabs", -3, -3, -5, -1),
+        (AbsNegMode.NEG, -3, 3, 3 - 4j, -1),
+        (AbsNegMode.ABS, 3, 3, 5, 1),
+        (AbsNegMode.NEGABS, -3, -3, -5, -1),
     ],
 )
 def test_absneg_modes(mode, positive, negative, complex_result, zero_sign):
     x = Input()
     op = AbsNeg(mode, x)
-    assert op.is_linear == (mode == "neg")
+    assert op.mode is mode
+    assert op.is_linear == (mode is AbsNegMode.NEG)
     assert op.evaluate_output(0, [3]) == positive
     assert op.evaluate_output(0, [-3]) == negative
     assert math.copysign(1, op.evaluate(0.0)) == zero_sign
@@ -45,12 +46,13 @@ def test_absneg_modes(mode, positive, negative, complex_result, zero_sign):
 
 def test_absneg_mode_parameter():
     op = AbsNeg()
-    assert op.mode == "abs"
-    op.mode = AbsNegMode.NEGABS
-    assert op.copy().mode == "negabs"
+    assert op.mode is AbsNegMode.ABS
+    assert AbsNeg("neg").mode is AbsNegMode.NEG
+    op.mode = "negabs"
+    assert op.copy().mode is AbsNegMode.NEGABS
     with pytest.raises(ValueError, match="AbsNegMode"):
         op.mode = "invalid"
-    assert op.mode == "negabs"
+    assert op.mode is AbsNegMode.NEGABS
 
 
 def test_absneg_rewrite_shares_processing_element():
@@ -68,6 +70,8 @@ def test_absneg_rewrite_shares_processing_element():
     assert not result.find_by_type(Negation)
     assert not result.find_by_type(Absolute)
     operations = {op.name: op for op in result.find_by_type(AbsNeg)}
+    assert operations["negative"].mode is AbsNegMode.NEG
+    assert operations["magnitude"].mode is AbsNegMode.ABS
     assert operations["real"].real_valued
     result.set_latency_of_type(AbsNeg, 1)
     result.set_execution_time_of_type(AbsNeg, 1)
