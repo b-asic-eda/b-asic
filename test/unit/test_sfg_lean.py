@@ -24,6 +24,7 @@ from b_asic.core_operations import (
     Constant,
     ConstantMultiplication,
     CopySign,
+    Hypot,
     ImaginaryMultiplication,
     Negation,
     ReciprocalSquareRoot,
@@ -55,7 +56,13 @@ def test_lean_reciprocal_square_root(real_valued):
     ).to_lean() == ("fun (x0 : Real) =>\n  let v0 : Real := (1 / (Real.sqrt x0))\n  v0")
 
 
-@pytest.mark.parametrize("operation_type", [CopySign, ReciprocalSquareRoot])
+def test_lean_hypot():
+    a, b = Input(), Input()
+    result = SFG([a, b], Output(Hypot(a, b))).to_lean()
+    assert "(Real.sqrt (x0 ^ 2 + x1 ^ 2))" in result
+
+
+@pytest.mark.parametrize("operation_type", [CopySign, Hypot, ReciprocalSquareRoot])
 def test_lean_new_hooks_generate_noncomputable_state_updates(operation_type):
     operation = operation_type()
     inputs = [Input() for _ in operation.inputs]

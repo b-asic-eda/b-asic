@@ -253,9 +253,26 @@ def test_native_real_operations(operation_type, monkeypatch):
         )
 
 
+def test_native_hypot(monkeypatch):
+    a, b = Input(), Input()
+    graph = SFG([a, b], Output(ba.Hypot(a, b)))
+    monkeypatch.setattr(ba.Hypot, "evaluate", _unexpected_python_evaluation)
+    fast = FastSimulation(graph, [[-3, 3e200, 3e-200], [4, 4e200, 4e-200]])
+    fast.run()
+    np.testing.assert_allclose(fast.results["out0"], [5, 5e200, 5e-200], rtol=1e-14)
+
+
 @pytest.mark.parametrize(
     "operation_type",
-    [ba.Min, ba.Max, ba.Comparator, ba.CopySign, ba.RealToComplex, ba.LessThan],
+    [
+        ba.Min,
+        ba.Max,
+        ba.Comparator,
+        ba.CopySign,
+        ba.Hypot,
+        ba.RealToComplex,
+        ba.LessThan,
+    ],
 )
 def test_real_operations_reject_complex_inputs(operation_type):
     in0, in1 = Input(), Input()

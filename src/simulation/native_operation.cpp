@@ -212,6 +212,11 @@ std::optional<native_operation> compile_native_operation(nb::handle op, std::siz
 			require_real(x[0], x[1], "core_operations.CopySign does not support complex numbers.");
 			return std::copysign(x[0].real(), x[1].real());
 		};
+	} else if (type == operation_type::hypot) {
+		evaluate = [](auto x) -> number {
+			require_real(x[0], x[1], "core_operations.Hypot does not support complex numbers.");
+			return std::hypot(x[0].real(), x[1].real());
+		};
 	} else if (nb::hasattr(op, "comparison_type") &&
 			   (type == operation_type::cmp || type == operation_type::lt || type == operation_type::le || type == operation_type::gt ||
 				type == operation_type::ge || type == operation_type::eq || type == operation_type::ne)) {

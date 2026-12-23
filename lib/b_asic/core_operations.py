@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Self, Union, cast
 
 import apytypes as apy
 from numpy import abs as np_abs
+from numpy import complexfloating as _complexfloating
 from numpy import conjugate, sqrt
 
 from b_asic.data_type import NumRepresentation
@@ -1989,6 +1990,76 @@ class CopySign(AbstractOperation):
                 "core_operations.CopySign does not support complex numbers."
             )
         return math.copysign(a, b)
+
+    def _complex_to_real(
+        self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
+    ) -> Sequence[_ComplexPair]:
+        """Apply this real operation to the real input components."""
+        from b_asic.complex_conversion import _real_valued  # noqa: PLC0415
+
+        return _real_valued(self, inputs, sinks)
+
+
+class Hypot(AbstractOperation):
+    r"""
+    Compute the Euclidean norm of two real inputs.
+
+    .. math:: y = \sqrt{x_0^2 + x_1^2}
+
+    Evaluation uses :func:`math.hypot` to avoid intermediate overflow and
+    underflow when squaring the inputs. Complex inputs are unsupported.
+
+    Parameters
+    ----------
+    in0, in1 : SignalSourceProvider, optional
+        The two components of the vector.
+    name : Name, optional
+        Operation name.
+    latency : int, optional
+        Operation latency.
+    latency_offsets : dict[str, int], optional
+        Input and output latency offsets.
+    execution_time : int, optional
+        Time before the operation can be reused.
+    """
+
+    is_swappable = True
+
+    def __init__(
+        self,
+        in0: SignalSourceProvider | None = None,
+        in1: SignalSourceProvider | None = None,
+        name: Name = Name(""),
+        latency: int | None = None,
+        latency_offsets: dict[str, int] | None = None,
+        execution_time: int | None = None,
+    ) -> None:
+        """Construct a Hypot operation."""
+        super().__init__(
+            input_count=2,
+            output_count=1,
+            name=Name(name),
+            input_sources=[in0, in1],
+            latency=latency,
+            latency_offsets=latency_offsets,
+            execution_time=execution_time,
+        )
+
+    @classmethod
+    def type_name(cls) -> TypeName:
+        return TypeName("hypot")
+
+    def evaluate(self, a, b, data_type=None) -> Num:
+        complex_types = (complex, _complexfloating, apy.APyCFixed, apy.APyCFloat)
+        if isinstance(a, complex_types) or isinstance(b, complex_types):
+            raise ValueError("core_operations.Hypot does not support complex numbers.")
+        return math.hypot(a, b)
+
+    def _sympy(self, inputs, output_index, context):
+        return context.sp.sqrt(inputs[0] ** 2 + inputs[1] ** 2)
+
+    def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
+        return f"(Real.sqrt ({inputs[0]} ^ 2 + {inputs[1]} ^ 2))"
 
     def _complex_to_real(
         self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
