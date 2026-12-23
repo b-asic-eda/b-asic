@@ -9,6 +9,7 @@ import networkx as nx
 
 from b_asic.llvm._assignments import _ASSIGNMENTS, _leaves
 from b_asic.llvm._memory import LLVMArray
+from b_asic.llvm._vectors import _reduction
 
 
 @dataclass(frozen=True)
@@ -337,9 +338,13 @@ def _estimate(instructions, memory, ports):
             arg
             for arg in operands
             if arg.value_kind.name in {"constant_fp", "constant_int"}
+            or (arg.type.type_kind.name == "vector" and arg.is_constant)
         )
         if opcode == "phi":
-            size += len(operands) - 1
+            size += (len(operands) - 1) * _width(inst.type)
+        elif opcode == "call" and _reduction(operands[-1].name):
+            # Floating add/multiply also combine the scalar starting value.
+            size += _width(operands[-2].type) + len(operands) - 3
         elif opcode == "switch":
             size += 2 * (
                 sum(arg.value_kind.name == "basic_block" for arg in operands) - 1
@@ -347,8 +352,8 @@ def _estimate(instructions, memory, ports):
         elif opcode == "br":
             size += int(len(operands) == 3)
         elif opcode not in {"store", "ret"}:
-            size += 1
-    return size + len(constants)
+            size += _width(inst.type)
+    return size + sum(_width(value.type) for value in constants)
 
 
 def _loop_hints(function, instructions, metadata):
@@ -414,7 +419,7 @@ def _suggestions(function, instructions, diagnostics, metadata):
             and issue.instruction
             and re.search(r"<\d+ x ", issue.instruction)
         ):
-            yield "Disable compiler vectorization or express arithmetic as scalar operations."
+            yield "Use fixed vectors of supported scalar types and operations, or disable compiler vectorization."
         elif issue.opcode == "frem":
             yield "Floating-point remainder is unsupported; move it outside the imported kernel."
         elif issue.opcode == "call":

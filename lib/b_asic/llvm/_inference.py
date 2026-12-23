@@ -38,6 +38,7 @@ def _global_initial_values(value):
 def _infer_arrays(function, globals_, instructions, explicit, issues, *, infer_arrays):
     """Resolve defined constants and optionally infer array I/O and state."""
     arguments = list(function.arguments)
+    layout = function.module.data_layout
     names = {arg: arg.name or f"arg{index}" for index, arg in enumerate(arguments)}
     origins = {arg: name for arg, name in names.items() if str(arg.type) == "ptr"}
     globals_by_name = {"@" + value.name: value for value in globals_}
@@ -58,7 +59,7 @@ def _infer_arrays(function, globals_, instructions, explicit, issues, *, infer_a
         if not infer_arrays and (name not in immutable or value.is_declaration):
             continue
         try:
-            dimensions, element = _shape(str(value.global_value_type))
+            dimensions, element = _shape(str(value.global_value_type), layout)
             if element in {"float", "double"} and math.prod(dimensions) > 0:
                 candidates[name] = LLVMArray(
                     "inout", math.prod(dimensions), element_type=element
@@ -99,7 +100,7 @@ def _infer_arrays(function, globals_, instructions, explicit, issues, *, infer_a
                 )
                 if match:
                     try:
-                        _, element = _shape(match[1])
+                        _, element = _shape(match[1], layout)
                     except _UnsupportedMemory:
                         continue
                     if element != "i8":
@@ -109,7 +110,7 @@ def _infer_arrays(function, globals_, instructions, explicit, issues, *, infer_a
             if name is not None:
                 types.setdefault(name, set()).add(
                     _access_type(
-                        inst.type if inst.opcode == "load" else operands[0].type
+                        inst.type if inst.opcode == "load" else operands[0].type, layout
                     )[0]
                 )
         elif _memory_intrinsic(inst) == "memcpy":

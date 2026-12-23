@@ -55,7 +55,7 @@ Writing code that becomes a static SFG
   are relative to the Python process's current working directory.
 
 The helper requests ``-O3``, loop unrolling with a high threshold, and aggressive
-inlining. It disables loop/SLP vectorization and floating-point contraction and
+inlining. It disables automatic loop/SLP vectorization and floating-point contraction and
 allows math intrinsics without preserving C ``errno`` effects. These flags are
 requests to the optimizer, not a guarantee of acceptable IR. No fast-math flags
 are enabled by default. Custom compiler options can affect numerical behavior;
@@ -641,9 +641,9 @@ Fixed vectors, structs and by-value arrays flatten in field/lane order,
 recursively. Return ports precede array writes. ``extractvalue``, ``insertvalue``,
 ``extractelement``, ``insertelement`` and ``shufflevector`` route existing signals
 using constant indices or masks. Undefined or poison lanes can be discarded
-or overwritten, but not read as scalars, returned or stored. Scalable vectors,
-vector arithmetic, integer memory arrays, other integer arithmetic and casts,
-and arbitrary external calls remain unsupported.
+or overwritten, but not read as scalars, reduced, returned or stored. Scalable
+vectors, integer memory arrays, other integer arithmetic and casts, and
+arbitrary external calls remain unsupported.
 
 Each unsupported construct in the selected function produces an
 :class:`~b_asic.llvm.LLVMImportWarning`, followed by
@@ -660,6 +660,40 @@ bit-exact model. Select a B-ASIC simulation data type later as appropriate.
 Array roles and interfaces follow explicit mappings or the opt-in inference
 defaults; the frontend does not infer a hardware
 bus protocol, memory arbitration, or serialization schedule.
+
+Fixed-vector scalarization
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The importer splits fixed-width vector operations into ordinary scalar B-ASIC
+operations. For example, a four-lane floating-point multiply creates four
+independent multiplications. Lane zero comes first. The same rules apply to
+explicit vector types in source code and to vectors already present in LLVM IR.
+
+.. code-block:: llvm
+
+    declare float @llvm.vector.reduce.fadd.v4f32(float, <4 x float>)
+
+    define float @dot(<4 x float> %x, <4 x float> %h) {
+      %products = fmul <4 x float> %x, %h
+      %sum = call float @llvm.vector.reduce.fadd.v4f32(
+          float 0.0, <4 x float> %products)
+      ret float %sum
+    }
+
+This dot product has eight scalar inputs and one output. The reduction adds
+the four products to the initial value in lane order.
+
+* Floating-point arithmetic, math intrinsics, precision casts, integer
+  addition and subtraction, comparisons and boolean logic use the same
+  operations and limitations as their scalar forms.
+* A vector ``select`` can use one boolean for the whole vector or a boolean
+  per lane. Vector ``phi`` nodes merge corresponding lanes on incoming paths.
+* Supported ``llvm.vector.reduce.*`` operations are floating-point ``fadd``,
+  ``fmul``, ``fmin``, ``fmax``, ``fminimum`` and ``fmaximum``; integer ``add``,
+  ``smin``, ``smax``, ``umin`` and ``umax``; and boolean ``and``, ``or`` and ``xor``.
+* Floating-point vector loads and stores access consecutive scalar elements.
+  Stepping between vectors with ``getelementptr`` accounts for padding in the
+  LLVM data layout. Nested arrays of vectors must be densely packed.
 
 Importing LLVM directly
 -----------------------
