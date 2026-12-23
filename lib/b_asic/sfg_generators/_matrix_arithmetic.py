@@ -25,7 +25,7 @@ from b_asic.port import SignalSourceProvider
 from b_asic.sfg import SFG
 from b_asic.special_operations import Input, MemoryRead, MemoryWrite, Output
 from b_asic.types import Name
-from b_asic.utility_operations import ComplexToReal, DontCare, Sink
+from b_asic.utility_operations import ComplexToReal, DontCare, RealToComplex, Sink
 
 
 @dataclass(eq=False)
@@ -63,6 +63,14 @@ class _SplitValue:
 
     def __neg__(self) -> _SplitValue:
         return self.arithmetic.negation(self)
+
+    def negate_imaginary(self) -> _SplitValue:
+        """Reverse the imaginary sign without materializing either component."""
+        if self.im is None:
+            return self
+        if self.conjugate_of is not None:
+            return self.conjugate_of
+        return _SplitValue(self.arithmetic, self.re, _node(Negation, self.im), self)
 
 
 class _MatrixArithmetic:
@@ -258,11 +266,7 @@ class _MatrixArithmetic:
             return value
         if self.data_type == "complex":
             return ComplexConjugate(value)
-        if value.im is None:
-            return value
-        if value.conjugate_of is not None:
-            return value.conjugate_of
-        return _SplitValue(self, value.re, _node(Negation, value.im), value)
+        return value.negate_imaginary()
 
     def real(self, value):
         """Record an algorithmically real diagonal before subsequent arithmetic."""
@@ -281,6 +285,26 @@ class _MatrixArithmetic:
         if self.data_type == "complex":
             return ComplexToReal(value).output(0)
         return self.real(value)
+
+    def components(self, value):
+        """Materialize real and optional imaginary signals for scalar operations."""
+        if self.data_type == "real":
+            return value, None
+        if self.data_type == "complex":
+            return ComplexToReal(value).outputs
+        return value.re.source, None if value.im is None else value.im.source
+
+    def from_components(self, real, imag=None):
+        """Use real scalar signals in subsequent matrix arithmetic."""
+        if self.data_type == "real":
+            return real
+        if self.data_type == "complex":
+            return RealToComplex(real, imag) if imag is not None else real
+        return _SplitValue(
+            self,
+            _Expression(lambda: real),
+            None if imag is None else _Expression(lambda: imag),
+        )
 
     def copy_sign(self, magnitude, sign):
         """Copy the sign between two real expressions."""

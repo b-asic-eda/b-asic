@@ -3,8 +3,11 @@
 import numpy as np
 import pytest
 
+from b_asic.comparison_operations import Select
+from b_asic.core_operations import Constant, ConstantMultiplication
 from b_asic.sfg_generators import (
     cholesky_decomposition,
+    eigenvalue_decomposition,
     ldlt_decomposition,
     qr_decomposition,
 )
@@ -153,6 +156,203 @@ def test_qr_factors_and_layout(method, pe, mem, size):
     _assert_arithmetic(graph, pe)
 
 
+@pytest.mark.parametrize(
+    ("data_type", "pe", "method"),
+    [
+        ("real", None, "four"),
+        ("real", "addsub", "four"),
+        ("real", "mads", "four"),
+        ("split", None, "four"),
+        ("split", "addsub", "three"),
+        ("split", "mads", "threealt"),
+    ],
+)
+def test_jacobi_eigenpairs(data_type, pe, method):
+    n = 4
+    split = data_type == "split"
+    graph = eigenvalue_decomposition(
+        n, data_type=data_type, pe=pe, multiplication_method=method
+    )
+    rng = np.random.default_rng(42)
+    matrix = rng.normal(size=(n, n))
+    if split:
+        matrix = matrix + 1j * rng.normal(size=(n, n))
+    matrix = matrix + matrix.conj().T
+    rows, cols = np.tril_indices(n)
+    inputs = matrix[rows, cols]
+    if split:
+        inputs = np.column_stack((inputs.real, inputs.imag)).ravel()
+        inputs[2 * np.flatnonzero(rows == cols) + 1] = 17
+    result = np.asarray(graph.evaluate_outputs(inputs))
+    assert np.isrealobj(result)
+    values, vectors = result[:n], result[n:]
+    if split:
+        vectors = vectors[::2] + 1j * vectors[1::2]
+    vectors = vectors.reshape(n, n)
+    np.testing.assert_allclose(np.sort(values), np.linalg.eigvalsh(matrix), atol=1e-12)
+    np.testing.assert_allclose(matrix @ vectors, vectors * values, atol=1e-12)
+    np.testing.assert_allclose(vectors.conj().T @ vectors, np.eye(n), atol=1e-12)
+    counts = graph.operation_counter()
+    assert counts["hypot"] == (3 if split else 2) * 6 * n * (n - 1) // 2
+    for constant in graph.find_by_type(Constant):
+        if constant.value == 0:
+            assert all(
+                isinstance(signal.destination.operation, (Select, Output))
+                for signal in constant.output(0).signals
+            )
+        elif constant.value == 1:
+            assert constant.output(0).signal_count == 1
+    assert not {"conj", "r2c", "c2r", "imul"} & counts.keys()
+    assert all(port.signals for op in graph.operations for port in op.outputs)
+    _assert_arithmetic(graph, pe)
+
+
+@pytest.mark.parametrize("data_type", ["real", "split"])
+@pytest.mark.parametrize("mem", [False, True])
+@pytest.mark.parametrize("n", [1, 2, 4])
+def test_jacobi_eigenvalues_only(data_type, mem, n):
+    kwargs = {"sweeps": 2, "data_type": data_type, "mem": mem}
+    full = eigenvalue_decomposition(n, **kwargs)
+    graph = eigenvalue_decomposition(n, eigenvalues_only=True, **kwargs)
+    inputs = np.random.default_rng(42).normal(size=full.input_count)
+    np.testing.assert_array_equal(
+        graph.evaluate_outputs(inputs), full.evaluate_outputs(inputs)[:n]
+    )
+    assert graph.output_count == n
+    for i, output in enumerate(graph.output_operations):
+        assert output.name == f"D[{i}]"
+        assert output.real_valued
+        if mem:
+            assert output.memory_name == "D"
+            assert output.address == i
+    assert all(port.signals for op in graph.operations for port in op.outputs)
+    if n > 1:
+        assert graph.operation_counter()["mul"] < full.operation_counter()["mul"]
+
+
+@pytest.mark.parametrize("data_type", ["real", "split"])
+@pytest.mark.parametrize("pe", [None, "addsub", "mads"])
+def test_jacobi_eigenvalues_only_single_pair(data_type, pe):
+    kwargs = {"data_type": data_type, "pe": pe, "eigenvalues_only": True}
+    graph = eigenvalue_decomposition(2, **kwargs)
+    single = eigenvalue_decomposition(2, sweeps=1, **kwargs)
+    assert graph.operation_counter() == single.operation_counter()
+
+
+@pytest.mark.parametrize("data_type", ["real", "split"])
+@pytest.mark.parametrize("pe", [None, "addsub", "mads"])
+def test_jacobi_pivot_doubling(data_type, pe):
+    kwargs = {"sweeps": 1, "data_type": data_type, "pe": pe, "eigenvalues_only": True}
+    graph = eigenvalue_decomposition(3, **kwargs)
+    added = eigenvalue_decomposition(3, double_with_addition=True, **kwargs)
+    scales = graph.find_by_type(ConstantMultiplication)
+    assert len(scales) == 3  # One per pair.
+    assert all(scale.value == 2 for scale in scales)
+    assert not added.find_by_type(ConstantMultiplication)
+    op = "addsub" if pe == "addsub" else "add"
+    assert added.operation_counter()[op] == graph.operation_counter()[op] + len(scales)
+    inputs = np.random.default_rng(42).normal(size=graph.input_count)
+    np.testing.assert_array_equal(
+        added.evaluate_outputs(inputs), graph.evaluate_outputs(inputs)
+    )
+
+
+@pytest.mark.parametrize(("data_type", "products"), [("real", 4), ("split", 7)])
+@pytest.mark.parametrize("pe", [None, "addsub", "mads"])
+def test_jacobi_first_rotation_uses_coefficients_directly(data_type, products, pe):
+    graph = eigenvalue_decomposition(2, sweeps=1, data_type=data_type, pe=pe)
+    counts = graph.operation_counter()
+    # Only the rotation setup and diagonal shift require products. Rotating
+    # the identity just wires the coefficients (with one sign change).
+    assert counts["mul"] + counts["mads"] == products
+
+
+@pytest.mark.parametrize("data_type", ["real", "split"])
+@pytest.mark.parametrize("first_pivot", [-2, 0.125])
+def test_jacobi_single_sweep(data_type, first_pivot):
+    # The (0,2) rotation must use the updated (1,0) from the first rotation,
+    # including when that rotation was skipped rather than zeroing the pivot.
+    kwargs = {"sweeps": 1, "eps_safe": 0.25, "data_type": data_type}
+    graph = eigenvalue_decomposition(3, **kwargs)
+    matrix = np.array([[1, first_pivot, -3], [first_pivot, 4, 2], [-3, 2, 5]], float)
+    if data_type == "split":
+        matrix = matrix + 1j * np.array([[0, 0, 2], [0, 0, -1], [-2, 1, 0]])
+    inputs = matrix[np.tril_indices(3)]
+    if data_type == "split":
+        inputs = np.column_stack((inputs.real, inputs.imag)).ravel()
+    result = np.asarray(graph.evaluate_outputs(inputs))
+    vectors = result[3:]
+    if data_type == "split":
+        vectors = vectors[::2] + 1j * vectors[1::2]
+    vectors = vectors.reshape(3, 3)
+    rotated = vectors.conj().T @ matrix @ vectors
+    np.testing.assert_allclose(np.diag(rotated), result[:3], atol=1e-12)
+    values = eigenvalue_decomposition(3, eigenvalues_only=True, **kwargs)
+    np.testing.assert_array_equal(values.evaluate_outputs(inputs), result[:3])
+    assert abs(rotated[1, 2]) < 1e-12
+    assert abs(rotated[0, 1]) > 1e-3
+
+
+@pytest.mark.parametrize("data_type", ["real", "split"])
+def test_jacobi_threshold_and_equal_diagonals(data_type):
+    split = data_type == "split"
+    graph = eigenvalue_decomposition(2, sweeps=1, eps_safe=0.5, data_type=data_type)
+    for magnitude in [0, 0.25, 0.5]:
+        pivot = -1j * magnitude if split else -magnitude
+        inputs = [2, 0, 0, -magnitude, 2, 0] if split else [2, pivot, 2]
+        result = np.asarray(graph.evaluate_outputs(inputs))
+        values, vectors = result[:2], result[2:]
+        if split:
+            vectors = vectors[::2] + 1j * vectors[1::2]
+        vectors = vectors.reshape(2, 2)
+        if magnitude < 0.5:
+            np.testing.assert_array_equal(values, [2, 2])
+            np.testing.assert_array_equal(vectors, np.eye(2))
+        else:
+            matrix = np.array([[2, -pivot if split else pivot], [pivot, 2]])
+            np.testing.assert_allclose(matrix @ vectors, vectors * values)
+            np.testing.assert_allclose(np.sort(values), [1.5, 2.5])
+
+
+@pytest.mark.parametrize("data_type", ["real", "split"])
+def test_jacobi_scalar_and_memory_layout(data_type):
+    graph = eigenvalue_decomposition(1, name="scalar", mem=True, data_type=data_type)
+    split = data_type == "split"
+    assert graph.name == "scalar"
+    assert graph.evaluate_outputs([-2, 7] if split else [-2]) == (
+        [-2, 1, 0] if split else [-2, 1]
+    )
+    for address, read in enumerate(graph.input_operations):
+        assert isinstance(read, MemoryRead)
+        assert read.memory_name == ""
+        assert read.address == address
+    expected = [("D[0]", "D", 0)]
+    if split:
+        expected.extend([("V[0,0]_real", "V", 0), ("V[0,0]_imag", "V", 1)])
+    else:
+        expected.append(("V[0,0]", "V", 0))
+    for write, entry in zip(graph.output_operations, expected, strict=True):
+        assert isinstance(write, MemoryWrite)
+        assert (write.name, write.memory_name, write.address) == entry
+
+
+@pytest.mark.parametrize("sweeps", [0, -1, 1.5, True])
+def test_jacobi_invalid_sweeps(sweeps):
+    with pytest.raises(ValueError, match="sweeps"):
+        eigenvalue_decomposition(2, sweeps=sweeps)
+
+
+@pytest.mark.parametrize("eps_safe", [0, -1, np.inf, np.nan, True, 1j])
+def test_jacobi_invalid_threshold(eps_safe):
+    with pytest.raises(ValueError, match="eps_safe"):
+        eigenvalue_decomposition(2, eps_safe=eps_safe)
+
+
+def test_jacobi_rejects_native_complex():
+    with pytest.raises(ValueError, match="data_type"):
+        eigenvalue_decomposition(2, data_type="complex")
+
+
 def _assert_arithmetic(graph, pe):
     counts = graph.operation_counter()
     assert "div" not in counts
@@ -165,7 +365,13 @@ def _assert_arithmetic(graph, pe):
 
 
 @pytest.mark.parametrize(
-    "generator", [cholesky_decomposition, ldlt_decomposition, qr_decomposition]
+    "generator",
+    [
+        cholesky_decomposition,
+        ldlt_decomposition,
+        qr_decomposition,
+        eigenvalue_decomposition,
+    ],
 )
 @pytest.mark.parametrize("size", [0, -1, 1.5, True])
 def test_invalid_size(generator, size):
@@ -174,7 +380,13 @@ def test_invalid_size(generator, size):
 
 
 @pytest.mark.parametrize(
-    "generator", [cholesky_decomposition, ldlt_decomposition, qr_decomposition]
+    "generator",
+    [
+        cholesky_decomposition,
+        ldlt_decomposition,
+        qr_decomposition,
+        eigenvalue_decomposition,
+    ],
 )
 def test_invalid_pe(generator):
     with pytest.raises(ValueError, match="pe must be"):

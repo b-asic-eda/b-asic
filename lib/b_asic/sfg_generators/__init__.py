@@ -26,6 +26,7 @@ from .kalman import (
 )
 from .matrix_decomposition import (
     cholesky_decomposition,
+    eigenvalue_decomposition,
     ldlt_decomposition,
     qr_decomposition,
 )
@@ -78,6 +79,7 @@ __all__ = [
     "cross_correlation",
     "direct_form_1_iir",
     "direct_form_2_iir",
+    "eigenvalue_decomposition",
     "extended_kalman_filter",
     "fir",
     "hankel_matrix_inverse",
