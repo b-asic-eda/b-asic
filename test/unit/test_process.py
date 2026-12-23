@@ -5,7 +5,8 @@ import pytest
 from b_asic.process import PlainMemoryVariable
 
 
-def test_PlainMemoryVariable():
+def test_PlainMemoryVariable(monkeypatch):
+    monkeypatch.setattr(PlainMemoryVariable, "_name_cnt", 0)
     mem = PlainMemoryVariable(3, 0, {4: 1, 5: 2})
     assert mem.write_port == 0
     assert mem.start_time == 3
