@@ -274,16 +274,18 @@ class VhdlPrinter(Printer):
                 a ROM, even when all unit control is distributed.
                 When memory storage is unfolded, use separate PE and memory
                 control ROMs indexed by their respective schedule counters.
-            **compress_control_columns** : bool, default ``True``
-                Omit constant bits and share ROM columns whose scheduled bits
-                agree, directly or after inversion, wherever both are specified.
-                Reconstruct each control at its original width. Local tables
-                share columns within each PE
-                or memory, with aliases into a single decoded word. Disabling
-                compression keeps the merged layout without sharing bits.
-                Top-level muxes and centralized unit controls share columns
-                when indexed by the same schedule counter. Unconstrained ROM
-                bits remain don't-cares; fully unused rows use the VHDL default.
+            **compress_control_columns** : bool or dict, default ``True``
+                Allow greedy merging of columns with different don't-care
+                positions when their specified bits agree directly or after
+                inversion. With ``False``, require matching don't-care positions.
+                Both settings fold constants and share identical or complementary
+                columns within each ROM.
+
+                A dict selects by PE or memory entity name, including the unit's
+                top-level input muxes. Unlisted units use ``"*"`` or, if omitted,
+                ``True``. For example, ``{"mem0": False}``. When multiple units
+                use the same column, all must allow merging before its
+                don't-care positions can be filled.
             **pipeline_control** : :class:`bool`, default ``False``
                 Register all outputs of the centralized control ROM. Component
                 control pipeline options must agree with this setting when supplied.

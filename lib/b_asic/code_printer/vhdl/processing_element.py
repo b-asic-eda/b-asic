@@ -120,7 +120,7 @@ def architecture(
     pipeline_control_signals: bool = False,
     external_control: bool = False,
     controls: Sequence[control.Control] | None = None,
-    compress_control_columns: bool = True,
+    compress_control_columns: control.CompressionOption = True,
     control_reset: bool = False,
 ) -> None:
     """
@@ -152,8 +152,9 @@ def architecture(
         Scheduled binary fields with their VHDL types and register timing.
         If omitted, infer local arithmetic controls from the PE. An empty
         sequence suppresses inference. Static fields become constants.
-    compress_control_columns : bool, default: True
-        Remove constant bits and reuse compatible bit columns in the local ROM.
+    compress_control_columns : bool or dict, default: True
+        Allow merging across different don't-care positions. Identical and
+        complementary columns always share. A dict selects by entity name.
     control_reset : bool, default: False
         Reset registered local controls to the word for the first cycle.
         The entity must expose the corresponding reset port.
@@ -170,7 +171,7 @@ def architecture(
     local_table = control.LocalControlTable(
         io_controls if external_control else all_controls,
         pe.schedule_time,
-        compress=compress_control_columns,
+        compress=control.compression_for(compress_control_columns, pe.entity_name),
     )
     local_table.declarations(f)
     common.write(f, 1, "-- Pipeline, operand, and control signals")

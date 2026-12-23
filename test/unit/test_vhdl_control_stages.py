@@ -56,8 +56,11 @@ def test_adaptor_coefficient_stage(inputs, stage, registered):
     rows = scheduled_rows(code)
     start = stage - int(registered)
     assert rows.keys() == {start % 8, (start + 1) % 8}
-    assert int(rows[start % 8], 2) == 1
-    assert int(rows[(start + 1) % 8], 2) == 2
+    # The coefficients 001 and 010 need one bit and its complement.
+    word = "local_control_word_reg" if registered else "local_control_word"
+    assert f"local_decoded_word <= '0' & {word}(0) & (not {word}(0));" in code
+    assert rows[start % 8] == "0"
+    assert rows[(start + 1) % 8] == "1"
 
 
 @pytest.mark.parametrize(("a_offset", "stage"), [(0, 1), (3, 5)])
@@ -77,10 +80,12 @@ def test_amd_mads_control_stage(a_offset, stage, override):
     printer = VhdlPrinter(
         dt=DataType((8, 23), num_repr=NumRepresentation.FLOATING_POINT)
     )
-    rows = scheduled_rows(
-        generate_control(pe, printer, pipeline_pe_control=True, **options)
+    code = generate_control(pe, printer, pipeline_pe_control=True, **options)
+    assert (
+        "local_decoded_word <= local_control_word_reg(0) & local_control_word_reg(0);"
+        in code
     )
-    assert rows == {(stage - 1) % 8: "00", stage: "11"}
+    assert scheduled_rows(code) == {(stage - 1) % 8: "0", stage: "1"}
 
 
 @pytest.mark.parametrize(("split", "stage"), [((3, 1), 2), ((1, 3), 0), ((0, 4), 0)])
@@ -146,7 +151,7 @@ def test_register_storage_selector_stages(back_registered, output_registered):
         assert "shift_reg(1) when 1," in code
         if not external:
             assert scheduled_rows(code) == {
-                t: back + output
+                t: (back + output)[::-1]  # First logical bit is ROM bit zero.
                 for t, (back, output) in enumerate(
                     zip(scheduled[0].values, scheduled[1].values, strict=True)
                 )

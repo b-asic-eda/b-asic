@@ -79,11 +79,21 @@ def architecture(
     controls: dict[str, list[control.Control]] | None = None,
     streams: list[streaming.Endpoint] | None = None,
     external_schedule_counter: bool = True,
-    compress_control_columns: bool = True,
+    compress_control_columns: control.CompressionOption = True,
     std_logic_vector: bool = False,
     local_reset_units: frozenset[str] = frozenset(),
 ) -> None:
     controls = controls or {}
+    if isinstance(compress_control_columns, dict):
+        names = {
+            unit.entity_name for unit in (*arch.processing_elements, *arch.memories)
+        }
+        for name in compress_control_columns:
+            if name != "*" and name not in names:
+                raise ValueError(f"Unknown compress_control_columns unit: {name!r}")
+            control.compression_for(compress_control_columns, name)
+    else:
+        control.compression_for(compress_control_columns, arch.entity_name)
     unfolded = arch.memory_schedule_time != arch.schedule_time
     memory_counter = "memory_schedule_cnt" if unfolded else "schedule_cnt"
     if streams:
@@ -172,13 +182,14 @@ def architecture(
             (unit_controls + mux_controls, arch.schedule_time, "", "schedule_cnt")
         ]
     compressed = {
-        prefix: control.compress_columns(items, period, prefix)
+        prefix: control.compress_columns(
+            items, period, prefix, compress=compress_control_columns
+        )
         for items, period, prefix, _ in control_groups
-        if compress_control_columns
     }
     for items, period, prefix, _ in control_groups:
         control.declarations(
-            f, items, period, prefix=prefix, compressed=compressed.get(prefix)
+            f, items, period, prefix=prefix, compressed=compressed[prefix]
         )
     has_memory_io = any(memory_io.is_memory_io(pe) for pe in arch.processing_elements)
     if has_memory_io:
@@ -259,7 +270,7 @@ def architecture(
             period,
             prefix=prefix,
             counter=counter,
-            compressed=compressed.get(prefix),
+            compressed=compressed[prefix],
         )
     if has_top_controls:
         common.blank(f)

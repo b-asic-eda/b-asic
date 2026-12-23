@@ -121,15 +121,22 @@ def test_requests_and_read_return_timing():
     assert "-- memory_1: memory name 'B'" in read_code
     assert "p_memory_0_enable <= en and bank_0_active;" in read_code
     assert "p_memory_1_enable <= en and bank_1_active;" in read_code
-    # Uncompressed reader fields: A active, B address, B active, return bank.
-    assert '0 => "100000000"' in read_code
-    assert '2 => "010001101"' in read_code
-    assert '4 => "000000010"' in read_code
+    # B's address bits share with its enable and the low return-bank bit.
+    assert (
+        "local_control_word(1) & '0' & '0' & '0' & local_control_word(1)" in read_code
+    )
+    assert '0 => "001"' in read_code
+    assert '2 => "010"' in read_code
+    assert '4 => "100"' in read_code
     assert "p_memory_0_0_in when 1" in read_code
     assert "p_memory_1_0_in when 2" in read_code
-    # Writer fields: address and enable.
-    assert '2 => "01111"' in write_code
-    assert '4 => "10001"' in write_code
+    # Writer address 7 or 8: the three low address bits are identical.
+    assert (
+        "local_control_word(1) & local_control_word(1) & local_control_word(1)"
+        in write_code
+    )
+    assert '2 => "110"' in write_code
+    assert '4 => "101"' in write_code
     assert "res_overflow_0_reg" not in read_code
 
 

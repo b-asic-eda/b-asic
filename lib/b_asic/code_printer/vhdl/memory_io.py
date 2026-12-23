@@ -113,7 +113,11 @@ def scheduled_controls(pe: "ProcessingElement") -> list[control.Control]:
             ("active", enables, 1, "std_logic"),
         ):
             name = f"bank_{bank}_{suffix}"
-            result.append(control.Control(name, name, vhdl_type, width, values))
+            result.append(
+                control.Control(
+                    name, name, vhdl_type, width, values, unit=pe.entity_name
+                )
+            )
     if read and len(banks) > 1:
         bits = len(banks).bit_length()
         values = ["0" * bits] * pe.schedule_time
@@ -130,6 +134,7 @@ def scheduled_controls(pe: "ProcessingElement") -> list[control.Control]:
                 f"unsigned({bits - 1} downto 0)",
                 bits,
                 values,
+                unit=pe.entity_name,
             )
         )
     return result
