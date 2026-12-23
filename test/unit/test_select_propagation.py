@@ -174,6 +174,79 @@ def test_select_alignment_keeps_input_order_on_ties():
         assert mux.input(2).connected_source is result.input_operations[i + 3].source
 
 
+@pytest.mark.parametrize("depth", [0, 3])
+def test_select_alignment_looks_through_matching_predecessors(depth):
+    p, a, b, c, d, e, f, g, h = inputs = [Input() for _ in range(9)]
+
+    def wrap(value):
+        for _ in range(depth):
+            value = Negation(value)
+        return value
+
+    left = wrap(a * b) + wrap(c - d)
+    right = wrap(e - f) + wrap(g * h)
+    graph = SFG(inputs, [Output(Select(p, left, right))])
+    result = graph.select_propagation()
+    for operation in (Addition, Multiplication, Subtraction):
+        assert len(result.find_by_type(operation)) == 1
+        assert len(graph.find_by_type(operation)) == 2
+    assert len(result.find_by_type(Negation)) == 2 * depth
+    assert len(result.find_by_type(Select)) == 4
+    assert result.select_propagation().operation_counter() == result.operation_counter()
+    for choice in (0, 1, -2):
+        args = choice, 2, 3, 5, 7, 11, 13, 17, 19
+        assert result.evaluate(*args) == graph.evaluate(*args)
+
+
+def test_select_alignment_breaks_arithmetic_tie_by_upstream_select_count():
+    p, a, b, c, d, e, f = inputs = [Input() for _ in range(7)]
+    graph = SFG(inputs, [Output(Select(p, a * b + c * d, c * e + a * f))])
+
+    result = graph.select_propagation()
+    assert len(result.find_by_type(Multiplication)) == 2
+    assert len(result.find_by_type(Select)) == 2
+    for choice in (0, 1):
+        args = choice, 2, 3, 5, 7, 11, 13
+        assert result.evaluate(*args) == graph.evaluate(*args)
+
+
+def test_select_lookahead_counts_shared_boundary_select_once():
+    p, a, b, c, d, e, f = inputs = [Input() for _ in range(7)]
+    graph = SFG(inputs, [Output(Select(p, (a - b) + (c - a), (d - e) + (e - f)))])
+
+    result = graph.select_propagation()
+    # Crossing the two subtractions lets both use Select(p, a, e).
+    assert len(result.find_by_type(Subtraction)) == 2
+    assert len(result.find_by_type(Select)) == 3
+    for choice in (0, 1):
+        args = choice, 2, 3, 5, 7, 11, 13
+        assert result.evaluate(*args) == graph.evaluate(*args)
+
+
+@pytest.mark.parametrize("barrier", ["fanout", "delay", "parameters"])
+def test_select_lookahead_does_not_credit_blocked_merges(barrier):
+    p, a, b, c, d = inputs = [Input() for _ in range(5)]
+    if barrier == "delay":
+        x, y = Delay(a), Delay(b)
+    elif barrier == "parameters":
+        x, y = ConstantMultiplication(2, a), ConstantMultiplication(3, b)
+    else:
+        x, y = Negation(a), Negation(b)
+    outputs = [Output(Select(p, x + c, d + y))]
+    if barrier == "fanout":
+        outputs.append(Output(x))
+    graph = SFG(inputs, outputs)
+    result = graph.select_propagation()
+
+    # Neither order saves another operation. Keep the original pairing (x, d).
+    add = result.find_by_type(Addition)[0]
+    mux = add.input(0).connected_source.operation
+    assert mux.input(2).connected_source is result.input_operations[4].source
+    for choice in (0, 1):
+        args = choice, 2, 3, 5, 7
+        assert result.evaluate(*args) == graph.evaluate(*args)
+
+
 @pytest.mark.parametrize("operation", [Min, Max])
 def test_select_alignment_preserves_first_operand_for_unordered_values(operation):
     p, a, b = inputs = [Input() for _ in range(3)]
