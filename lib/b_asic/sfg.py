@@ -59,7 +59,6 @@ if TYPE_CHECKING:
 DelayQueue = list[tuple[str, ResultKey, OutputPort]]
 OpSpecifier = GraphID | type[Operation] | Operation
 OpInstanceSpecifier = GraphID | Operation
-_SelectSources = dict[tuple[OutputPort, OutputPort, OutputPort], OutputPort]
 
 
 _OPERATION_SHAPE: defaultdict[TypeName, str] = defaultdict(lambda: "ellipse")
@@ -70,60 +69,6 @@ _OPERATION_SHAPE.update(
         Delay.type_name(): "square",
     }
 )
-
-
-def _input_variants(
-    operation: Operation,
-) -> Iterator[tuple[Operation, tuple[int, ...]]]:
-    """Yield the original order and any declared swap preserving output order."""
-    yield operation, tuple(range(operation.input_count))
-    if operation.input_count < 2 or not operation.is_swappable:
-        return
-    # A swap may also modify parameters or reorder outputs. Inspect a detached
-    # copy so the caller can check compatibility without touching live ports.
-    swapped = cast(Operation, operation.copy())
-    inputs = list(swapped.inputs)
-    outputs = list(swapped.outputs)
-    swapped.swap_io()
-    if list(swapped.outputs) == outputs:
-        yield swapped, tuple(inputs.index(port) for port in swapped.inputs)
-
-
-def _select_input_pairs(
-    left: Operation, right: Operation, condition: OutputPort, shared: _SelectSources
-) -> list[tuple[OutputPort, OutputPort]] | None:
-    """Align the false branch to minimize distinct new input Selects."""
-    from b_asic.core_operations import Max, Min  # noqa: PLC0415
-
-    best = None
-    best_cost = left.input_count + 1
-    for variant, order in _input_variants(right):
-        # min/max return the first operand on ties and unordered comparisons
-        # (notably signed zeros and NaNs), despite being algebraically swappable.
-        if variant is not right and isinstance(right, (Min, Max)):
-            continue
-        try:
-            if left.params != variant.params or getattr(
-                left, "real_valued", None
-            ) != getattr(variant, "real_valued", None):
-                continue
-        except (TypeError, ValueError):
-            continue
-        pairs = [
-            (
-                cast(OutputPort, port.connected_source),
-                cast(OutputPort, right.input(index).connected_source),
-            )
-            for port, index in zip(left.inputs, order, strict=True)
-        ]
-        cost = len(
-            {(a, b) for a, b in pairs if a is not b and (condition, a, b) not in shared}
-        )
-        if cost < best_cost:
-            best, best_cost = pairs, cost
-            if not cost:
-                break
-    return best
 
 
 class GraphIDGenerator:
@@ -1633,51 +1578,6 @@ class SFG(AbstractOperation):
             decompose=decompose,
         )
 
-    def _simplify_selects(self) -> _SelectSources | None:
-        """Return reusable Selects, or None if rewiring requires another pass."""
-        from b_asic.comparison_operations import Select  # noqa: PLC0415
-
-        shared: _SelectSources = {}
-        changed = False
-        for select in self.operations:
-            if type(select) is not Select or not select.output(0).signals:
-                continue
-            condition = select.input(0).connected_source
-            if condition is None:
-                continue
-            # Only this edge knows the outcome. Other consumers of the inner
-            # Select must still see both alternatives.
-            for index in (1, 2):
-                port = select.input(index)
-                source = port.connected_source
-                if source is None or type(source.operation) is not Select:
-                    continue
-                inner = source.operation
-                if inner.input(0).connected_source is condition:
-                    branch = inner.input(index).connected_source
-                    if branch is not None and branch is not source:
-                        port.signals[0].set_source(branch)
-                        changed = True
-
-            yes = select.input(1).connected_source
-            no = select.input(2).connected_source
-            if yes is None or no is None:
-                continue
-            output = select.output(0)
-            replacement = (
-                yes if yes is no else shared.setdefault((condition, yes, no), output)
-            )
-            if replacement is not output:
-                for signal in list(output.signals):
-                    signal.set_source(replacement)
-                changed = True
-
-        if changed:
-            # Dead arms would otherwise retain fanout and block propagation.
-            self._disconnect_dead_operations(set(self.operations))
-            return None
-        return shared
-
     def select_propagation(self) -> "SFG":
         """
         Return a copy with redundant Selects and matching branch operations merged.
@@ -1692,9 +1592,10 @@ class SFG(AbstractOperation):
         ``f(Select(c, a, d), Select(c, b, e))`` until no further propagation
         applies. Branch operations must have the same exact type, parameters,
         port counts, and selected output index after alignment. Try legal input
-        swaps on the false branch, keeping the original order on ties. Prefer
-        the order requiring fewer distinct new Selects at this level. For
-        example, ``Select(c, a*x, x*b)`` becomes ``Select(c, a, b) * x``.
+        swaps on the false branch. Look through matching predecessors to
+        maximize operation merges, then minimize distinct new Selects. Keep
+        the original order on ties. For example, ``Select(c, a*x, x*b)``
+        becomes ``Select(c, a, b) * x``.
         Selecting the same source twice becomes direct wiring. Min and Max
         retain input order to preserve signed zero and NaN behavior.
 
@@ -1706,81 +1607,9 @@ class SFG(AbstractOperation):
 
         This is an algebraic transformation intended before scheduling.
         """
-        from b_asic.comparison_operations import Select  # noqa: PLC0415
+        from b_asic._select import _select_propagation  # noqa: PLC0415
 
-        result = self()
-        while True:
-            selections = result._simplify_selects()
-            if selections is None:
-                result._refresh_components()
-                continue
-            for select in result.find_by_type(Select):
-                condition, yes, no = (port.connected_source for port in select.inputs)
-                if condition is None or yes is None or no is None:
-                    continue
-                left, right = yes.operation, no.operation
-                if (
-                    left is right
-                    or type(left) is not type(right)
-                    or (left.input_count, left.output_count)
-                    != (right.input_count, right.output_count)
-                    or yes.index != no.index
-                    or isinstance(
-                        left,
-                        (Select, Delay, Compression, Expansion, SFG, Input, Output),
-                    )
-                ):
-                    continue
-                branches = (left, right)
-                if any(
-                    signal.destination is None
-                    or signal.destination.operation is not select
-                    for operation in branches
-                    for port in operation.outputs
-                    for signal in port.signals
-                ):
-                    continue
-                # Avoid moving a selector into its own condition or feedback.
-                if condition.operation in (*branches, select) or any(
-                    (source := port.connected_source) is None
-                    or source.operation in (*branches, select)
-                    for branch in branches
-                    for port in branch.inputs
-                ):
-                    continue
-                pairs = _select_input_pairs(left, right, condition, selections)
-                if pairs is None:
-                    continue
-                for index, (a, b) in enumerate(pairs):
-                    if a is b:
-                        source = a
-                    else:
-                        key = (condition, a, b)
-                        if key not in selections:
-                            upstream = cast(Select, select.copy())
-                            upstream.name = Name("")
-                            upstream.graph_id = GraphID("")
-                            upstream.input(0).connect(condition)
-                            upstream.input(1).connect(a)
-                            upstream.input(2).connect(b)
-                            selections[key] = upstream.output(0)
-                        source = selections[key]
-                    for signal in list(left.input(index).signals):
-                        signal.set_source(source)
-                for port in right.inputs:
-                    for signal in list(port.signals):
-                        signal.remove_source()
-                        signal.remove_destination()
-                for signal in list(select.output(0).signals):
-                    signal.set_source(yes)
-                for port in select.inputs:
-                    for signal in list(port.signals):
-                        signal.remove_source()
-                        signal.remove_destination()
-                break
-            else:
-                return result
-            result._refresh_components()
+        return _select_propagation(self)
 
     def negation_propagation(
         self,
@@ -2840,6 +2669,7 @@ class SFG(AbstractOperation):
         With *delayed*, custom operations must also be time invariant. Multirate
         operations are treated as boundaries and are not compared in this mode.
         """
+        from b_asic._select import _input_variants  # noqa: PLC0415
         from b_asic.core_operations import (  # noqa: PLC0415
             Addition,
             AddSub,
