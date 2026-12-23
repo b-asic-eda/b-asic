@@ -14,6 +14,7 @@ from b_asic.llvm._importer import (
     llvm_to_sfg,
 )
 from b_asic.llvm._memory import LLVMArray
+from b_asic.llvm._specialization import _Bindings
 from b_asic.sfg import SFG
 
 
@@ -44,6 +45,7 @@ def c_to_sfg(
     clang: str | os.PathLike[str] = "clang",
     language: str | None = None,
     extra_args: Sequence[str] = (),
+    specialize: _Bindings | None = None,
     arrays: Mapping[str, LLVMArray] | None = None,
     infer_arrays: bool = False,
     save_ir: str | os.PathLike[str] | None = None,
@@ -66,6 +68,10 @@ def c_to_sfg(
         Additional compiler arguments, for example ``["-Iinclude", "-DCOUNT=4"]``
         or ``["-std=c++20"]``. Paths are relative to the current working directory.
         Passed as individual arguments without a shell.
+    specialize : mapping of str to bool, int or float, optional
+        Bind scalar parameters by LLVM argument name before importer optimization.
+        Bound arguments do not become graph inputs. Use argN for an unnamed
+        argument at zero-based position N.
     arrays : mapping of str to LLVMArray, optional
         Array roles and interfaces, as for :func:`llvm_to_sfg`.
     infer_arrays : bool, default: False
@@ -120,6 +126,9 @@ def c_to_sfg(
             "-ffp-contract=off",
             "-fno-math-errno",
             "-funroll-loops",
+            # Leave runtime bounds intact until the importer binds them.
+            # Otherwise Clang can emit a non-unrollable remainder loop.
+            *(["-mllvm", "-unroll-runtime=false"] if specialize else []),
             "-mllvm",
             "-unroll-threshold=1000000",
             "-mllvm",
@@ -135,6 +144,7 @@ def c_to_sfg(
     return llvm_to_sfg(
         ir,
         function_name,
+        specialize=specialize,
         arrays=arrays,
         infer_arrays=infer_arrays,
         source_map=source_map,
@@ -147,6 +157,7 @@ def cpp_to_sfg(
     *,
     clang: str | os.PathLike[str] = "clang",
     extra_args: Sequence[str] = (),
+    specialize: _Bindings | None = None,
     arrays: Mapping[str, LLVMArray] | None = None,
     infer_arrays: bool = False,
     save_ir: str | os.PathLike[str] | None = None,
@@ -159,6 +170,7 @@ def cpp_to_sfg(
         clang=clang,
         language="c++",
         extra_args=extra_args,
+        specialize=specialize,
         arrays=arrays,
         infer_arrays=infer_arrays,
         save_ir=save_ir,
@@ -172,6 +184,7 @@ def rust_to_sfg(
     *,
     rustc: str | os.PathLike[str] = "rustc",
     extra_args: Sequence[str] = (),
+    specialize: _Bindings | None = None,
     arrays: Mapping[str, LLVMArray] | None = None,
     infer_arrays: bool = False,
     save_ir: str | os.PathLike[str] | None = None,
@@ -189,7 +202,7 @@ def rust_to_sfg(
     compiler arguments, such as ``["--edition=2024"]``, are passed individually.
     Compiler warnings become :class:`LLVMImportWarning`; compilation errors
     raise :class:`RuntimeError` with the diagnostics. The supported operations
-    and the ``arrays`` and ``infer_arrays`` options are the same as for
+    and the ``specialize``, ``arrays`` and ``infer_arrays`` options are the same as for
     :func:`llvm_to_sfg`. See :ref:`rust-array-state` for fixed-size Rust array
     arguments, memory or stream ports, and persistent state. As with
     :func:`c_to_sfg`, ``save_ir`` retains the emitted IR even on import failure,
@@ -210,6 +223,7 @@ def rust_to_sfg(
         "-Cpanic=abort",
         "-Cno-vectorize-loops",
         "-Cno-vectorize-slp",
+        *(["-Cllvm-args=-unroll-runtime=false"] if specialize else []),
         "-o",
         "-",
         str(path),
@@ -219,6 +233,7 @@ def rust_to_sfg(
     return llvm_to_sfg(
         ir,
         function_name,
+        specialize=specialize,
         arrays=arrays,
         infer_arrays=infer_arrays,
         source_map=source_map,

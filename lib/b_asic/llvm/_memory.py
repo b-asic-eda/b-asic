@@ -151,12 +151,16 @@ class _ArrayContext:
         globals_: Sequence["ValueRef"],
         arrays: Mapping[str, LLVMArray],
         issues: list[str],
+        *,
+        bound: frozenset[str] = frozenset(),
     ) -> None:
         self.arrays = arrays
         self.issues = issues
         self.arguments = list(function.arguments)
         self.argument_names = {
-            arg: arg.name or f"arg{index}" for index, arg in enumerate(self.arguments)
+            arg: name
+            for index, arg in enumerate(self.arguments)
+            if (name := arg.name or f"arg{index}") not in bound
         }
         self.globals = {"@" + value.name: value for value in globals_}
         known = set(self.argument_names.values()) | set(self.globals)

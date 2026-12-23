@@ -32,7 +32,8 @@ Writing code that becomes a static SFG
   LLVM ``float`` and ``double`` are accepted. Their conversions are wires,
   so do not depend on intermediate rounding in mixed-precision code.
 * Loops must have a fixed, compile-time trip count and be fully unrolled by
-  the compiler or importer. Integer loop counters are fine if optimization removes them. A
+  the compiler or importer. Bind scalar bounds with ``specialize`` if they
+  are not fixed in the source. Integer loop counters are fine if optimization removes them. A
   constant bound alone does not guarantee successful unrolling. Nested loops
   can produce very large graphs.
 * ``if``/``else`` and the conditional operator may use runtime comparisons.
@@ -59,6 +60,50 @@ allows math intrinsics without preserving C ``errno`` effects. These flags are
 requests to the optimizer, not a guarantee of acceptable IR. No fast-math flags
 are enabled by default. Custom compiler options can affect numerical behavior;
 the importer always checks the final result.
+
+Compile-time parameter specialization
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``specialize`` to turn a runtime parameter into a constant before the
+importer optimizes LLVM IR. For example, an FIR filter can keep its ordinary
+C interface without a preprocessor definition for the number of taps:
+
+.. code-block:: c
+
+    // fir.c
+    double fir(const double *x, const double *h, int length) {
+        double sum = 0.0;
+        for (int i = 0; i < length; i++)
+            sum += x[i] * h[i];
+        return sum;
+    }
+
+.. code-block:: python
+
+    from b_asic import c_to_sfg
+
+    graph = c_to_sfg(
+        "fir.c", "fir", specialize={"length": 16}, infer_arrays=True,
+    )
+    assert graph.input_count == 32
+
+The importer unrolls the loop and infers 16 inputs each for ``x`` and ``h``.
+``length`` is no longer an input. To fix the coefficients as well, pass
+``arrays={"h": LLVMArray("constant", 16, initial_values=taps, element_type="double")}``
+with 16 values in ``taps``. Only the sample inputs remain.
+
+The same option works with C++, Rust, textual LLVM IR, LLVM files and
+``analyze_llvm``. Use the LLVM argument name without ``%``, or ``argN`` for
+an unnamed argument at its original zero-based position. Bind ``i1`` to a
+boolean or 0/1, other integers to a signed value or unsigned bit pattern
+that fits the LLVM width, and ``float`` or ``double`` to a number. Floating
+values are encoded at the parameter's declared precision. Pointers use
+``arrays``, not ``specialize``.
+
+Bindings apply only to the selected function. They can also resolve branches
+and array indices. Remaining loops and dynamic addresses are still rejected.
+``save_ir`` retains the compiler output **before** binding, so the same file
+can be imported again with a different length.
 
 A C example
 -----------
@@ -90,7 +135,7 @@ After unrolling and constant folding the function contains only arithmetic:
     sfg = c_to_sfg("kernel.c", function_name="kernel")
     assert sfg.evaluate(2.0, 3.0) == 26.0
 
-Inputs follow the original argument order, including arguments optimized out
+Unbound inputs follow the original argument order, including arguments optimized out
 by Clang. The return value becomes the graph's single output. LLVM value names
 are used as operation names where available.
 
@@ -665,13 +710,16 @@ building an SFG:
     }
     """
     print(list_llvm_functions(ir))  # {'gain': 'float (ptr, float)'}
-    report = analyze_llvm(ir, "gain", infer_arrays=True)
+    report = analyze_llvm(ir, "gain", specialize={"scale": 0.5}, infer_arrays=True)
     print(report)
     assert report.inferred_arrays["samples"].size == 4
     if report.supported:
-        graph = llvm_to_sfg(ir, "gain", arrays=report.arrays)
+        graph = llvm_to_sfg(
+            ir, "gain", specialize=report.specialize, arrays=report.arrays,
+        )
 
-The report groups scalar and array ports, persistent state (``state``) and
+The report keeps the original LLVM signatures and lists bound arguments
+in ``specialize``. It groups the remaining scalar and array ports, persistent state (``state``) and
 fixed storage (``constants``) separately. Each group has a ``count`` of scalar
 elements; ``indices`` identifies sparse writes, state or coefficient accesses.
 ``arrays`` contains the effective configuration,
