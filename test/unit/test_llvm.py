@@ -123,7 +123,6 @@ def test_undefined_values_are_rejected(value):
         "%v = frem float %x, 2.0",
         "%v = fptosi float %x to i32",
         "%v = freeze float %x",
-        "%v = fpext float %x to double",
     ],
 )
 def test_unsupported_instructions_even_when_unused(instruction):
@@ -134,19 +133,30 @@ def test_unsupported_instructions_even_when_unused(instruction):
         llvm_to_sfg(f"define float @bad(float %x) {{ {instruction}\n ret float %x }}")
 
 
-def test_reports_all_unsupported_instructions():
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always", LLVMImportWarning)
-        with pytest.raises(UnsupportedLLVMError):
-            llvm_to_sfg("""
-define float @bad(float %x) {
+def test_promote_static_alloca():
+    graph = llvm_to_sfg("""
+define float @identity(float %x) {
   %a = alloca float
   store float %x, ptr %a
   %v = load float, ptr %a
   ret float %v
 }
 """)
-    assert len(caught) == 3
+    assert graph.evaluate(3.0) == 3.0
+
+
+def test_reports_all_unsupported_instructions():
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", LLVMImportWarning)
+        with pytest.raises(UnsupportedLLVMError):
+            llvm_to_sfg("""
+define i32 @bad(float %x) {
+  %v = fptosi float %x to i32
+  %w = mul i32 %v, 3
+  ret i32 %w
+}
+""")
+    assert len(caught) == 2
     assert all(issubclass(w.category, LLVMImportWarning) for w in caught)
 
 
@@ -154,7 +164,7 @@ define float @bad(float %x) {
     ("signature", "body"),
     [
         ("ptr %x", "ret float 0.0"),
-        ("<2 x float> %x", "ret float 0.0"),
+        ("<vscale x 2 x float> %x", "ret float 0.0"),
         ("float %x, ...", "ret float %x"),
     ],
 )
@@ -219,7 +229,6 @@ end:
         "%v = udiv i32 %x, 2",
         "%v = srem i32 %x, 2",
         "%v = shl i32 %x, 1",
-        "%v = icmp slt i32 %x, 2",
         "%v = sitofp i32 %x to float",
         "%v = zext i32 %x to i64",
         "%v = and i32 %x, 1",
@@ -571,6 +580,17 @@ def clang():
     if compiler is None:
         pytest.skip("Clang is not installed")
     return compiler
+
+
+def test_c_integer_gate_and_mixed_precision(tmp_path, clang):
+    path = tmp_path / "gate.c"
+    path.write_text(
+        "float gate(int mode, float x) { return mode == 2 ? 0.1 * x + 1.0 : -x; }",
+        encoding="utf-8",
+    )
+    graph = c_to_sfg(path, clang=clang)
+    assert graph.evaluate(2, 3.0) == 1.3
+    assert graph.evaluate(-1, 3.0) == -3.0
 
 
 def test_c_loop_and_compile_time_branch(tmp_path, clang):

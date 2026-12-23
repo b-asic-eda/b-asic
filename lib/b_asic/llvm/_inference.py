@@ -4,7 +4,14 @@ import math
 import re
 import struct
 
-from b_asic._llvm_memory import LLVMArray, _ArrayContext, _shape, _UnsupportedMemory
+from b_asic.llvm._memory import (
+    LLVMArray,
+    _access_type,
+    _ArrayContext,
+    _memory_intrinsic,
+    _shape,
+    _UnsupportedMemory,
+)
 
 _NUMBER = r"(?:0x[0-9A-Fa-f]{16}|[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
 
@@ -79,19 +86,59 @@ def _infer_arrays(function, globals_, instructions, explicit, issues):
             )
         return None
 
-    types = {}
+    types = {
+        name: {arr.element_type}
+        for name, arr in candidates.items()
+        if name in globals_by_name
+    }
+    copies = []
     for inst in instructions:
         operands = list(inst.operands)
         if inst.opcode == "getelementptr":
             name = origin(operands[0])
             if name is not None:
                 origins[inst] = name
+                match = re.search(
+                    r"getelementptr(?:\s+(?:inbounds|nuw|nusw))*\s+([^,]+),", str(inst)
+                )
+                if match:
+                    try:
+                        _, element = _shape(match[1])
+                    except _UnsupportedMemory:
+                        continue
+                    if element != "i8":
+                        types.setdefault(name, set()).add(element)
         elif inst.opcode in {"load", "store"}:
             name = origin(operands[0] if inst.opcode == "load" else operands[1])
             if name is not None:
                 types.setdefault(name, set()).add(
-                    str(inst.type if inst.opcode == "load" else operands[0].type)
+                    _access_type(
+                        inst.type if inst.opcode == "load" else operands[0].type
+                    )[0]
                 )
+        elif _memory_intrinsic(inst) == "memcpy":
+            dst, src = origin(operands[0]), origin(operands[1])
+            if (
+                dst
+                and src
+                and operands[2].value_kind.name == "constant_int"
+                and operands[2].get_constant_value()
+            ):
+                copies.append((dst, src))
+    for name, array in explicit.items():
+        if not isinstance(array, LLVMArray):
+            raise TypeError(f"Array {name!r} must be an LLVMArray.")
+        types.setdefault(name, set()).add(array.element_type)
+    # Opaque pointers carry no width. Propagate known types across copies,
+    # but never guess a float/double layout from the byte count alone.
+    changed = True
+    while changed:
+        changed = False
+        for dst, src in copies:
+            union = types.get(dst, set()) | types.get(src, set())
+            if types.get(dst, set()) != union or types.get(src, set()) != union:
+                types[dst] = types[src] = union
+                changed = True
     for name, elements in types.items():
         if (
             name in candidates
@@ -102,8 +149,6 @@ def _infer_arrays(function, globals_, instructions, explicit, issues):
                 "inout", candidates[name].size, element_type=next(iter(elements))
             )
     for name, array in explicit.items():
-        if not isinstance(array, LLVMArray):
-            raise TypeError(f"Array {name!r} must be an LLVMArray.")
         candidates[name] = LLVMArray(
             "inout", array.size, element_type=array.element_type
         )
@@ -111,26 +156,31 @@ def _infer_arrays(function, globals_, instructions, explicit, issues):
     probe = _ArrayContext(function, globals_, candidates, [])
     accesses = {}
     for inst in instructions:
-        if inst.opcode not in {"getelementptr", "load", "store"}:
+        if inst.opcode not in {
+            "getelementptr",
+            "load",
+            "store",
+        } and not _memory_intrinsic(inst):
             continue
         try:
             probe.plan(inst)
         except _UnsupportedMemory:
             # The regular validation reports unsupported/ambiguous accesses.
             continue
-        if inst.opcode != "getelementptr":
-            name, index = probe.accesses[inst]
-            reads, writes, indices = accesses.setdefault(name, (set(), set(), set()))
-            (reads if inst.opcode == "load" else writes).add(inst)
-            indices.add(index)
+        if inst in probe.accesses:
+            access = probe.accesses[inst]
+            for kind, addresses in enumerate((access.reads, access.writes)):
+                for name, index in addresses:
+                    groups = accesses.setdefault(name, (set(), set()))
+                    groups[kind].add(index)
 
     inferred = dict(explicit)
-    for name, (reads, writes, indices) in accesses.items():
+    for name, (reads, writes) in accesses.items():
         if name in inferred:
             continue
         if len(types.get(name, ())) != 1:
             issues.append(
-                f"Cannot infer mixed element types for {name!r}; provide an LLVMArray mapping."
+                f"Cannot infer missing or mixed element types for {name!r}; provide an LLVMArray mapping."
             )
             continue
         candidate = candidates[name]
@@ -151,7 +201,9 @@ def _infer_arrays(function, globals_, instructions, explicit, issues):
             )
         else:
             role = "inout" if reads and writes else "input" if reads else "output"
-            size = candidate.size if global_value is not None else max(indices) + 1
+            size = (
+                candidate.size if global_value is not None else max(reads | writes) + 1
+            )
             inferred[name] = LLVMArray(role, size, element_type=candidate.element_type)
     for name in names.values():
         if name in candidates and name not in inferred:

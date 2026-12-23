@@ -116,7 +116,7 @@ A C example
 -----------
 
 Write a pure function with scalar ``float`` inputs and one ``float`` return.
-Use ``f`` suffixes on constants to avoid implicit double-precision conversions:
+Use ``f`` suffixes on constants to keep the C arithmetic single precision:
 
 .. code-block:: c
 
@@ -181,8 +181,9 @@ predicates retain their ordered/unordered NaN comparison behavior.
 Both arithmetic branches execute in the resulting SFG; selection chooses their
 result. Conditions do not guard invalid arithmetic or provide short-circuit
 evaluation. For example, ``x != 0 ? 1 / x : 0`` can still raise division by zero
-in Python simulation. Runtime loops, switches, exceptions, and other side
-effects remain unsupported. Constant-address array loads and stores can cross
+in Python simulation. An acyclic ``switch`` selects among case destinations
+and a default, including multiple labels for the same destination. Runtime
+loops and exceptions remain unsupported. Constant-address loads and stores can cross
 acyclic branches. The importer tracks each element's current value and merges
 different incoming values using selectors. A store after a merge, such as
 ``sum[i] = s``, uses the merged scalar directly. Later loads see the latest
@@ -385,8 +386,25 @@ Different configured names denote disjoint storage. Use C ``restrict`` or C++
 Clang. An in-place algorithm should use one ``inout`` array rather than two
 names for overlapping buffers. Dynamic addresses, partial-element accesses,
 pointer reinterpretation to other element widths, volatile/atomic accesses,
-and memory-copy intrinsics are unsupported. Local scratch allocations must
-still be optimized away.
+and overlapping copies between different starting addresses are unsupported.
+Local scratch allocations must be promoted to SSA values during normalization.
+
+Block copies and fills
+~~~~~~~~~~~~~~~~~~~~~~
+
+Nonvolatile ``llvm.memcpy`` and ``llvm.memset`` become assignments, not new
+memory operations. Both require static addresses and a constant byte count
+covering whole elements. Copy endpoints must have the same element type.
+A fill repeats the constant byte across the representation of each float
+or double: byte zero gives 0.0, but byte one does **not** give 1.0.
+The same bounds, store forwarding, initialization and state rules apply as
+for scalar accesses. A zero-byte transfer does nothing.
+
+Opaque pointers alone do not describe the element width. Inference uses
+typed accesses, globals and explicit mappings, and propagates the width
+between copy endpoints. If a copy is the only access to two pointer
+arguments, supply at least one mapping, for example
+``arrays={"src": LLVMArray("input", 4)}, infer_arrays=True`` for four floats.
 
 Persistent state with delays
 ----------------------------
@@ -471,16 +489,17 @@ Writing code that becomes a static SFG
 --------------------------------------
 
 * Use scalar floating-point inputs/returns or explicitly configured arrays. Both
-  LLVM ``float`` and ``double`` are accepted. Prefer consistent C ``float``
-  arithmetic; mixed precision can introduce unsupported conversion instructions.
+  LLVM ``float`` and ``double`` are accepted. Their conversions are wires,
+  so do not depend on intermediate rounding in mixed-precision code.
 * Loops must have a fixed, compile-time trip count and be fully unrolled by
-  Clang. Integer loop counters are fine if optimization removes them. A
+  the compiler or importer. Integer loop counters are fine if optimization removes them. A
   constant bound alone does not guarantee successful unrolling. Nested loops
   can produce very large graphs.
 * ``if``/``else`` and the conditional operator may use runtime comparisons.
   Acyclic branches, phi nodes, and selectors become static dataflow. Both
   arithmetic branches execute, and loops must still be fully unrolled.
-  Switches must resolve at compile time or lower to supported branches.
+  Integer switches may select paths at runtime, but jump tables with dynamic
+  memory accesses are not supported.
 * Configure pointer arguments and globals with ``LLVMArray`` or enable
   ``infer_arrays=True``. Keep their
   addresses constant after loop unrolling, and distinguish input/output buffers
@@ -504,26 +523,38 @@ the importer always checks the final result.
 Supported LLVM and diagnostics
 ------------------------------
 
-The selected function must have an acyclic control-flow graph, scalar
-``float``/``double``, integer, or boolean ``i1`` arguments or configured pointers,
-and a scalar floating-point, integer, boolean, or ``void`` return. Supported arithmetic
+After normalization the selected function must have an acyclic control-flow graph.
+Arguments and results can be ``float``, ``double``, integer, boolean ``i1`` or
+fixed collections of these values. Configured pointer arguments and ``void``
+returns are also supported. Supported arithmetic
 instructions are ``fadd``, ``fsub``, ``fmul``, ``fdiv``, ``fneg``, and calls to the
 ``f32`` and ``f64`` variants of ``llvm.sqrt``, ``llvm.fabs``, ``llvm.copysign``,
 ``llvm.fma``, ``llvm.fmuladd``, ``llvm.minnum``, ``llvm.maxnum``, ``llvm.minimum``,
 and ``llvm.maximum``. Multiply-add calls become a single MAD operation; simulation
 does not guarantee fused rounding.
-All scalar ``fcmp`` predicates, ``select``, ``br``, ``phi``, and boolean ``i1``
+All scalar floating-point ``fcmp`` and integer ``icmp`` predicates,
+``select``, ``br``, ``switch``, ``phi``, and boolean ``i1``
 ``and``/``or``/``xor`` are supported. Unreachable blocks are rejected.
-Constant-address ``getelementptr``, scalar ``load``, and scalar ``store`` are
-also supported for configured arrays. Floating-point constants become Python
+Configured arrays support constant-address ``getelementptr`` and contiguous
+``load`` and ``store`` of scalars, fixed vectors and dense arrays of scalars.
+Floating-point constants become Python
 ``float`` constants. Scalar integers (``iN``, with ``i1`` reserved for booleans)
 use :attr:`~b_asic.signal_type.SignalType.INTEGER` and support setting values,
 ``add``, and ``sub``, including assignment through ``select`` and ``phi``.
 Integer constants become signed Python integers, preserving their exact values.
+Supply integers using signed representatives, including for unsigned comparisons:
+for ``i8``, -1 represents the bit pattern 255. Unsigned ordering places negative
+representatives above nonnegative ones. For ``i1``, true is signed -1 or unsigned 1.
 LLVM bit widths and overflow wrapping are not reproduced in simulation.
-Integer arrays, other integer arithmetic, integer comparisons and bitwise logic,
-casts, vectors, aggregates, undefined/poison values, cyclic control
-flow, and other calls are unsupported.
+``fpext`` and ``fptrunc`` between float and double do not round or add operations.
+
+Fixed vectors, structs and by-value arrays flatten in field/lane order,
+recursively. Return ports precede array writes. ``extractvalue``, ``insertvalue``,
+``extractelement``, ``insertelement`` and ``shufflevector`` route existing signals
+using constant indices or masks. Undefined or poison lanes can be discarded
+or overwritten, but not read as scalars, returned or stored. Scalable vectors,
+vector arithmetic, integer memory arrays, other integer arithmetic and casts,
+and arbitrary external calls remain unsupported.
 
 Each unsupported construct in the selected function produces an
 :class:`~b_asic.llvm.LLVMImportWarning`, followed by
@@ -555,8 +586,13 @@ Importing LLVM directly
 
 Omit ``function_name`` only when the module contains exactly one function
 definition; declarations of intrinsics or external functions do not count.
-Direct LLVM import parses and verifies the IR but does not optimize it. Use
-Clang or LLVM's ``opt`` beforehand to simplify independently generated IR.
+All entry points use the same normalization pipeline. It requests inlining of
+``alwaysinline`` helpers, promotion of local storage (SROA), loop simplification
+and unrolling. The importer validates this form before dead-code removal.
+It then tries constant propagation, instruction combining, control-flow
+simplification, dead-code elimination and switch lowering. If cleanup changes
+memory accesses, precision casts or integer arithmetic, or introduces unsupported
+instructions, the importer uses the validated form instead.
 
 To inspect compiler output manually, start with::
 
