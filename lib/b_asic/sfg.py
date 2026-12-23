@@ -1599,11 +1599,15 @@ class SFG(AbstractOperation):
         Selecting the same source twice becomes direct wiring. Min and Max
         retain input order to preserve signed zero and NaN behavior.
 
-        Distinct tests are not reordered. Delays, rate changes, and nested SFGs
-        are boundaries. Branch operations with other consumers are retained
-        without propagation. The surviving true branch operation keeps its ID,
-        name, and timing. Input and output ordering is preserved, including
-        inputs that become unused.
+        When both data inputs are Selects testing the same predicate, try
+        exchanging the outer and inner predicates. Compare both orders after
+        propagation and simplification, preferring fewer internal non-Select
+        operations, then fewer Selects. Keep the current order on ties.
+
+        Delays, rate changes, and nested SFGs are boundaries. Branch operations
+        with other consumers are retained without propagation. The surviving
+        true branch operation keeps its ID, name, and timing. Input and output
+        ordering is preserved, including inputs that become unused.
 
         This is an algebraic transformation intended before scheduling.
         """

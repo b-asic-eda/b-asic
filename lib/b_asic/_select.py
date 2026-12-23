@@ -187,9 +187,21 @@ def _simplify_selects(graph: SFG) -> _SelectSources | None:
     return shared
 
 
-def _select_propagation(graph: SFG) -> SFG:
-    """Simplify and propagate on one copy, rescoring after each merge."""
-    result = graph()
+def _new_select(
+    template: Select, condition: OutputPort, yes: OutputPort, no: OutputPort
+) -> OutputPort:
+    """Create an unnamed Select with the original timing and a fresh ID."""
+    upstream = cast(Select, template.copy())
+    upstream.name = Name("")
+    upstream.graph_id = GraphID("")
+    upstream.input(0).connect(condition)
+    upstream.input(1).connect(yes)
+    upstream.input(2).connect(no)
+    return upstream.output(0)
+
+
+def _propagate_direct(result: SFG) -> SFG:
+    """Simplify and propagate in place without exploring predicate exchanges."""
     while True:
         selections = _simplify_selects(result)
         if selections is None:
@@ -209,13 +221,7 @@ def _select_propagation(graph: SFG) -> SFG:
                 else:
                     key = (condition, a, b)
                     if key not in selections:
-                        upstream = cast(Select, select.copy())
-                        upstream.name = Name("")
-                        upstream.graph_id = GraphID("")
-                        upstream.input(0).connect(condition)
-                        upstream.input(1).connect(a)
-                        upstream.input(2).connect(b)
-                        selections[key] = upstream.output(0)
+                        selections[key] = _new_select(select, condition, a, b)
                     source = selections[key]
                 for signal in list(left.input(index).signals):
                     signal.set_source(source)
@@ -233,3 +239,76 @@ def _select_propagation(graph: SFG) -> SFG:
         else:
             return result
         result._refresh_components()
+
+
+def _exchange_roots(graph: SFG) -> Iterator[GraphID]:
+    """Find S(p, S(q, a, b), S(q, c, d)) with distinct predicate ports."""
+    for root in graph.operations:
+        if type(root) is not Select:
+            continue
+        p, yes, no = (port.connected_source for port in root.inputs)
+        if p is None or yes is None or no is None or yes is no:
+            continue
+        left, right = yes.operation, no.operation
+        if type(left) is not Select or type(right) is not Select:
+            continue
+        q = left.input(0).connected_source
+        if q is not None and q is not p and q is right.input(0).connected_source:
+            yield root.graph_id
+
+
+def _exchange_predicates(graph: SFG, root_id: GraphID) -> None:
+    """Regroup the four leaves as S(q, S(p, a, c), S(p, b, d))."""
+    root = cast(Select, graph.find_by_id(root_id))
+    p, yes, no = (cast(OutputPort, port.connected_source) for port in root.inputs)
+    left, right = yes.operation, no.operation
+    q = cast(OutputPort, left.input(0).connected_source)
+    # Build new children rather than changing the choices seen by other
+    # consumers of either inner Select (including probes and other outputs).
+    for index in (1, 2):
+        a = cast(OutputPort, left.input(index).connected_source)
+        b = cast(OutputPort, right.input(index).connected_source)
+        root.input(index).signals[0].set_source(_new_select(root, p, a, b))
+    root.input(0).signals[0].set_source(q)
+    for child in (left, right):
+        if not child.output(0).signals:
+            for port in child.inputs:
+                for signal in list(port.signals):
+                    signal.remove_source()
+                    signal.remove_destination()
+    graph._refresh_components()
+
+
+def _select_score(graph: SFG) -> tuple[int, int]:
+    """Minimize internal non-Select operations first, then remaining Selects."""
+    operations = selects = 0
+    for op in graph.operations:
+        if isinstance(op, Select):
+            selects += 1
+        elif not isinstance(op, (Input, Output)):
+            operations += 1
+    return operations, selects
+
+
+def _select_propagation(graph: SFG) -> SFG:
+    """Accept an exchange only when it improves on the cleaned current order."""
+    result = _propagate_direct(graph())
+    best = _select_score(result)
+    # A direct merge can consume a child before a better pairing is tried.
+    # Also search the cleaned graph, where new exchange sites may appear.
+    source = graph if _select_score(graph) != best else result
+    while True:
+        for root_id in _exchange_roots(source):
+            trial = source()
+            _exchange_predicates(trial, root_id)
+            # Keep the unmerged trial while searching the original order:
+            # other sites can also disappear during direct propagation.
+            candidate = _propagate_direct(trial() if source is not result else trial)
+            score = _select_score(candidate)
+            if score < best:
+                source, result, best = trial, candidate, score
+                break
+        else:
+            if source is result:
+                return result
+            source = result

@@ -397,10 +397,105 @@ def test_merge_selects_across_propagated_operations():
         assert result.evaluate(*args) == graph.evaluate(*args)
 
 
-def test_selects_with_different_nested_condition_are_not_reordered():
+def test_predicate_exchange_shares_arithmetic_and_input_selects():
+    p, q, a, b, c, d = inputs = [Input() for _ in range(6)]
+    left = Select(q, a * b, a + b)
+    right = Select(q, c * d, c + d)
+    root = Select(p, left, right, name="result", execution_time=3)
+    graph = SFG(inputs, [Output(root)])
+
+    result = graph.select_propagation()
+    assert len(result.find_by_type(Select)) == 3
+    for operation in (Addition, Multiplication):
+        assert len(result.find_by_type(operation)) == 1
+        assert len(graph.find_by_type(operation)) == 2
+    original = graph.find_by_name("result")[0]
+    retained = result.find_by_id(original.graph_id)
+    assert retained.name == "result"
+    assert retained.execution_time == 3
+    assert retained.input(0).connected_source is result.input_operations[1].source
+    assert original.input(0).connected_source is graph.input_operations[0].source
+    assert result.select_propagation().operation_counter() == result.operation_counter()
+    for choices in product((0, 1, -2), repeat=2):
+        args = *choices, 2, 3, 5, 7
+        assert result.evaluate(*args) == graph.evaluate(*args)
+
+
+def test_predicate_exchange_compares_both_cleaned_orders_before_merging():
+    p, q, a, b, c, d, e, f = inputs = [Input() for _ in range(8)]
+    # Both orders merge one product. Only the exchange pairs a*b with a*f,
+    # saving one more Select. Merging a*b with c*d first loses that option.
+    left = Select(q, a * b, c * d)
+    right = Select(q, a * f, e + f)
+    graph = SFG(inputs, [Output(Select(p, left, right))])
+    result = graph.select_propagation()
+    assert len(result.find_by_type(Multiplication)) == 2
+    assert len(result.find_by_type(Select)) == 3
+    for choices in product((0, 1), repeat=2):
+        args = *choices, 2, 3, 5, 7, 11, 13
+        assert result.evaluate(*args) == graph.evaluate(*args)
+
+
+def test_predicate_exchange_after_propagation_can_trade_selects_for_arithmetic():
+    p, q, a, b, c, d, e, f, g, h = inputs = [Input() for _ in range(10)]
+    left = Negation(Select(q, a * b, c + d))
+    right = Negation(Select(q, e * f, g + h))
+    graph = SFG(inputs, [Output(Select(p, left, right))])
+
+    result = graph.select_propagation()
+    assert len(result.find_by_type(Negation)) == 1
+    assert len(result.find_by_type(Multiplication)) == 1
+    assert len(result.find_by_type(Addition)) == 1
+    assert len(result.find_by_type(Select)) == 5
+    for choices in product((0, 1), repeat=2):
+        args = *choices, 2, 3, 5, 7, 11, 13, 17, 19
+        assert result.evaluate(*args) == graph.evaluate(*args)
+
+
+def test_predicate_exchange_reuses_existing_select_and_preserves_shared_child():
+    p, q, a, b, c = inputs = [Input() for _ in range(5)]
+    shared = Select(q, a, b)
+    root = Select(p, shared, Select(q, a, c))
+    graph = SFG(inputs, [Output(root), Output(shared), Output(Select(p, b, c))])
+
+    result = graph.select_propagation()
+    assert len(result.find_by_type(Select)) == 3
+    for choices in product((0, 1, -2), repeat=2):
+        args = *choices, 2, 3, 5
+        assert result.evaluate(*args) == graph.evaluate(*args)
+
+
+def test_predicate_exchange_rejects_extra_selects_for_shared_children():
+    p, q, a, b, c, d = inputs = [Input() for _ in range(6)]
+    left = Select(q, a * b, a + b)
+    right = Select(q, c * d, c + d)
+    graph = SFG(inputs, [Output(Select(p, left, right)), Output(left), Output(right)])
+    result = graph.select_propagation()
+    assert result.operation_counter() == graph.operation_counter()
+    for choices in product((0, 1), repeat=2):
+        args = *choices, 2, 3, 5, 7
+        assert result.evaluate(*args) == graph.evaluate(*args)
+
+
+def test_predicate_exchange_keeps_order_on_ties():
     p, q, a, b = inputs = [Input() for _ in range(4)]
     graph = SFG(inputs, [Output(Select(p, Select(q, a, b), Select(q, b, a)))])
-    assert graph.select_propagation().operation_counter() == graph.operation_counter()
+    result = graph.select_propagation()
+    assert result.operation_counter() == graph.operation_counter()
+    root = result.output_operations[0].input(0).connected_source.operation
+    assert root.input(0).connected_source is result.input_operations[0].source
+
+
+def test_predicate_exchange_requires_same_inner_predicate():
+    p, q, r, a, b, c, d = inputs = [Input() for _ in range(7)]
+    left = Select(q, a * b, a + b)
+    right = Select(r, c * d, c + d)
+    graph = SFG(inputs, [Output(Select(p, left, right))])
+    result = graph.select_propagation()
+    assert result.operation_counter() == graph.operation_counter()
+    for choices in product((0, 1), repeat=3):
+        args = *choices, 2, 3, 5, 7
+        assert result.evaluate(*args) == graph.evaluate(*args)
 
 
 def test_select_sharing_distinguishes_output_ports():
