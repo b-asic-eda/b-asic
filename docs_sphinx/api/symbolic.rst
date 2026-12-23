@@ -105,6 +105,10 @@ magnitude in SymPy and Lean. Numerical simulation still follows
 ``1/sqrt(x)`` and as ``1 / Real.sqrt x`` in Lean, using the existing square-root
 and reciprocal conventions of each backend.
 
+Hypot exports as ``sqrt(a**2 + b**2)`` for two real inputs. Numerical
+simulation uses ``hypot`` directly to avoid overflow or underflow in the
+intermediate squares.
+
 DontCare exports as SymPy ``nan``. It disappears when an operation ignores that
 input, and remains visible if it reaches an output. Lean omits unused inputs
 during composite expansion; a DontCare that is still referenced cannot be

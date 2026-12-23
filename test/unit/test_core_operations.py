@@ -1,6 +1,7 @@
 """B-ASIC test suite for the core operations."""
 
 import apytypes as apy
+import numpy as np
 import pytest
 
 from b_asic import (
@@ -14,6 +15,7 @@ from b_asic import (
     Constant,
     ConstantMultiplication,
     Division,
+    Hypot,
     ImaginaryMultiplication,
     Input,
     LeftShift,
@@ -322,6 +324,41 @@ class TestDivision:
         test_operation = Division()
         assert test_operation.evaluate_output(0, [0, 1]) == 0
         assert test_operation.evaluate_output(0, [1, 0]) == float("inf")
+
+
+class TestHypot:
+    """Tests for the real two-input Euclidean norm."""
+
+    @pytest.mark.parametrize(
+        ("a", "b", "expected"),
+        [
+            (-3, 4, 5),
+            (0, -0.0, 0),
+            (3e200, 4e200, 5e200),
+            (3e-200, 4e-200, 5e-200),
+            (np.inf, np.nan, np.inf),
+        ],
+    )
+    def test_evaluate(self, a, b, expected):
+        assert Hypot().evaluate_output(0, [a, b]) == pytest.approx(
+            expected, rel=1e-14, abs=0
+        )
+
+    @pytest.mark.parametrize(
+        "inputs", [(1j, 1), (1, 1j), (np.complex64(1j), 1), (1, apy.fx(1j, 3, 4))]
+    )
+    def test_rejects_complex_inputs(self, inputs):
+        with pytest.raises(ValueError, match="Hypot does not support complex"):
+            Hypot().evaluate(*inputs)
+
+    def test_swap_and_conversion(self):
+        a, b = Input(), Input()
+        operation = Hypot(a, b)
+        assert operation.type_name() == "hypot"
+        assert operation.is_swappable
+        operation.swap_io()
+        assert operation.input(0).connected_source is b.output(0)
+        assert operation.complex_to_real().evaluate(3, 7, -4, 9) == [5, 0]
 
 
 class TestSquareRoot:

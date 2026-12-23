@@ -15,7 +15,7 @@ namespace asic {
 #define ASIC_OPERATION_TYPES(X) \
 	X(c) X(add) X(sub) X(addsub) X(mul) X(div) X(min) X(max) \
 	X(sqrt) X(conj) X(abs) X(cmul) X(neg) X(imul) X(rec) X(recsqrt) \
-	X(rshift) X(lshift) X(shift) X(mad) X(mads) X(cmp) X(copysign) \
+	X(rshift) X(lshift) X(shift) X(mad) X(mads) X(cmp) X(copysign) X(hypot) \
 	X(lt) X(le) X(gt) X(ge) X(eq) X(ne) X(select) X(replacezero) \
 	X(c2r) X(r2c) X(r2bfly) X(r2difbfly) X(r2ditbfly) X(r2tfbfly) \
 	X(r4bfly) X(r3win) X(r5win) X(r7win) \

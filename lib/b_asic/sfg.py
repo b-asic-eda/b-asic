@@ -4547,6 +4547,7 @@ class SFG(AbstractOperation):
         )
         from b_asic.core_operations import (  # noqa: PLC0415
             CopySign,
+            Hypot,
             ReciprocalSquareRoot,
             _lean_literal,
         )
@@ -4578,7 +4579,7 @@ class SFG(AbstractOperation):
             op.output(0) for op in graph.operations if isinstance(op, Comparison)
         }
         noncomputable_step = bool(predicates) or any(
-            isinstance(op, (CopySign, ReplaceZero, ReciprocalSquareRoot))
+            isinstance(op, (CopySign, Hypot, ReplaceZero, ReciprocalSquareRoot))
             for op in graph.operations
         )
         values = {

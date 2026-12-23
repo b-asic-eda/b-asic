@@ -32,6 +32,7 @@ from b_asic.core_operations import (
     ConstantMultiplication,
     CopySign,
     Division,
+    Hypot,
     ImaginaryMultiplication,
     LeftShift,
     Max,
@@ -237,6 +238,13 @@ def test_symbolic_copy_sign_matches_numerical_sign_combinations(magnitude, sign_
     assert result == pytest.approx(math.copysign(magnitude, sign_source))
     if result:
         assert math.copysign(1, result) == math.copysign(1, sign_source)
+
+
+def test_symbolic_hypot():
+    a, b = Input(real_valued=True), Input(real_valued=True)
+    model = SFG([a, b], Output(Hypot(a, b))).to_sympy()
+    x, y = model.inputs
+    assert model.outputs[0] == sp.sqrt(x**2 + y**2)
 
 
 def test_copy_sign_exports_use_real_zero_convention():
