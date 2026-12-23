@@ -59,6 +59,7 @@ if TYPE_CHECKING:
 DelayQueue = list[tuple[str, ResultKey, OutputPort]]
 OpSpecifier = GraphID | type[Operation] | Operation
 OpInstanceSpecifier = GraphID | Operation
+_SelectSources = dict[tuple[OutputPort, OutputPort, OutputPort], OutputPort]
 
 
 _OPERATION_SHAPE: defaultdict[TypeName, str] = defaultdict(lambda: "ellipse")
@@ -69,6 +70,60 @@ _OPERATION_SHAPE.update(
         Delay.type_name(): "square",
     }
 )
+
+
+def _input_variants(
+    operation: Operation,
+) -> Iterator[tuple[Operation, tuple[int, ...]]]:
+    """Yield the original order and any declared swap preserving output order."""
+    yield operation, tuple(range(operation.input_count))
+    if operation.input_count < 2 or not operation.is_swappable:
+        return
+    # A swap may also modify parameters or reorder outputs. Inspect a detached
+    # copy so the caller can check compatibility without touching live ports.
+    swapped = cast(Operation, operation.copy())
+    inputs = list(swapped.inputs)
+    outputs = list(swapped.outputs)
+    swapped.swap_io()
+    if list(swapped.outputs) == outputs:
+        yield swapped, tuple(inputs.index(port) for port in swapped.inputs)
+
+
+def _select_input_pairs(
+    left: Operation, right: Operation, condition: OutputPort, shared: _SelectSources
+) -> list[tuple[OutputPort, OutputPort]] | None:
+    """Align the false branch to minimize distinct new input Selects."""
+    from b_asic.core_operations import Max, Min  # noqa: PLC0415
+
+    best = None
+    best_cost = left.input_count + 1
+    for variant, order in _input_variants(right):
+        # min/max return the first operand on ties and unordered comparisons
+        # (notably signed zeros and NaNs), despite being algebraically swappable.
+        if variant is not right and isinstance(right, (Min, Max)):
+            continue
+        try:
+            if left.params != variant.params or getattr(
+                left, "real_valued", None
+            ) != getattr(variant, "real_valued", None):
+                continue
+        except (TypeError, ValueError):
+            continue
+        pairs = [
+            (
+                cast(OutputPort, port.connected_source),
+                cast(OutputPort, right.input(index).connected_source),
+            )
+            for port, index in zip(left.inputs, order, strict=True)
+        ]
+        cost = len(
+            {(a, b) for a, b in pairs if a is not b and (condition, a, b) not in shared}
+        )
+        if cost < best_cost:
+            best, best_cost = pairs, cost
+            if not cost:
+                break
+    return best
 
 
 class GraphIDGenerator:
@@ -1578,11 +1633,11 @@ class SFG(AbstractOperation):
             decompose=decompose,
         )
 
-    def _simplify_selects(self) -> bool:
-        """Bypass repeated tests and share identical Selects on this graph."""
+    def _simplify_selects(self) -> _SelectSources | None:
+        """Return reusable Selects, or None if rewiring requires another pass."""
         from b_asic.comparison_operations import Select  # noqa: PLC0415
 
-        shared: dict[tuple[OutputPort, OutputPort, OutputPort], OutputPort] = {}
+        shared: _SelectSources = {}
         changed = False
         for select in self.operations:
             if type(select) is not Select or not select.output(0).signals:
@@ -1620,7 +1675,8 @@ class SFG(AbstractOperation):
         if changed:
             # Dead arms would otherwise retain fanout and block propagation.
             self._disconnect_dead_operations(set(self.operations))
-        return changed
+            return None
+        return shared
 
     def select_propagation(self) -> "SFG":
         """
@@ -1635,8 +1691,12 @@ class SFG(AbstractOperation):
         Replace ``Select(c, f(a, b), f(d, e))`` with
         ``f(Select(c, a, d), Select(c, b, e))`` until no further propagation
         applies. Branch operations must have the same exact type, parameters,
-        port counts, and selected output index. Input order is preserved.
-        Selecting the same source twice becomes direct wiring.
+        port counts, and selected output index after alignment. Try legal input
+        swaps on the false branch, keeping the original order on ties. Prefer
+        the order requiring fewer distinct new Selects at this level. For
+        example, ``Select(c, a*x, x*b)`` becomes ``Select(c, a, b) * x``.
+        Selecting the same source twice becomes direct wiring. Min and Max
+        retain input order to preserve signed zero and NaN behavior.
 
         Distinct tests are not reordered. Delays, rate changes, and nested SFGs
         are boundaries. Branch operations with other consumers are retained
@@ -1650,7 +1710,8 @@ class SFG(AbstractOperation):
 
         result = self()
         while True:
-            if result._simplify_selects():
+            selections = result._simplify_selects()
+            if selections is None:
                 result._refresh_components()
                 continue
             for select in result.find_by_type(Select):
@@ -1670,15 +1731,6 @@ class SFG(AbstractOperation):
                     )
                 ):
                     continue
-                try:
-                    equal = bool(left.params == right.params) and bool(
-                        getattr(left, "real_valued", None)
-                        == getattr(right, "real_valued", None)
-                    )
-                except (TypeError, ValueError):
-                    equal = False
-                if not equal:
-                    continue
                 branches = (left, right)
                 if any(
                     signal.destination is None
@@ -1688,24 +1740,22 @@ class SFG(AbstractOperation):
                     for signal in port.signals
                 ):
                     continue
-                pairs = [
-                    (a.connected_source, b.connected_source)
-                    for a, b in zip(left.inputs, right.inputs, strict=True)
-                ]
                 # Avoid moving a selector into its own condition or feedback.
                 if condition.operation in (*branches, select) or any(
-                    source is None or source.operation in (*branches, select)
-                    for pair in pairs
-                    for source in pair
+                    (source := port.connected_source) is None
+                    or source.operation in (*branches, select)
+                    for branch in branches
+                    for port in branch.inputs
                 ):
                     continue
-                selections: dict[tuple[OutputPort, OutputPort], OutputPort] = {}
-                for index, pair in enumerate(pairs):
-                    a, b = cast(tuple[OutputPort, OutputPort], pair)
+                pairs = _select_input_pairs(left, right, condition, selections)
+                if pairs is None:
+                    continue
+                for index, (a, b) in enumerate(pairs):
                     if a is b:
                         source = a
                     else:
-                        key = (a, b)
+                        key = (condition, a, b)
                         if key not in selections:
                             upstream = cast(Select, select.copy())
                             upstream.name = Name("")
@@ -2813,22 +2863,13 @@ class SFG(AbstractOperation):
             and all(port.connected_source is not None for port in operation.inputs)
             and not (delayed and isinstance(operation, (Compression, Expansion)))
         ]
-        # Prepare alternate descriptions on disconnected copies so swapping
-        # cannot affect the graph's ports or parameter values.
-        variants = {}
-        for operation in candidates:
-            kind, parameters = description(operation)
-            identity = tuple(range(operation.input_count))
-            variants[operation] = [(kind, parameters, identity)]
-            if operation.is_swappable and operation.input_count > 1:
-                swapped = cast(Operation, operation.copy())
-                inputs = list(swapped.inputs)
-                outputs = list(swapped.outputs)
-                swapped.swap_io()
-                if list(swapped.outputs) == outputs:
-                    kind, parameters = description(swapped)
-                    permutation = tuple(inputs.index(port) for port in swapped.inputs)
-                    variants[operation].append((kind, parameters, permutation))
+        variants = {
+            operation: [
+                (*description(variant), order)
+                for variant, order in _input_variants(operation)
+            ]
+            for operation in candidates
+        }
 
         representatives = {operation: operation for operation in self.operations}
         offsets = dict.fromkeys(self.operations, 0)
