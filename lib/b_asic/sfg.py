@@ -1578,35 +1578,86 @@ class SFG(AbstractOperation):
             decompose=decompose,
         )
 
+    def _simplify_selects(self) -> bool:
+        """Bypass repeated tests and share identical Selects on this graph."""
+        from b_asic.comparison_operations import Select  # noqa: PLC0415
+
+        shared: dict[tuple[OutputPort, OutputPort, OutputPort], OutputPort] = {}
+        changed = False
+        for select in self.operations:
+            if type(select) is not Select or not select.output(0).signals:
+                continue
+            condition = select.input(0).connected_source
+            if condition is None:
+                continue
+            # Only this edge knows the outcome. Other consumers of the inner
+            # Select must still see both alternatives.
+            for index in (1, 2):
+                port = select.input(index)
+                source = port.connected_source
+                if source is None or type(source.operation) is not Select:
+                    continue
+                inner = source.operation
+                if inner.input(0).connected_source is condition:
+                    branch = inner.input(index).connected_source
+                    if branch is not None and branch is not source:
+                        port.signals[0].set_source(branch)
+                        changed = True
+
+            yes = select.input(1).connected_source
+            no = select.input(2).connected_source
+            if yes is None or no is None:
+                continue
+            output = select.output(0)
+            replacement = (
+                yes if yes is no else shared.setdefault((condition, yes, no), output)
+            )
+            if replacement is not output:
+                for signal in list(output.signals):
+                    signal.set_source(replacement)
+                changed = True
+
+        if changed:
+            # Dead arms would otherwise retain fanout and block propagation.
+            self._disconnect_dead_operations(set(self.operations))
+        return changed
+
     def select_propagation(self) -> "SFG":
         """
-        Return a copy with matching Select branch operations merged.
+        Return a copy with redundant Selects and matching branch operations merged.
+
+        Simplify ``Select(c, Select(c, a, b), d)`` to ``Select(c, a, d)`` and
+        ``Select(c, a, Select(c, b, d))`` to ``Select(c, a, d)``. Other consumers
+        of the inner Select are unaffected. Selects with the same condition
+        and ordered data source ports share one result across the graph,
+        including Selects introduced by propagation.
 
         Replace ``Select(c, f(a, b), f(d, e))`` with
         ``f(Select(c, a, d), Select(c, b, e))`` until no further propagation
         applies. Branch operations must have the same exact type, parameters,
         port counts, and selected output index. Input order is preserved.
-        Equal input sources bypass selection; repeated ordered input pairs
-        share a Select. Selecting the same source twice becomes direct wiring.
+        Selecting the same source twice becomes direct wiring.
 
-        Selects, delays, rate changes, and nested SFGs are boundaries. Branch operations
-        with other consumers are retained without propagation. The surviving
-        true branch operation keeps its ID, name, and timing. Input and output
-        ordering is preserved, including inputs that become unused.
+        Distinct tests are not reordered. Delays, rate changes, and nested SFGs
+        are boundaries. Branch operations with other consumers are retained
+        without propagation. The surviving true branch operation keeps its ID,
+        name, and timing. Input and output ordering is preserved, including
+        inputs that become unused.
 
         This is an algebraic transformation intended before scheduling.
         """
         from b_asic.comparison_operations import Select  # noqa: PLC0415
 
         result = self()
-        pending = deque(result.find_by_type(Select))
-        while pending:
-            select = pending.popleft()
-            condition, yes, no = (port.connected_source for port in select.inputs)
-            if condition is None or yes is None or no is None:
+        while True:
+            if result._simplify_selects():
+                result._refresh_components()
                 continue
-            left, right = yes.operation, no.operation
-            if yes is not no:
+            for select in result.find_by_type(Select):
+                condition, yes, no = (port.connected_source for port in select.inputs)
+                if condition is None or yes is None or no is None:
+                    continue
+                left, right = yes.operation, no.operation
                 if (
                     left is right
                     or type(left) is not type(right)
@@ -1663,7 +1714,6 @@ class SFG(AbstractOperation):
                             upstream.input(1).connect(a)
                             upstream.input(2).connect(b)
                             selections[key] = upstream.output(0)
-                            pending.append(upstream)
                         source = selections[key]
                     for signal in list(left.input(index).signals):
                         signal.set_source(source)
@@ -1671,15 +1721,16 @@ class SFG(AbstractOperation):
                     for signal in list(port.signals):
                         signal.remove_source()
                         signal.remove_destination()
-            for signal in list(select.output(0).signals):
-                signal.set_source(yes)
-            for port in select.inputs:
-                for signal in list(port.signals):
-                    signal.remove_source()
-                    signal.remove_destination()
+                for signal in list(select.output(0).signals):
+                    signal.set_source(yes)
+                for port in select.inputs:
+                    for signal in list(port.signals):
+                        signal.remove_source()
+                        signal.remove_destination()
+                break
+            else:
+                return result
             result._refresh_components()
-            pending = deque(result.find_by_type(Select))
-        return result
 
     def negation_propagation(
         self,
@@ -1911,11 +1962,18 @@ class SFG(AbstractOperation):
             return graph
 
         collect_operations()
+        graph._disconnect_dead_operations(seen_operations)
+        return cast(SFG, graph.copy())
+
+    def _disconnect_dead_operations(self, operations: set[Operation]) -> None:
+        """Disconnect operations that no longer feed an output, sink or probe."""
+        from b_asic.utility_operations import Probe, Sink  # noqa: PLC0415
+
         live = set()
         pending = [
-            *graph.output_operations,
-            *(op for op in seen_operations if isinstance(op, (Sink, Probe))),
-            *(op for op in seen_operations if isinstance(op, SFG) and op.has_probes),
+            *self.output_operations,
+            *(op for op in operations if isinstance(op, (Sink, Probe))),
+            *(op for op in operations if isinstance(op, SFG) and op.has_probes),
         ]
         while pending:
             operation = pending.pop()
@@ -1927,12 +1985,11 @@ class SFG(AbstractOperation):
                 for port in operation.inputs
                 if (source := port.connected_source) is not None
             )
-        for operation in seen_operations - live:
+        for operation in operations - live:
             for port in operation.inputs:
                 for signal in list(port.signals):
                     signal.remove_source()
                     signal.remove_destination()
-        return cast(SFG, graph.copy())
 
     def sink_propagation(
         self,
