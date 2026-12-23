@@ -49,6 +49,7 @@ from b_asic.llvm._memory import (
     _UnsupportedMemory,
 )
 from b_asic.llvm._specialization import _Bindings, _specialized_ir
+from b_asic.llvm._vectors import _lane_type, _map_lanes, _reduction, _scalar_symbol
 from b_asic.sfg import SFG
 from b_asic.signal_type import SignalType
 from b_asic.special_operations import Output
@@ -353,14 +354,16 @@ def llvm_to_sfg(
     Comparisons, boolean logic, selects, and acyclic branches/switches/phi
     nodes become comparisons and selectors. Both arithmetic branches execute;
     selectors do not provide short-circuit evaluation or guard invalid arithmetic.
-    Fixed aggregate and vector insertions, extractions and permutations are
-    static wiring. Configured arrays support constant-address GEPs, scalar or
+    Fixed vectors use the same scalar operations per lane, with scalar or
+    lane-wise select conditions. Supported reductions combine the lanes into
+    a scalar. Aggregate and vector insertions, extractions and permutations
+    are static wiring. Configured arrays support constant-address GEPs, scalar or
     fixed-vector loads and stores, and whole-element memcpy and memset.
     Array values are merged across acyclic branches. Unwritten
     inout/state branches retain their input/previous value. Output-only elements
     must be initialized on every path before a load or return.
     LLVM normalization runs before validation. Remaining cycles, dynamic
-    addresses, vector arithmetic, integer arrays, other integer arithmetic,
+    addresses, scalable vectors, integer arrays, other integer arithmetic,
     other conversions and unsupported calls are rejected.
     """
     with _prepare(ir, function_name, arrays, infer_arrays, specialize) as (
@@ -554,6 +557,10 @@ def _plan(
     def placeholder(value):
         if value in routes:
             return routes[value]
+        if str(value.type) == "i1" and value.value_kind.name == "constant_int":
+            return Constant(
+                bool(value.get_constant_value()), signal_type=SignalType.BOOLEAN
+            )
         if value.is_constant and value.value_kind.name not in {
             "constant_fp",
             "constant_int",
@@ -589,13 +596,24 @@ def _plan(
             except _UnsupportedMemory as exc:
                 issues.append(f"{exc} Instruction: {str(inst).strip()}")
             return
+        reduction = None
         if opcode == "call":
-            supported = (
-                operands[-1].name in _INTRINSICS
-                and operands[-1].value_kind.name == "function"
-                and len(operands) - 1 == _INTRINSICS[operands[-1].name][1]
-            )
+            symbol = _scalar_symbol(operands[-1].name)
+            reduction = _reduction(operands[-1].name)
             data_operands = operands[:-1]
+            if reduction:
+                arity = 2 if reduction in {"fadd", "fmul"} else 1
+                supported = (
+                    len(data_operands) == arity
+                    and data_operands[-1].type.type_kind.name == "vector"
+                    and _lane_type(data_operands[-1].type) == str(inst.type)
+                )
+            else:
+                supported = (
+                    symbol in _INTRINSICS
+                    and len(data_operands) == _INTRINSICS[symbol][1]
+                )
+            supported = supported and operands[-1].value_kind.name == "function"
         else:
             supported = opcode in {
                 *_BINARY,
@@ -625,50 +643,60 @@ def _plan(
         if not supported:
             issues.append(f"Unsupported LLVM instruction: {str(inst).strip()}")
             return
+        # LLVM verification establishes matching vector widths and legal
+        # broadcasts. Check the B-ASIC operation subset on the scalar types.
+        result_type = _lane_type(inst.type)
         result_types = _FLOAT_TYPES
         if opcode in {"fcmp", "icmp", "and", "or", "xor"}:
             result_types = {"i1"}
-        elif opcode in {"select", "phi"}:
+        elif opcode in {"select", "phi"} or reduction:
             result_types = _VALUE_TYPES
         elif opcode in {"add", "sub"}:
             result_types = set()
         if (
             opcode not in {"ret", "br", "switch"}
-            and str(inst.type) not in result_types
+            and result_type not in result_types
             and not (
-                opcode in {"add", "sub", "select", "phi"}
-                and _is_integer_type(str(inst.type))
+                (opcode in {"add", "sub", "select", "phi"} or reduction)
+                and _is_integer_type(result_type)
             )
         ):
             issues.append(f"Unsupported result type: {str(inst).strip()}")
         operand_types = _FLOAT_TYPES
-        if opcode in {"select", "phi", "ret"}:
+        if opcode in {"select", "phi", "ret"} or reduction:
             operand_types = _VALUE_TYPES
         elif opcode in {"icmp", "switch", "br", "and", "or", "xor"}:
             operand_types = {"i1"}
-        issues.extend(
-            f"Unsupported operand {operand} in {str(inst).strip()}"
-            for operand in data_operands
-            if (
-                str(operand.type) not in operand_types
-                and not (
+        for operand in data_operands:
+            typ = _lane_type(operand.type)
+            valid_type = typ in operand_types or (
+                (
                     opcode in {"add", "sub", "select", "phi", "ret", "icmp", "switch"}
-                    and _is_integer_type(str(operand.type))
+                    or reduction
                 )
+                and _is_integer_type(typ)
             )
-            or (
-                operand.value_kind.name
+            if not valid_type or (
+                operand.type.type_kind.name != "vector"
+                and operand.value_kind.name
                 not in {
                     "argument",
                     "instruction",
                     "constant_fp",
+                    "constant_int",
                 }
-                and not (
-                    _is_value_type(str(operand.type))
-                    and operand.value_kind.name == "constant_int"
-                )
-            )
-        )
+            ):
+                issues.append(f"Unsupported operand {operand} in {str(inst).strip()}")
+        if inst.type.type_kind.name == "vector" or reduction:
+            try:
+                args = [placeholder(arg) for arg in data_operands]
+                if reduction:
+                    if any(item is None for item in args[-1]):
+                        raise ValueError("Undefined element in vector reduction")
+                else:
+                    routes[inst] = _map_lanes(inst, args, lambda *_: True)
+            except ValueError as exc:
+                issues.append(f"{exc}: {str(inst).strip()}")
         if opcode == "icmp" and _comparison_predicate(inst) not in _ICMP:
             issues.append(f"Unsupported integer comparison: {str(inst).strip()}")
         if opcode == "fcmp" and _comparison_predicate(inst) not in {
@@ -726,11 +754,10 @@ def _build(function, plan, source_map):
             return no
         return Select(condition, yes, no, name=name)
 
-    def compare_integer(inst, a, b, operand_type):
-        predicate = _comparison_predicate(inst)
+    def compare_integer(predicate, a, b, operand_type, name):
         op = _ICMP[predicate]
         if predicate in {"eq", "ne"}:
-            return Comparison(op, a, b, name=inst.name)
+            return Comparison(op, a, b, name=name)
         if operand_type == "i1":
             # Ordered boolean comparisons are not B-ASIC operations. Interpret
             # true as -1 for signed comparisons, +1 for unsigned comparisons.
@@ -738,11 +765,9 @@ def _build(function, plan, source_map):
                 -1 if predicate.startswith("s") else 1, signal_type=SignalType.INTEGER
             )
             zero = Constant(0, signal_type=SignalType.INTEGER)
-            return Comparison(
-                op, choose(a, one, zero), choose(b, one, zero), name=inst.name
-            )
+            return Comparison(op, choose(a, one, zero), choose(b, one, zero), name=name)
         if predicate.startswith("s"):
-            return Comparison(op, a, b, name=inst.name)
+            return Comparison(op, a, b, name=name)
         # Inputs and LLVM literals use signed representatives. For opposite
         # signs unsigned ordering is exactly the reverse of signed ordering.
         zero = Constant(0, signal_type=SignalType.INTEGER)
@@ -752,23 +777,22 @@ def _build(function, plan, source_map):
             Comparison("==", negative_a, negative_b),
             Comparison(op, a, b),
             negative_b if op.startswith("<") else negative_a,
-            inst.name,
+            name,
         )
 
-    def compare(inst, a, b):
-        predicate = _comparison_predicate(inst)
+    def compare(predicate, a, b, name):
         if predicate in {"true", "false"}:
             return true if predicate == "true" else false
         if predicate in {"oeq", "une", "olt", "ole", "ogt", "oge"}:
-            return Comparison(_FCMP[predicate], a, b, name=inst.name)
+            return Comparison(_FCMP[predicate], a, b, name=name)
         ordered = choose(Comparison("==", a, a), Comparison("==", b, b), false)
         if predicate == "ord":
             return ordered
         if predicate == "uno":
-            return choose(ordered, false, true, inst.name)
+            return choose(ordered, false, true, name)
         result = Comparison(_FCMP[predicate], a, b)
         return choose(
-            ordered, result, true if predicate.startswith("u") else false, inst.name
+            ordered, result, true if predicate.startswith("u") else false, name
         )
 
     def intrinsic(symbol, args, name):
@@ -804,6 +828,70 @@ def _build(function, plan, source_map):
         for condition, value in reversed(incoming[:-1]):
             result = choose(condition, value, result)
         return result
+
+    def boolean(opcode, a, b, name):
+        if opcode == "and":
+            return choose(a, b, false, name)
+        if opcode == "or":
+            return choose(a, true, b, name)
+        return choose(a, choose(b, false, true), b, name)
+
+    def reduce_lanes(kind, args, name, typ):
+        lanes = args[-1]
+        if kind in {"fadd", "fmul"}:
+            result = args[0]
+        else:
+            result, *lanes = lanes
+        for i, lane in enumerate(lanes):
+            step = name if i == len(lanes) - 1 else ""
+            if kind in _BINARY:
+                result = _BINARY[kind](result, lane, name=step)
+            elif kind in {"and", "or", "xor"}:
+                result = boolean(kind, result, lane, step)
+            elif kind.startswith("f"):
+                op = {"fmin": "minnum", "fmax": "maxnum"}.get(kind, kind[1:])
+                suffix = "f32" if typ == "float" else "f64"
+                result = intrinsic(f"llvm.{op}.{suffix}", (result, lane), step)
+            else:
+                pred = kind[0] + ("lt" if kind.endswith("min") else "gt")
+                test = compare_integer(pred, result, lane, typ, "")
+                result = choose(test, result, lane, step)
+        return result
+
+    def compute(inst, operands):
+        """Use identical scalar semantics for a scalar or each fixed vector lane."""
+        opcode = inst.opcode
+        if opcode == "call":
+            symbol = operands[-1].name
+            args = [source(arg) for arg in operands[:-1]]
+            if kind := _reduction(symbol):
+                return reduce_lanes(kind, args, inst.name, str(inst.type))
+            symbol = _scalar_symbol(symbol)
+        else:
+            args = [source(arg) for arg in operands]
+        if opcode in {"icmp", "fcmp"}:
+            predicate = _comparison_predicate(inst)
+            typ = _lane_type(operands[0].type)
+        if opcode == "phi":
+            conditions = [edges[inst.block][pred] for pred in inst.incoming_blocks]
+
+        def scalar(items, name):
+            if opcode == "phi":
+                return merge(list(zip(conditions, items, strict=True)))
+            if opcode == "icmp":
+                return compare_integer(predicate, *items, typ, name)
+            if opcode == "fcmp":
+                return compare(predicate, *items, name)
+            if opcode == "select":
+                return Select(*items, name=name)
+            if opcode in {"and", "or", "xor"}:
+                return boolean(opcode, *items, name)
+            if opcode == "call":
+                return intrinsic(symbol, items, name)
+            operation = Negation if opcode == "fneg" else _BINARY[opcode]
+            return operation(*items, name=name)
+
+        return _map_lanes(inst, args, scalar)
 
     edges = {block: {} for block in blocks}
     states = {}
@@ -887,55 +975,18 @@ def _build(function, plan, source_map):
                         if block in predecessors
                         else condition
                     )
-            elif opcode == "phi":
-                values[inst] = merge(
-                    [
-                        (edges[block][pred], source(value))
-                        for pred, value in zip(
-                            inst.incoming_blocks, operands, strict=True
-                        )
-                    ]
-                )
             elif opcode in _ASSIGNMENTS:
                 values[inst] = _route(inst, operands, source)
-            elif opcode == "icmp":
-                values[inst] = compare_integer(
-                    inst,
-                    source(operands[0]),
-                    source(operands[1]),
-                    str(operands[0].type),
-                )
             elif opcode in {"fpext", "fptrunc"}:
                 values[inst] = source(operands[0])
-            elif opcode == "fcmp":
-                values[inst] = compare(inst, *(source(arg) for arg in operands))
-            elif opcode == "select":
-                values[inst] = Select(
-                    *(source(arg) for arg in operands), name=inst.name
-                )
-            elif opcode in {"and", "or", "xor"}:
-                a, b = (source(arg) for arg in operands)
-                if opcode == "and":
-                    values[inst] = choose(a, b, false, inst.name)
-                elif opcode == "or":
-                    values[inst] = choose(a, true, b, inst.name)
-                else:
-                    values[inst] = choose(a, choose(b, false, true), b, inst.name)
             elif opcode == "load":
                 values[inst] = memory.load(inst)
             elif opcode == "store":
                 memory.store(inst, source(operands[0]))
             elif opcode == "call" and inst in memory.accesses:
                 memory.store(inst)
-            elif opcode == "call":
-                values[inst] = intrinsic(
-                    operands[-1].name, [source(arg) for arg in operands[:-1]], inst.name
-                )
             elif opcode != "getelementptr":
-                operation = Negation if opcode == "fneg" else _BINARY[opcode]
-                values[inst] = operation(
-                    *(source(arg) for arg in operands), name=inst.name
-                )
+                values[inst] = compute(inst, operands)
         states[block] = memory.current.copy()
     memory.current = merged_state([(path, state) for path, _, state in returns])
     paths = [path for path, _, _ in returns]

@@ -5,6 +5,7 @@ import re
 import struct
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import TYPE_CHECKING, Literal
 
 from b_asic.core_operations import Constant
@@ -99,17 +100,22 @@ def _memory_intrinsic(inst):
     return match[1] if match else None
 
 
-def _access_type(typ):
+def _access_type(typ, layout):
     """Return the scalar type and width of a contiguous load/store."""
     if typ.type_kind.name == "vector":
         return str(next(iter(typ.elements))), typ.element_count
     if typ.is_array:
-        # LLVM arrays of scalar floats are dense, unlike structs and
-        # arrays of vectors whose ABI layout may contain padding.
         count = 1
         while typ.is_array:
             count *= typ.element_count
             typ = next(iter(typ.elements))
+        if typ.type_kind.name == "vector":
+            element = str(next(iter(typ.elements)))
+            if (
+                element in {"float", "double"}
+                and _vector_stride(str(typ), element, layout) == typ.element_count
+            ):
+                return element, count * typ.element_count
         return str(typ), count
     return str(typ), 1
 
@@ -131,12 +137,31 @@ def _signed_index(value: "ValueRef") -> int:
     return number - (1 << width) if number & (1 << (width - 1)) else number
 
 
-def _shape(type_text: str) -> tuple[list[int], str]:
-    """Read only homogeneous scalar or nested-array LLVM types."""
+@lru_cache(maxsize=128)
+def _vector_stride(vector, element, layout):
+    """Measure vector allocation size, not store size, in scalar elements."""
+    from llvmlite import binding  # noqa: PLC0415
+
+    # Opaque pointer GEPs expose the source type only in their LLVM text.
+    with (
+        binding.parse_assembly(f"@v = external global {vector}") as module,
+        binding.create_target_data(layout) as data,
+    ):
+        typ = next(module.global_variables).global_value_type
+        return data.get_abi_size(typ) // (4 if element == "float" else 8)
+
+
+def _shape(type_text: str, layout: str) -> tuple[list[int], str]:
+    """Read homogeneous scalars, fixed vectors and dense nested arrays."""
     dimensions = []
     while match := re.fullmatch(r"\[(\d+) x (.*)\]", type_text):
         dimensions.append(int(match[1]))
         type_text = match[2]
+    if match := re.fullmatch(r"<(\d+) x (float|double)>", type_text):
+        lanes, element = int(match[1]), match[2]
+        if dimensions and _vector_stride(type_text, element, layout) != lanes:
+            raise _UnsupportedMemory("Arrays of padded vectors are unsupported.")
+        return [*dimensions, lanes], element
     if type_text not in {"float", "double", "i8"}:
         raise _UnsupportedMemory(f"Unsupported array element type: {type_text}.")
     return dimensions, type_text
@@ -155,6 +180,7 @@ class _ArrayContext:
         bound: frozenset[str] = frozenset(),
     ) -> None:
         self.arrays = arrays
+        self.layout = function.module.data_layout
         self.issues = issues
         self.arguments = list(function.arguments)
         self.argument_names = {
@@ -197,7 +223,7 @@ class _ArrayContext:
                     raise _UnsupportedMemory(
                         "Only default-address-space array globals are supported."
                     )
-                dimensions, element = _shape(str(value.global_value_type))
+                dimensions, element = _shape(str(value.global_value_type), self.layout)
                 if element != array.element_type or math.prod(dimensions) != array.size:
                     raise _UnsupportedMemory(
                         f"Global {name} does not match its configured size/type."
@@ -223,11 +249,14 @@ class _ArrayContext:
         self, base: tuple[str, int], type_text: str, indices: Sequence[int]
     ) -> tuple[str, int]:
         name, offset = base
-        dimensions, element = _shape(type_text)
+        dimensions, element = _shape(type_text, self.layout)
         if element not in {self.arrays[name].element_type, "i8"}:
             raise _UnsupportedMemory("GEP changes the configured array element type.")
         if not indices or len(indices) > len(dimensions) + 1:
             raise _UnsupportedMemory("Unsupported GEP indexing depth.")
+        if type_text.startswith("<") and indices[0]:
+            # Stepping between vectors skips ABI padding; indexing a lane does not.
+            dimensions[0] = _vector_stride(type_text, element, self.layout)
         displacement = sum(
             index * math.prod(dimensions[level:]) for level, index in enumerate(indices)
         )
@@ -343,7 +372,9 @@ class _ArrayContext:
         pointer = operands[1] if store else operands[0]
         name, _ = self._pointer(pointer)
         array = self.arrays[name]
-        value_type, count = _access_type(operands[0].type if store else inst.type)
+        value_type, count = _access_type(
+            operands[0].type if store else inst.type, self.layout
+        )
         if value_type != array.element_type:
             raise _UnsupportedMemory(
                 f"Access type {value_type} does not match {name}'s {array.element_type} elements."

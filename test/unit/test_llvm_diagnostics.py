@@ -125,13 +125,13 @@ entry:
 
 def test_bad_access_is_counted_once():
     report = analyze_llvm("""
-define <2 x float> @vector(<2 x float> %x) {
-  %a = fadd <2 x float> %x, %x
-  ret <2 x float> %a
+define <2 x half> @vector(<2 x half> %x) {
+  %a = fadd <2 x half> %x, %x
+  ret <2 x half> %a
 }
 """)
     assert len(report.diagnostics) > 1
-    assert report.unsupported_instructions == {"fadd": 1}
+    assert report.unsupported_instructions == {"fadd": 1, "ret": 1}
 
 
 def test_loop_diagnostics():
