@@ -26,7 +26,7 @@ architecture rtl of mem0 is
     -- Control signals
     type local_control_rom_type is array (0 to 7) of std_logic_vector(1 downto 0);
     constant local_control_rom : local_control_rom_type := (
-        0 => "11",
+        0 => "10",
         1 => "00",
         2 => "01",
         3 => "00",

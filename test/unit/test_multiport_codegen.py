@@ -61,6 +61,34 @@ def test_multiport_control_tables(registered):
             )
 
 
+@pytest.mark.parametrize("output_sync", [False, True])
+@pytest.mark.parametrize("registered", [False, True])
+def test_forward_only_write_enable(output_sync, registered):
+    short = PlainMemoryVariable(0, 0, {0: 1, 1: 1}, "broadcast")
+    mixed = PlainMemoryVariable(0, 1, {0: 1, 1: 3}, "mixed")
+    memory = Memory(
+        ProcessCollection([short, mixed], 5, cyclic=True),
+        entity_name="storage",
+        read_ports=2,
+        write_ports=2,
+        assign=True,
+    )
+    controls = {
+        item.port: item.values
+        for item in control.memory_controls(
+            memory, {"output_sync": output_sync, "pipeline_mem_control": registered}
+        )
+    }
+    time = -int(registered) % memory.schedule_time
+    for variable in (short, mixed):
+        write_port = memory.port_assignment[variable, None]
+        enable = controls[f"ctrl_write_en_{write_port}"]
+        assert enable[time] == ("0" if output_sync and variable is short else "1")
+        if output_sync:
+            read_port = memory.port_assignment[variable, 1]
+            assert int(controls[f"ctrl_forward_{read_port}"][time], 2) == write_port + 1
+
+
 def make_architecture(write_ports=2, read_ports=2, storage="RAM"):
     pes, variables = [], []
     for index in range(4):

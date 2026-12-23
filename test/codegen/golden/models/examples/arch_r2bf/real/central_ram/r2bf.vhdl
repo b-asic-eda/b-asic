@@ -69,7 +69,6 @@ architecture rtl of r2bf is
         port (
             clk : in std_logic;
             en : in std_logic;
-            ctrl_write_en_0 : in std_logic;
             ctrl_forward : in std_logic;
             p_0_in : in signed(15 downto 0);
             p_0_out : out signed(15 downto 0)
@@ -101,7 +100,6 @@ architecture rtl of r2bf is
     signal addsub0_is_add : std_logic;
     signal mem0_ctrl_write_en_0 : std_logic;
     signal mem0_ctrl_forward : std_logic;
-    signal mem1_ctrl_write_en_0 : std_logic;
     signal mem1_ctrl_forward : std_logic;
     signal addsub0_1_sel : std_logic_vector(0 downto 0);
     -- Control signals
@@ -159,7 +157,6 @@ begin
         port map (
             clk => clk,
             en => en,
-            ctrl_write_en_0 => mem1_ctrl_write_en_0,
             ctrl_forward => mem1_ctrl_forward,
             p_0_in => mem1_0_in,
             p_0_out => mem1_0_out
@@ -185,7 +182,6 @@ begin
     addsub0_is_add <= control_word(0);
     mem0_ctrl_write_en_0 <= (not control_word(0));
     mem0_ctrl_forward <= (not control_word(0));
-    mem1_ctrl_write_en_0 <= control_word(0);
     mem1_ctrl_forward <= control_word(0);
     addsub0_1_sel <= (0 => control_word(0));
     control_word <= control_rom(to_integer(schedule_cnt));

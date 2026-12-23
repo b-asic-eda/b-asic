@@ -430,7 +430,9 @@ def architecture(
                 mv = cast("MemoryVariable", mv)
                 if mv.start_time >= schedule_time:
                     raise ValueError("start_time greater than schedule_time")
-                if mv.execution_time and ports[mv, None] == port:
+                if ports[mv, None] == port and control.ram_write_required(
+                    mv.execution_time, output_sync
+                ):
                     write_list[mv.start_time] = (i, mv)
 
         common.process_prologue(
