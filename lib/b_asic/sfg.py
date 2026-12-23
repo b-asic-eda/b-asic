@@ -4929,6 +4929,10 @@ class SFG(AbstractOperation):
         Build all replacements from the original graph, then apply them
         together to a single copy of this SFG.
 
+        For a rewrite from ``Source`` to ``Substitute``, the source operation's
+        ``_rewrite_Substitute()`` method takes precedence. If it is absent,
+        ``Substitute._from_Source(op)`` can provide the replacement instead.
+
         Parameters
         ----------
         substitute : Type[:class:`~b_asic.operation.Operation`]

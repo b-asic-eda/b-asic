@@ -374,16 +374,6 @@ class Negation(AbstractOperation):
     def evaluate(self, a, data_type=None) -> Num:
         return -a
 
-    def _rewrite_AbsNeg(self) -> "SFG":
-        from b_asic.special_arithmetic_operations import AbsNeg  # noqa: PLC0415
-
-        return _simplified_sfg(
-            self,
-            lambda inputs: AbsNeg(
-                "neg", inputs[0], name=self.name, signal_type=self.signal_type
-            ),
-        )
-
     def _constant_propagation(self) -> "SFG | None":
         folded = super()._constant_propagation()
         if folded is not None:
@@ -2300,20 +2290,6 @@ class Absolute(_RealValuedOperation):
         if self.real_valued:
             a = a.real
         return np_abs(a)
-
-    def _rewrite_AbsNeg(self) -> "SFG":
-        from b_asic.special_arithmetic_operations import AbsNeg  # noqa: PLC0415
-
-        return _simplified_sfg(
-            self,
-            lambda inputs: AbsNeg(
-                "abs",
-                inputs[0],
-                name=self.name,
-                real_valued=self.real_valued,
-                signal_type=self.signal_type,
-            ),
-        )
 
     def _rewrite_Select(self) -> "SFG":
         """Implement real absolute value by selecting the sign of the input."""

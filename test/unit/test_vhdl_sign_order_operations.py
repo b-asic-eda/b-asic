@@ -6,6 +6,7 @@ import pytest
 
 from b_asic import (
     AbsNeg,
+    AbsNegMode,
     Absolute,
     Comparator,
     ComplexConjugate,
@@ -42,7 +43,7 @@ def test_shared_absneg(tmp_path, kind):
     printer = VhdlPrinter(dt=dt, integer_bits=8)
     x = Input(signal_type=SignalType.INTEGER if integer else SignalType.ALGORITHM)
     processes = []
-    for i, mode in enumerate(("neg", "abs", "negabs")):
+    for i, mode in enumerate(AbsNegMode):
         op = AbsNeg(mode, x, latency=0, execution_time=1)
         op.graph_id = f"absneg{i}"
         processes.append(OperatorProcess(i, op))
