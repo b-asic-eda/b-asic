@@ -1,23 +1,31 @@
 """Simplification and propagation of Selects through matching branches."""
 
+import math
 from itertools import product
 
 import pytest
 
 from b_asic import (
+    MAD,
+    MADS,
     SFG,
+    Addition,
+    AddSub,
     ConstantMultiplication,
     Input,
+    Max,
+    Min,
     Multiplication,
     Negation,
     Output,
     Subtraction,
 )
-from b_asic.comparison_operations import Select
+from b_asic.comparison_operations import Equal, LessThan, Select
 from b_asic.fft_operations import R2Butterfly
 from b_asic.simulation import Simulation
 from b_asic.special_operations import Delay
 from b_asic.utility_operations import Probe, Sink
+from b_asic.wdf_operations import SymmetricTwoportAdaptor
 
 
 @pytest.mark.parametrize(
@@ -62,6 +70,118 @@ def test_select_propagation_shares_input_selects(arguments, count):
     assert len(result.find_by_type(Select)) == count
     for choice in (0, 1):
         assert result.evaluate(choice, 2, 3, 5) == graph.evaluate(choice, 2, 3, 5)
+
+
+@pytest.mark.parametrize(
+    ("operation", "count"),
+    [
+        (Multiplication, 1),
+        (Addition, 1),
+        (lambda a, b: AddSub(True, a, b), 1),
+        (Equal, 1),
+        (Subtraction, 2),
+        (lambda a, b: AddSub(False, a, b), 2),
+        (lambda a, b: Addition(a, b, in0_scale=1), 2),
+        (lambda a, b: Addition(a, b, mul_j=True), 2),
+        (LessThan, 2),
+        (lambda a, b: SymmetricTwoportAdaptor(0, a, b).output(0), 2),
+    ],
+)
+def test_select_propagation_crossed_operand(operation, count):
+    p, a, b, x = inputs = [Input() for _ in range(4)]
+    graph = SFG(inputs, [Output(Select(p, operation(a, x), operation(x, b)))])
+    result = graph.select_propagation()
+    assert len(result.find_by_type(Select)) == count
+    for choice in (0, 1, -2):
+        args = choice, 2, 3, 5
+        assert result.evaluate(*args) == graph.evaluate(*args)
+
+
+def test_swapped_products_need_no_select():
+    p, a, b = inputs = [Input() for _ in range(3)]
+    graph = SFG(inputs, [Output(Select(p, a * b, b * a))])
+    result = graph.select_propagation()
+    assert not result.find_by_type(Select)
+    assert len(result.find_by_type(Multiplication)) == 1
+    assert len(graph.find_by_type(Multiplication)) == 2
+    assert result.evaluate(0, 2, 3) == result.evaluate(1, 2, 3) == 6
+
+
+@pytest.mark.parametrize("operation", [MAD, lambda a, b, c: MADS(False, c, a, b)])
+def test_select_propagation_swaps_only_multiplicands(operation):
+    p, a, b, x, y = inputs = [Input() for _ in range(5)]
+    graph = SFG(inputs, [Output(Select(p, operation(a, x, y), operation(x, b, y)))])
+    result = graph.select_propagation()
+    assert len(result.find_by_type(Select)) == 1
+    for choice in (0, 1):
+        args = choice, 2, 3, 5, 7
+        assert result.evaluate(*args) == graph.evaluate(*args)
+
+
+def test_select_alignment_counts_repeated_pairs_once():
+    p, a, b, c, d = inputs = [Input() for _ in range(5)]
+    graph = SFG(inputs, [Output(Select(p, MAD(a, b, a), MAD(c, d, d)))])
+    result = graph.select_propagation()
+    mad = result.find_by_type(MAD)[0]
+    assert len(result.find_by_type(Select)) == 2
+    assert mad.input(0).connected_source is mad.input(2).connected_source
+    for choice in (0, 1):
+        args = choice, 2, 3, 5, 7
+        assert result.evaluate(*args) == graph.evaluate(*args)
+
+
+def test_select_alignment_rechecks_parameters_after_swap():
+    class SwappableScaledAddition(Addition):
+        is_swappable = True
+
+        def swap_io(self, force=False):
+            super().swap_io(force)
+            self.in0_scale, self.in1_scale = self.in1_scale, self.in0_scale
+
+    p, a, b = inputs = [Input() for _ in range(3)]
+    left = SwappableScaledAddition(a, b, in0_scale=1)
+    right = SwappableScaledAddition(b, a, in0_scale=1)
+    graph = SFG(inputs, [Output(Select(p, left, right))])
+    result = graph.select_propagation()
+    assert len(result.find_by_type(Select)) == 2
+    for choice in (0, 1):
+        assert result.evaluate(choice, 2, 6) == graph.evaluate(choice, 2, 6)
+
+
+def test_select_alignment_reuses_existing_ordered_pair():
+    p, a, b, c, d = inputs = [Input() for _ in range(5)]
+    graph = SFG(inputs, [Output(Select(p, a * b, c * d)), Output(Select(p, a, d))])
+    result = graph.select_propagation()
+    assert len(result.find_by_type(Select)) == 2
+    mul = result.find_by_type(Multiplication)[0]
+    assert (
+        mul.input(0).connected_source
+        is result.output_operations[1].input(0).connected_source
+    )
+    for choice in (0, 1):
+        args = choice, 2, 3, 5, 7
+        assert result.evaluate(*args) == graph.evaluate(*args)
+
+
+def test_select_alignment_keeps_input_order_on_ties():
+    p, a, b, c, d = inputs = [Input() for _ in range(5)]
+    graph = SFG(inputs, [Output(Select(p, a * b, c * d))])
+    result = graph.select_propagation()
+    mul = result.find_by_type(Multiplication)[0]
+    for i, port in enumerate(mul.inputs):
+        mux = port.connected_source.operation
+        assert mux.input(1).connected_source is result.input_operations[i + 1].source
+        assert mux.input(2).connected_source is result.input_operations[i + 3].source
+
+
+@pytest.mark.parametrize("operation", [Min, Max])
+def test_select_alignment_preserves_first_operand_for_unordered_values(operation):
+    p, a, b = inputs = [Input() for _ in range(3)]
+    graph = SFG(inputs, [Output(Select(p, operation(a, b), operation(b, a)))])
+    result = graph.select_propagation()
+    assert math.isnan(result.evaluate(0, 2, math.nan))
+    assert result.evaluate(1, 2, math.nan) == 2
+    assert math.copysign(1, result.evaluate(0, 0.0, -0.0)) == -1
 
 
 @pytest.mark.parametrize(
