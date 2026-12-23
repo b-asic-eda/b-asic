@@ -25,92 +25,40 @@ parser errors; installing llvmlite does not install a C/C++ compiler.
 For Rust, install ``rustc`` separately. Check the LLVM version reported by
 ``rustc -vV``, or pass a compatible compiler as ``rustc=...``.
 
-A Rust example
---------------
+Writing code that becomes a static SFG
+--------------------------------------
 
-Export the kernel with an unmangled symbol so it can be selected by name:
+* Use scalar floating-point inputs/returns or explicitly configured arrays. Both
+  LLVM ``float`` and ``double`` are accepted. Their conversions are wires,
+  so do not depend on intermediate rounding in mixed-precision code.
+* Loops must have a fixed, compile-time trip count and be fully unrolled by
+  the compiler or importer. Integer loop counters are fine if optimization removes them. A
+  constant bound alone does not guarantee successful unrolling. Nested loops
+  can produce very large graphs.
+* ``if``/``else`` and the conditional operator may use runtime comparisons.
+  Acyclic branches, phi nodes, and selectors become static dataflow. Both
+  arithmetic branches execute, and loops must still be fully unrolled.
+  Integer switches may select paths at runtime, but jump tables with dynamic
+  memory accesses are not supported.
+* Configure pointer arguments and globals with ``LLVMArray`` or enable
+  ``infer_arrays=True``. Keep their
+  addresses constant after loop unrolling, and distinguish input/output buffers
+  from persistent state. Local temporary arrays are useful when optimization
+  can eliminate their allocations and accesses.
+* Small helper functions must inline. Avoid recursion depending on runtime
+  values and external calls. ``sqrtf`` and ``fabsf`` can work when Clang lowers
+  them to the supported LLVM intrinsics; inspect the IR if a call remains.
+* Keep device/file I/O, assertions that survive optimization, allocation, and other side
+  effects outside the imported function. Use ``extra_args`` for include paths
+  and compile-time definitions, e.g. ``["-Iinclude", "-DCOUNT=4"]``. These paths
+  are relative to the Python process's current working directory.
 
-.. code-block:: rust
-
-    // kernel.rs
-    #[unsafe(no_mangle)]
-    pub extern "C" fn kernel(x: f32, gain: f32) -> f32 {
-        x * gain + 1.0
-    }
-
-.. code-block:: python
-
-    from b_asic import rust_to_sfg
-
-    sfg = rust_to_sfg("kernel.rs", "kernel", extra_args=["--edition=2024"])
-    assert sfg.evaluate(2.0, 3.0) == 7.0
-
-The file is compiled directly as a library, not built with Cargo. As with C
-and C++, only the supported LLVM operations may remain after optimization;
-for example, a runtime bounds check that calls a panic routine is unsupported.
-
-.. _rust-array-state:
-
-Rust arrays, memory ports, and persistent state
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Use references to fixed-size arrays (``&[f32; N]`` or ``&mut [f64; N]``, for
-example) and index them at constant positions. This gives rustc a known length
-and lets it eliminate bounds checks. Separate mapped buffers must not overlap.
-A slice (``&[T]``) carries a runtime length; a ``Vec<T>`` or an array passed by
-value is not a substitute for this pointer interface. Runtime-indexed loads
-and stores are unsupported even when the index is known to be in bounds.
-
-Save these two kernels as :download:`rust_arrays.rs <../test/fixtures/rust_arrays.rs>`:
-
-.. literalinclude:: ../test/fixtures/rust_arrays.rs
-   :language: rust
-
-**External memory.** For ``butterfly``, inference sees only loads from ``src``
-and only stores to ``dst``. It creates two ``MemoryRead`` input ports and two
-``MemoryWrite`` output ports, with element addresses 0 and 1 in each memory.
-Pass the element values separately, not as a Python list:
-
-.. code-block:: python
-
-    from b_asic import LLVMArray, Simulation, rust_to_sfg
-
-    graph = rust_to_sfg("rust_arrays.rs", "butterfly", infer_arrays=True)
-    assert graph.evaluate(3.0, 1.0) == [4.0, 2.0]  # sum, difference
-
-**Stream ports.** To get ordinary SFG inputs and outputs instead of addressed
-memory operations, configure the same kernel by its LLVM argument names.
-Use ``element_type="double"`` for Rust ``f64``; the default ``"float"`` is for
-``f32``. An explicit size can also preserve unused trailing input elements that
-inference cannot see.
-
-.. code-block:: python
-
-    graph = rust_to_sfg("rust_arrays.rs", "butterfly", arrays={
-        "src": LLVMArray("input", 2, element_type="double", interface="stream"),
-        "dst": LLVMArray("output", 2, element_type="double", interface="stream"),
-    })
-    assert graph.evaluate(3.0, 1.0) == [4.0, 2.0]
-
-**Persistent state.** In ``filter``, rustc emits both loads and stores for
-``history``. With inference alone it becomes ``inout``: the caller supplies
-``x, history[0], history[1]`` on *each* step and gets the scalar return followed
-by the two updated elements. To keep history inside the graph, map that same
-argument to ``state``. Only ``x`` and the scalar return remain external:
-
-.. code-block:: python
-
-    graph = rust_to_sfg("rust_arrays.rs", "filter", arrays={
-        "history": LLVMArray("state", 2, initial_values=[1.0, -1.0]),
-    })
-    sim = Simulation(graph, [[2.0, 4.0, 8.0]])
-    assert [sim.step()[0] for _ in range(3)] == [3.0, 9.0, 18.0]
-
-Each history element is a delay: the first step reads the reset values, and
-the next step reads the previous step's writes. Keep the same ``Simulation``
-to advance state. Prefer a state argument over a Rust ``static mut``: rustc can
-emit even a floating-point static as a byte array, which the importer does not
-recognize as floating-point global state.
+The helper requests ``-O3``, loop unrolling with a high threshold, and aggressive
+inlining. It disables loop/SLP vectorization and floating-point contraction and
+allows math intrinsics without preserving C ``errno`` effects. These flags are
+requests to the optimizer, not a guarantee of acceptable IR. No fast-math flags
+are enabled by default. Custom compiler options can affect numerical behavior;
+the importer always checks the final result.
 
 A C example
 -----------
@@ -212,52 +160,6 @@ Clang may keep branches around larger arithmetic expressions instead of emitting
 This compiler-specific option can reduce remaining branches, but is not required
 for acyclic array updates and does not guarantee branch elimination. As with
 other selectors, both arithmetic paths execute in the resulting SFG.
-
-C++ and constexpr
------------------
-
-C++17 is enabled for C++ files. ``constexpr``, templates, and ``if constexpr``
-are useful for generating arithmetic with a fixed structure:
-
-.. code-block:: cpp
-
-    // kernel.cpp
-    constexpr float gain(int n) {
-        return n == 0 ? 1.0f : 2.0f * gain(n - 1);
-    }
-
-    template<bool Scale>
-    float transform(float x) {
-        constexpr float scale = gain(3);
-        if constexpr (Scale)
-            return x * scale;
-        else
-            return x;
-    }
-
-    extern "C" float kernel(float x) {
-        return transform<true>(x) + 1.0f;
-    }
-
-.. code-block:: python
-
-    from b_asic import cpp_to_sfg
-
-    sfg = cpp_to_sfg("kernel.cpp", "kernel")
-    assert sfg.evaluate(2.0) == 17.0
-
-``c_to_sfg`` also detects C++ from any suffix other than ``.c``; ``language="c++"``
-overrides this. ``cpp_to_sfg`` always selects C++. Use ``extra_args=["-std=c++20"]``
-for a newer language standard. ``extern "C"`` avoids name mangling on entry
-points. Otherwise, supply the exact mangled LLVM symbol as ``function_name``.
-The compiler still needs to emit a definition: unused templates and functions
-evaluated exclusively at compile time may have no standalone LLVM definition.
-
-``constexpr`` permits compile-time evaluation; it does not force every call to
-be evaluated at compile time. Store computed coefficients in ``constexpr``
-variables, as above, to require constant evaluation. Calls that depend on runtime inputs must inline
-and reduce to supported arithmetic. C++ runtime machinery such as allocation,
-exceptions, virtual dispatch, and remaining library calls is unsupported.
 
 Array interfaces: memory or streams
 -----------------------------------
@@ -485,40 +387,138 @@ The :doc:`array gallery example <examples/creating_and_transforming_sfgs/c_array
 shows the same butterfly with memory and ordinary ports, plus a separate
 stateful accumulator and its delay feedback.
 
-Writing code that becomes a static SFG
---------------------------------------
+C++ and constexpr
+-----------------
 
-* Use scalar floating-point inputs/returns or explicitly configured arrays. Both
-  LLVM ``float`` and ``double`` are accepted. Their conversions are wires,
-  so do not depend on intermediate rounding in mixed-precision code.
-* Loops must have a fixed, compile-time trip count and be fully unrolled by
-  the compiler or importer. Integer loop counters are fine if optimization removes them. A
-  constant bound alone does not guarantee successful unrolling. Nested loops
-  can produce very large graphs.
-* ``if``/``else`` and the conditional operator may use runtime comparisons.
-  Acyclic branches, phi nodes, and selectors become static dataflow. Both
-  arithmetic branches execute, and loops must still be fully unrolled.
-  Integer switches may select paths at runtime, but jump tables with dynamic
-  memory accesses are not supported.
-* Configure pointer arguments and globals with ``LLVMArray`` or enable
-  ``infer_arrays=True``. Keep their
-  addresses constant after loop unrolling, and distinguish input/output buffers
-  from persistent state. Local temporary arrays are useful when optimization
-  can eliminate their allocations and accesses.
-* Small helper functions must inline. Avoid recursion depending on runtime
-  values and external calls. ``sqrtf`` and ``fabsf`` can work when Clang lowers
-  them to the supported LLVM intrinsics; inspect the IR if a call remains.
-* Keep device/file I/O, assertions that survive optimization, allocation, and other side
-  effects outside the imported function. Use ``extra_args`` for include paths
-  and compile-time definitions, e.g. ``["-Iinclude", "-DCOUNT=4"]``. These paths
-  are relative to the Python process's current working directory.
+C++17 is enabled for C++ files. ``constexpr``, templates, and ``if constexpr``
+are useful for generating arithmetic with a fixed structure:
 
-The helper requests ``-O3``, loop unrolling with a high threshold, and aggressive
-inlining. It disables loop/SLP vectorization and floating-point contraction and
-allows math intrinsics without preserving C ``errno`` effects. These flags are
-requests to the optimizer, not a guarantee of acceptable IR. No fast-math flags
-are enabled by default. Custom compiler options can affect numerical behavior;
-the importer always checks the final result.
+.. code-block:: cpp
+
+    // kernel.cpp
+    constexpr float gain(int n) {
+        return n == 0 ? 1.0f : 2.0f * gain(n - 1);
+    }
+
+    template<bool Scale>
+    float transform(float x) {
+        constexpr float scale = gain(3);
+        if constexpr (Scale)
+            return x * scale;
+        else
+            return x;
+    }
+
+    extern "C" float kernel(float x) {
+        return transform<true>(x) + 1.0f;
+    }
+
+.. code-block:: python
+
+    from b_asic import cpp_to_sfg
+
+    sfg = cpp_to_sfg("kernel.cpp", "kernel")
+    assert sfg.evaluate(2.0) == 17.0
+
+``c_to_sfg`` also detects C++ from any suffix other than ``.c``; ``language="c++"``
+overrides this. ``cpp_to_sfg`` always selects C++. Use ``extra_args=["-std=c++20"]``
+for a newer language standard. ``extern "C"`` avoids name mangling on entry
+points. Otherwise, supply the exact mangled LLVM symbol as ``function_name``.
+The compiler still needs to emit a definition: unused templates and functions
+evaluated exclusively at compile time may have no standalone LLVM definition.
+
+``constexpr`` permits compile-time evaluation; it does not force every call to
+be evaluated at compile time. Store computed coefficients in ``constexpr``
+variables, as above, to require constant evaluation. Calls that depend on runtime inputs must inline
+and reduce to supported arithmetic. C++ runtime machinery such as allocation,
+exceptions, virtual dispatch, and remaining library calls is unsupported.
+
+A Rust example
+--------------
+
+Export the kernel with an unmangled symbol so it can be selected by name:
+
+.. code-block:: rust
+
+    // kernel.rs
+    #[unsafe(no_mangle)]
+    pub extern "C" fn kernel(x: f32, gain: f32) -> f32 {
+        x * gain + 1.0
+    }
+
+.. code-block:: python
+
+    from b_asic import rust_to_sfg
+
+    sfg = rust_to_sfg("kernel.rs", "kernel", extra_args=["--edition=2024"])
+    assert sfg.evaluate(2.0, 3.0) == 7.0
+
+The file is compiled directly as a library, not built with Cargo. As with C
+and C++, only the supported LLVM operations may remain after optimization;
+for example, a runtime bounds check that calls a panic routine is unsupported.
+
+.. _rust-array-state:
+
+Rust arrays, memory ports, and persistent state
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use references to fixed-size arrays (``&[f32; N]`` or ``&mut [f64; N]``, for
+example) and index them at constant positions. This gives rustc a known length
+and lets it eliminate bounds checks. Separate mapped buffers must not overlap.
+A slice (``&[T]``) carries a runtime length; a ``Vec<T>`` or an array passed by
+value is not a substitute for this pointer interface. Runtime-indexed loads
+and stores are unsupported even when the index is known to be in bounds.
+
+Save these two kernels as :download:`rust_arrays.rs <../test/fixtures/rust_arrays.rs>`:
+
+.. literalinclude:: ../test/fixtures/rust_arrays.rs
+   :language: rust
+
+**External memory.** For ``butterfly``, inference sees only loads from ``src``
+and only stores to ``dst``. It creates two ``MemoryRead`` input ports and two
+``MemoryWrite`` output ports, with element addresses 0 and 1 in each memory.
+Pass the element values separately, not as a Python list:
+
+.. code-block:: python
+
+    from b_asic import LLVMArray, Simulation, rust_to_sfg
+
+    graph = rust_to_sfg("rust_arrays.rs", "butterfly", infer_arrays=True)
+    assert graph.evaluate(3.0, 1.0) == [4.0, 2.0]  # sum, difference
+
+**Stream ports.** To get ordinary SFG inputs and outputs instead of addressed
+memory operations, configure the same kernel by its LLVM argument names.
+Use ``element_type="double"`` for Rust ``f64``; the default ``"float"`` is for
+``f32``. An explicit size can also preserve unused trailing input elements that
+inference cannot see.
+
+.. code-block:: python
+
+    graph = rust_to_sfg("rust_arrays.rs", "butterfly", arrays={
+        "src": LLVMArray("input", 2, element_type="double", interface="stream"),
+        "dst": LLVMArray("output", 2, element_type="double", interface="stream"),
+    })
+    assert graph.evaluate(3.0, 1.0) == [4.0, 2.0]
+
+**Persistent state.** In ``filter``, rustc emits both loads and stores for
+``history``. With inference alone it becomes ``inout``: the caller supplies
+``x, history[0], history[1]`` on *each* step and gets the scalar return followed
+by the two updated elements. To keep history inside the graph, map that same
+argument to ``state``. Only ``x`` and the scalar return remain external:
+
+.. code-block:: python
+
+    graph = rust_to_sfg("rust_arrays.rs", "filter", arrays={
+        "history": LLVMArray("state", 2, initial_values=[1.0, -1.0]),
+    })
+    sim = Simulation(graph, [[2.0, 4.0, 8.0]])
+    assert [sim.step()[0] for _ in range(3)] == [3.0, 9.0, 18.0]
+
+Each history element is a delay: the first step reads the reset values, and
+the next step reads the previous step's writes. Keep the same ``Simulation``
+to advance state. Prefer a state argument over a Rust ``static mut``: rustc can
+emit even a floating-point static as a byte array, which the importer does not
+recognize as floating-point global state.
 
 Supported LLVM and diagnostics
 ------------------------------
