@@ -351,6 +351,7 @@ class _ArrayContext:
         self,
         blocks: Sequence["ValueRef"],
         successors: Mapping["ValueRef", Sequence["ValueRef"]],
+        issue_instructions: dict[int, "ValueRef"],
     ) -> None:
         """Prove output loads and final values are initialized on every CFG path."""
         predecessors = {block: [] for block in blocks}
@@ -371,6 +372,7 @@ class _ArrayContext:
                         self.arrays[address[0]].role == "output"
                         and address not in written
                     ):
+                        issue_instructions[len(self.issues)] = inst
                         self.issues.append(
                             f"Output array {address[0]}[{address[1]}] is read before it is "
                             "written on every incoming path."

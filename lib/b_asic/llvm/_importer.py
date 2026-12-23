@@ -7,6 +7,7 @@ import re
 import warnings
 from collections import deque
 from collections.abc import Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -32,6 +33,12 @@ from b_asic.llvm._assignments import (
     _map_type,
     _route,
     _typed_literal,
+)
+from b_asic.llvm._diagnostics import (
+    LLVMAnalysis,
+    LLVMSourceLocation,
+    _operation_locations,
+    _report,
 )
 from b_asic.llvm._inference import _infer_arrays
 from b_asic.llvm._memory import (
@@ -196,6 +203,12 @@ class LLVMImportWarning(UserWarning):
 class UnsupportedLLVMError(ValueError):
     """The selected function cannot be translated completely to an SFG."""
 
+    def __init__(self, report: LLVMAnalysis):
+        self.report = report
+        super().__init__(
+            f"Cannot import {report.function_name!r}: {len(report.diagnostics)} unsupported construct(s)."
+        )
+
 
 def _binding():
     """Load the optional dependency only when an importer is used."""
@@ -263,6 +276,7 @@ def llvm_to_sfg(
     *,
     arrays: Mapping[str, LLVMArray] | None = None,
     infer_arrays: bool = False,
+    source_map: dict[str, LLVMSourceLocation] | None = None,
 ) -> SFG:
     """
     Convert textual LLVM IR to an SFG using llvmlite.
@@ -281,6 +295,10 @@ def llvm_to_sfg(
     infer_arrays : bool, default: False
         Infer unconfigured pointer I/O from constant accesses and defined globals
         as state using their LLVM initializers. Explicit arrays override defaults.
+
+    source_map : dict, optional
+        Populate this mapping from SFG operation IDs to source positions when
+        the IR contains debug locations. Unmapped operations are omitted.
 
     Returns
     -------
@@ -324,17 +342,88 @@ def llvm_to_sfg(
     addresses, vector arithmetic, integer arrays, other integer arithmetic,
     other conversions and unsupported calls are rejected.
     """
+    with _prepare(ir, function_name, arrays, infer_arrays) as (
+        function,
+        plan,
+        signatures,
+    ):
+        if plan.issues:
+            report = _report(
+                function, plan, signatures, arrays or {}, _reader_version()
+            )
+            for issue in report.diagnostics:
+                warnings.warn(
+                    f"{function.name}: {issue}", LLVMImportWarning, stacklevel=2
+                )
+            raise UnsupportedLLVMError(report)
+        return _build(function, plan, source_map)
+
+
+def _reader_version():
+    return ".".join(map(str, _binding().llvm_version_info))
+
+
+def analyze_llvm(
+    ir: str,
+    function_name: str | None = None,
+    *,
+    arrays: Mapping[str, LLVMArray] | None = None,
+    infer_arrays: bool = False,
+) -> LLVMAnalysis:
+    """
+    Inspect the import plan without expanding it into an SFG.
+
+    Uses the same selection, normalization and array options as :func:`llvm_to_sfg`.
+    Unsupported constructs are reported instead of warning or raising.
+    Invalid IR, ambiguous function selection and invalid configuration still
+    raise exceptions. The result holds no references to the LLVM module.
+    """
+    with _prepare(ir, function_name, arrays, infer_arrays) as (
+        function,
+        plan,
+        signatures,
+    ):
+        return _report(function, plan, signatures, arrays or {}, _reader_version())
+
+
+def _signatures(module):
+    return {
+        fn.name: str(fn.global_value_type)
+        for fn in module.functions
+        if not fn.is_declaration
+    }
+
+
+def list_llvm_functions(ir: str) -> dict[str, str]:
+    """Return definition names and LLVM type signatures, excluding declarations."""
+    with _module(ir) as module:
+        return _signatures(module)
+
+
+@contextmanager
+def _module(ir):
     binding = _binding()
     try:
         module = binding.parse_assembly(ir)
     except RuntimeError as exc:
-        raise ValueError(f"Cannot parse LLVM IR: {exc}") from exc
+        raise ValueError(
+            f"Cannot parse LLVM IR: {exc} (LLVM reader {_reader_version()})"
+        ) from exc
     with module:
         try:
             module.verify()
         except RuntimeError as exc:
             raise ValueError(f"Invalid LLVM IR: {exc}") from exc
+        yield module
+
+
+@contextmanager
+def _prepare(ir, function_name, arrays, infer_arrays):
+    """Keep the original or optimized module alive until its plan is consumed."""
+    binding = _binding()
+    with _module(ir) as module:
         functions = [fn for fn in module.functions if not fn.is_declaration]
+        signatures = _signatures(module)
         if function_name is None:
             if len(functions) != 1:
                 raise ValueError(
@@ -346,19 +435,14 @@ def llvm_to_sfg(
             function = next((fn for fn in functions if fn.name == function_name), None)
             if function is None:
                 raise ValueError(
-                    f"No LLVM function definition named {function_name!r}."
+                    f"No LLVM function definition named {function_name!r}. Available: {list(signatures)}."
                 )
         function = _normalize(binding, module, function)
         # Validate before DCE: unused invalid accesses must not disappear.
         plan = _plan(function, arrays or {}, infer_arrays)
         if plan.issues:
-            for issue in plan.issues:
-                warnings.warn(
-                    f"{function.name}: {issue}", LLVMImportWarning, stacklevel=2
-                )
-            raise UnsupportedLLVMError(
-                f"Cannot import {function.name!r}: {len(plan.issues)} unsupported construct(s)."
-            )
+            yield function, plan, signatures
+            return
         with module.clone() as optimized:
             candidate = next(
                 fn for fn in optimized.functions if fn.name == function.name
@@ -371,8 +455,9 @@ def llvm_to_sfg(
             if _sensitive_ops(function) == _sensitive_ops(candidate):
                 alternate = _plan(candidate, arrays or {}, infer_arrays)
                 if not alternate.issues:
-                    return _build(candidate, alternate)
-        return _build(function, plan)
+                    yield candidate, alternate, signatures
+                    return
+        yield function, plan, signatures
 
 
 def _sensitive_ops(function):
@@ -391,6 +476,7 @@ class _Plan(NamedTuple):
     memory: _ArrayContext
     literals: dict
     issues: list[str]
+    issue_instructions: dict[int, "ValueRef"]
 
 
 def _plan(
@@ -437,7 +523,7 @@ def _plan(
             return literals[value]
         return _map_type(value.type, lambda *_: True)
 
-    for inst in instructions:
+    def validate(inst):
         operands = list(inst.operands)
         opcode = inst.opcode
         if opcode in _ASSIGNMENTS or (
@@ -456,13 +542,13 @@ def _plan(
             except ValueError as exc:
                 issues.append(f"{exc}: {str(inst).strip()}")
             if opcode != "store":
-                continue
+                return
         if opcode in {"getelementptr", "load", "store"} or _memory_intrinsic(inst):
             try:
                 memory.plan(inst)
             except _UnsupportedMemory as exc:
                 issues.append(f"{exc} Instruction: {str(inst).strip()}")
-            continue
+            return
         if opcode == "call":
             supported = (
                 operands[-1].name in _INTRINSICS
@@ -498,7 +584,7 @@ def _plan(
                 data_operands = operands[:1] if len(operands) == 3 else []
         if not supported:
             issues.append(f"Unsupported LLVM instruction: {str(inst).strip()}")
-            continue
+            return
         result_types = _FLOAT_TYPES
         if opcode in {"fcmp", "icmp", "and", "or", "xor"}:
             result_types = {"i1"}
@@ -556,13 +642,22 @@ def _plan(
         # Operand bundles could otherwise be mistaken for ordinary call arguments.
         if opcode == "call" and re.search(r"\]\s*(?:,\s*!.*)?$", str(inst)):
             issues.append(f"Call operand bundles are unsupported: {str(inst).strip()}")
-    memory.validate_paths(blocks, {block: _successors(block) for block in blocks})
-    return _Plan(blocks, memory, literals, issues)
+
+    issue_instructions = {}
+    for inst in instructions:
+        start = len(issues)
+        validate(inst)
+        for index in range(start, len(issues)):
+            issue_instructions[index] = inst
+    memory.validate_paths(
+        blocks, {block: _successors(block) for block in blocks}, issue_instructions
+    )
+    return _Plan(blocks, memory, literals, issues, issue_instructions)
 
 
-def _build(function, plan):
+def _build(function, plan, source_map):
     """Emit the chosen validation plan without any LLVM mutations."""
-    blocks, memory, literals, _ = plan
+    blocks, memory, literals = plan.blocks, plan.memory, plan.literals
     signature = function.global_value_type
 
     inputs, values = memory.create_inputs()
@@ -813,7 +908,12 @@ def _build(function, plan):
         ]
     )
     outputs.extend(memory.outputs())
-    return SFG(inputs, outputs, name=function.name)
+    graph = SFG(inputs, outputs, name=function.name)
+    if source_map is not None:
+        locations = _operation_locations(function, graph, plan, values)
+        source_map.clear()
+        source_map.update(locations)
+    return graph
 
 
 def llvm_file_to_sfg(
@@ -822,6 +922,7 @@ def llvm_file_to_sfg(
     *,
     arrays: Mapping[str, LLVMArray] | None = None,
     infer_arrays: bool = False,
+    source_map: dict[str, LLVMSourceLocation] | None = None,
 ) -> SFG:
     """Read a textual LLVM IR file and import it with :func:`llvm_to_sfg`."""
     return llvm_to_sfg(
@@ -829,4 +930,5 @@ def llvm_file_to_sfg(
         function_name,
         arrays=arrays,
         infer_arrays=infer_arrays,
+        source_map=source_map,
     )
