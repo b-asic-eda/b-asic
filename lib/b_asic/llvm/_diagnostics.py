@@ -112,6 +112,9 @@ class LLVMAnalysis:
                 suffix = (
                     f" indices={group.indices}" if group.indices is not None else ""
                 )
+                array = self.arrays.get(group.name)
+                if array is not None and len(array.shape) > 1:
+                    suffix = f" {array.layout}{suffix}"
                 lines.append(
                     f"  {group.name}  {group.type}  {group.interface}{suffix}{inferred}"
                 )
@@ -235,7 +238,8 @@ def _operation_locations(function, graph, plan, values):
                 returns.append(location)
             if inst in plan.memory.accesses:
                 for name, index in plan.memory.accesses[inst].writes:
-                    writes.setdefault(f"{name}[{index}]", set()).add(location)
+                    label = plan.memory.element_name(name, index)
+                    writes.setdefault(label, set()).add(location)
             if (
                 not location
                 or inst not in values
@@ -279,7 +283,7 @@ def _interfaces(function, memory):
 
     def array_ports(name):
         array = memory.arrays[name]
-        typ = f"{array.element_type}[{array.size}]"
+        typ = array.element_type + "".join(f"[{dim}]" for dim in array.shape)
         if array.role in {"input", "inout"}:
             inputs.append(LLVMPort(name, typ, array.interface, array.size))
         if array.role == "state":

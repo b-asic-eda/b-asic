@@ -2,6 +2,7 @@
 
 import math
 import re
+from dataclasses import replace
 
 from b_asic.llvm._assignments import _fields, _float_value, _leaves, _typed_literal
 from b_asic.llvm._memory import (
@@ -35,6 +36,19 @@ def _global_initial_values(value):
     return initial
 
 
+def _pointer_shape(size, hints):
+    """Keep consistent array strides without inventing unused trailing inputs."""
+    if not hints:
+        return (size,)
+    shape = max(hints, key=len)
+    if any(shape[-len(hint) :] != hint for hint in hints):
+        return (size,)
+    blocks, remainder = divmod(size, math.prod(shape))
+    if remainder:
+        return (size,)
+    return shape if blocks == 1 else (blocks, *shape)
+
+
 def _infer_arrays(function, globals_, instructions, explicit, issues, *, infer_arrays):
     """Resolve defined constants and optionally infer array I/O and state."""
     arguments = list(function.arguments)
@@ -62,7 +76,7 @@ def _infer_arrays(function, globals_, instructions, explicit, issues, *, infer_a
             dimensions, element = _shape(str(value.global_value_type), layout)
             if element in {"float", "double"} and math.prod(dimensions) > 0:
                 candidates[name] = LLVMArray(
-                    "inout", math.prod(dimensions), element_type=element
+                    "inout", shape=dimensions or (1,), element_type=element
                 )
         except _UnsupportedMemory:
             pass
@@ -89,6 +103,21 @@ def _infer_arrays(function, globals_, instructions, explicit, issues, *, infer_a
         if name in globals_by_name
     }
     copies = []
+    shapes = {}
+
+    def record_shape(name, pointer, type_text):
+        # A type indexing the base pointer describes a block of storage.
+        # A GEP on a derived pointer may instead describe an unrelated slice.
+        dimensions, element = _shape(type_text, layout)
+        if (
+            pointer in names
+            and type_text.startswith("[")
+            and element != "i8"
+            and all(dimensions)
+        ):
+            shapes.setdefault(name, set()).add(tuple(dimensions))
+        return element
+
     for inst in instructions:
         operands = list(inst.operands)
         if inst.opcode == "getelementptr":
@@ -100,19 +129,20 @@ def _infer_arrays(function, globals_, instructions, explicit, issues, *, infer_a
                 )
                 if match:
                     try:
-                        _, element = _shape(match[1], layout)
+                        element = record_shape(name, operands[0], match[1])
                     except _UnsupportedMemory:
                         continue
                     if element != "i8":
                         types.setdefault(name, set()).add(element)
         elif inst.opcode in {"load", "store"}:
-            name = origin(operands[0] if inst.opcode == "load" else operands[1])
+            pointer = operands[0] if inst.opcode == "load" else operands[1]
+            name = origin(pointer)
             if name is not None:
-                types.setdefault(name, set()).add(
-                    _access_type(
-                        inst.type if inst.opcode == "load" else operands[0].type, layout
-                    )[0]
-                )
+                typ = inst.type if inst.opcode == "load" else operands[0].type
+                element, _ = _access_type(typ, layout)
+                types.setdefault(name, set()).add(element)
+                if typ.is_array and element in {"float", "double"}:
+                    record_shape(name, pointer, str(typ))
         elif _memory_intrinsic(inst) == "memcpy":
             dst, src = origin(operands[0]), origin(operands[1])
             if (
@@ -142,8 +172,8 @@ def _infer_arrays(function, globals_, instructions, explicit, issues, *, infer_a
             and len(elements) == 1
             and next(iter(elements)) in {"float", "double"}
         ):
-            candidates[name] = LLVMArray(
-                "inout", candidates[name].size, element_type=next(iter(elements))
+            candidates[name] = replace(
+                candidates[name], element_type=next(iter(elements))
             )
     for name, array in explicit.items():
         candidates[name] = LLVMArray(
@@ -189,22 +219,21 @@ def _infer_arrays(function, globals_, instructions, explicit, issues, *, infer_a
             except _UnsupportedMemory as exc:
                 issues.append(f"Cannot infer {role} {name!r}: {exc}")
                 continue
-            inferred[name] = LLVMArray(
-                role,
-                candidate.size,
-                initial_values=initial,
-                element_type=candidate.element_type,
-            )
+            inferred[name] = replace(candidate, role=role, initial_values=initial)
         else:
             if name in immutable:
                 # External constant declarations have no value to specialize.
                 role = "input"
             else:
                 role = "inout" if reads and writes else "input" if reads else "output"
-            size = (
-                candidate.size if global_value is not None else max(reads | writes) + 1
+            shape = (
+                candidate.shape
+                if global_value is not None
+                else _pointer_shape(max(reads | writes) + 1, shapes.get(name))
             )
-            inferred[name] = LLVMArray(role, size, element_type=candidate.element_type)
+            inferred[name] = LLVMArray(
+                role, shape=shape, element_type=candidate.element_type
+            )
     for name in names.values():
         if name in candidates and name not in inferred:
             issues.append(

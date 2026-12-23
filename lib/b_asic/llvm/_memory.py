@@ -8,6 +8,9 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import TYPE_CHECKING, Literal
 
+import numpy as np
+import numpy.typing as npt
+
 from b_asic.core_operations import Constant
 from b_asic.llvm._assignments import _composite, _leaves, _map_type
 from b_asic.signal_type import SignalType
@@ -19,7 +22,17 @@ if TYPE_CHECKING:
     from b_asic.port import SignalSourceProvider
 
 
-@dataclass(frozen=True, slots=True)
+type _Role = Literal["input", "output", "inout", "state", "constant"]
+type _Interface = Literal["memory", "stream"]
+type _ElementType = Literal["float", "double"]
+type _Layout = Literal["row-major", "column-major"]
+
+
+def _order(layout: _Layout) -> Literal["C", "F"]:
+    return "C" if layout == "row-major" else "F"
+
+
+@dataclass(frozen=True, slots=True, init=False)
 class LLVMArray:
     """
     Describe an LLVM pointer argument or global as an SFG array.
@@ -31,53 +44,121 @@ class LLVMArray:
         final stored values. Inout arrays do both without persisting internally.
         State arrays persist between iterations as delays. Constant arrays
         supply fixed, read-only values without external ports or delays.
-    size : int
-        Number of scalar elements. Addresses are zero-based element indices,
-        with nested LLVM arrays flattened in row-major order.
+    size : int, optional
+        Number of scalar elements. Supply this or ``shape``. If both are given,
+        the size must equal the product of the dimensions.
     interface : {"memory", "stream"}, default: "memory"
         For input/output arrays, use MemoryRead/MemoryWrite or ordinary
         Input/Output ports respectively. Streams expose a separate scalar port
         per element in the same SFG iteration, not a serialized bus protocol.
         This setting does not affect state or constant arrays.
-    initial_values : sequence of float, optional
+    initial_values : array-like, optional
         Fixed values for constants (required) or reset values for state, one
         per element. Pointer state defaults to zero. Explicit global state
-        mappings require reset values.
+        mappings require reset values. A flat sequence is in physical address
+        order. A nested array must match ``shape`` and uses logical coordinates.
     element_type : {"float", "double"}, default: "float"
         LLVM scalar element type, used to reject reinterpretation and mixed
         access widths. SFG constants and reset values are Python floats.
+    shape : sequence of int, optional
+        Logical dimensions, each positive. Defaults to ``(size,)``.
+    layout : {"row-major", "column-major"}, default: "row-major"
+        The last or first index varies fastest, respectively. Ports and
+        memory addresses always follow the physical order in the LLVM IR.
     """
 
-    role: Literal["input", "output", "inout", "state", "constant"]
+    role: _Role
     size: int
-    interface: Literal["memory", "stream"] = "memory"
-    initial_values: Sequence[float] | None = None
-    element_type: Literal["float", "double"] = "float"
+    interface: _Interface
+    initial_values: tuple[float, ...] | None
+    element_type: _ElementType
+    shape: tuple[int, ...]
+    layout: _Layout
 
-    def __post_init__(self) -> None:
-        if self.role not in {"input", "output", "inout", "state", "constant"}:
+    def __init__(
+        self,
+        role: _Role,
+        size: int | None = None,
+        interface: _Interface = "memory",
+        initial_values: npt.ArrayLike | None = None,
+        element_type: _ElementType = "float",
+        *,
+        shape: Sequence[int] | None = None,
+        layout: _Layout = "row-major",
+    ) -> None:
+        if role not in {"input", "output", "inout", "state", "constant"}:
             raise ValueError(
                 "Array role must be 'input', 'output', 'inout', 'state', or 'constant'."
             )
-        if type(self.size) is not int or self.size <= 0:
+        if size is not None and (type(size) is not int or size <= 0):
             raise ValueError("Array size must be a positive integer.")
-        if self.interface not in {"memory", "stream"}:
+        if shape is None:
+            if size is None:
+                raise ValueError("Array size or shape is required.")
+            shape = (size,)
+        if (
+            not isinstance(shape, Sequence)
+            or isinstance(shape, (str, bytes))
+            or not shape
+            or any(type(dim) is not int or dim <= 0 for dim in shape)
+        ):
+            raise ValueError(
+                "Array shape must be a nonempty sequence of positive integers."
+            )
+        dimensions = tuple(shape)
+        count = math.prod(dimensions)
+        if size is not None and size != count:
+            raise ValueError("Array size does not match the product of its shape.")
+        if layout not in {"row-major", "column-major"}:
+            raise ValueError("Array layout must be 'row-major' or 'column-major'.")
+        if interface not in {"memory", "stream"}:
             raise ValueError("Array interface must be 'memory' or 'stream'.")
-        if self.element_type not in {"float", "double"}:
+        if element_type not in {"float", "double"}:
             raise ValueError("Array element_type must be 'float' or 'double'.")
-        if self.role == "constant" and self.initial_values is None:
+        if role == "constant" and initial_values is None:
             raise ValueError("Constant arrays require initial_values.")
-        if self.initial_values is not None:
-            if self.role not in {"state", "constant"}:
+        initial = None
+        if initial_values is not None:
+            if role not in {"state", "constant"}:
                 raise ValueError(
                     "Only state and constant arrays can have initial_values."
                 )
-            initial = tuple(float(value) for value in self.initial_values)
-            if len(initial) != self.size:
+            values = np.asarray(initial_values, dtype=object)
+            if values.shape not in {(count,), dimensions}:
                 raise ValueError(
-                    "Array initial_values must have one value per element."
+                    f"Array initial_values must be flat with {count} elements or match shape {dimensions}."
                 )
-            object.__setattr__(self, "initial_values", initial)
+            try:
+                initial = tuple(float(v) for v in values.ravel(order=_order(layout)))
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    "Array initial_values must contain real numbers."
+                ) from exc
+        object.__setattr__(self, "role", role)
+        object.__setattr__(self, "size", count)
+        object.__setattr__(self, "interface", interface)
+        object.__setattr__(self, "initial_values", initial)
+        object.__setattr__(self, "element_type", element_type)
+        object.__setattr__(self, "shape", dimensions)
+        object.__setattr__(self, "layout", layout)
+
+    def flat_index(self, *indices: int) -> int:
+        """Return the physical element address for zero-based logical indices."""
+        if len(indices) != len(self.shape) or any(
+            type(i) is not int or not 0 <= i < dim
+            for i, dim in zip(indices, self.shape, strict=True)
+        ):
+            raise IndexError(f"Invalid indices {indices} for shape {self.shape}.")
+        return int(np.ravel_multi_index(indices, self.shape, order=_order(self.layout)))
+
+    def coordinates(self, address: int) -> tuple[int, ...]:
+        """Return the logical indices of a zero-based physical element address."""
+        if type(address) is not int or not 0 <= address < self.size:
+            raise IndexError(f"Invalid address {address} for shape {self.shape}.")
+        if len(self.shape) == 1:
+            return (address,)
+        indices = np.unravel_index(address, self.shape, order=_order(self.layout))
+        return tuple(map(int, indices))
 
 
 class _UnsupportedMemory(ValueError):
@@ -244,6 +325,10 @@ class _ArrayContext:
         self.delays: dict[tuple[str, int], Delay] = {}
         self.constants: dict[_Address, Constant] = {}
         self.array_inputs: dict[tuple[str, int], Input] = {}
+
+    def element_name(self, name: str, index: int) -> str:
+        """Use logical coordinates for labels, never for pointer arithmetic."""
+        return name + "".join(f"[{i}]" for i in self.arrays[name].coordinates(index))
 
     def _gep(
         self, base: tuple[str, int], type_text: str, indices: Sequence[int]
@@ -419,7 +504,7 @@ class _ArrayContext:
                     ):
                         issue_instructions[len(self.issues)] = inst
                         self.issues.append(
-                            f"Output array {address[0]}[{address[1]}] is read before it is "
+                            f"Output array {self.element_name(*address)} is read before it is "
                             "written on every incoming path."
                         )
                 written.update(access.writes)
@@ -434,7 +519,7 @@ class _ArrayContext:
         for address in sorted(required):
             if any(address not in written for written in exits):
                 self.issues.append(
-                    f"Output array {address[0]}[{address[1]}] is not written on every "
+                    f"Output array {self.element_name(*address)} is not written on every "
                     "return path; use an inout array to preserve its input value."
                 )
 
@@ -449,15 +534,16 @@ class _ArrayContext:
             array = self.arrays[name]
             if array.role in {"input", "inout"}:
                 for index in range(array.size):
+                    label = self.element_name(name, index)
                     operation = (
                         MemoryRead(
                             index,
                             memory_name=name,
-                            name=f"{name}[{index}]",
+                            name=label,
                             real_valued=True,
                         )
                         if array.interface == "memory"
-                        else Input(name=f"{name}[{index}]", real_valued=True)
+                        else Input(name=label, real_valued=True)
                     )
                     inputs.append(operation)
                     self.array_inputs[name, index] = operation
@@ -486,7 +572,7 @@ class _ArrayContext:
             initial = self.arrays[name].initial_values
             self.delays[address] = Delay(
                 initial_value=0.0 if initial is None else initial[index],
-                name=f"{name}[{index}]",
+                name=self.element_name(name, index),
             )
         return self.delays[address]
 
@@ -500,7 +586,7 @@ class _ArrayContext:
             if address not in self.constants:
                 assert array.initial_values is not None
                 self.constants[address] = Constant(
-                    array.initial_values[index], name=f"{name}[{index}]"
+                    array.initial_values[index], name=self.element_name(name, index)
                 )
             return self.constants[address]
         if array.role == "state":
@@ -538,15 +624,16 @@ class _ArrayContext:
                 continue
             for index in sorted(index for key, index in self.written if key == name):
                 value = self.current[name, index]
+                label = self.element_name(name, index)
                 outputs.append(
                     MemoryWrite(
                         index,
                         value,
                         memory_name=name,
-                        name=f"{name}[{index}]",
+                        name=label,
                         real_valued=True,
                     )
                     if array.interface == "memory"
-                    else Output(value, name=f"{name}[{index}]", real_valued=True)
+                    else Output(value, name=label, real_valued=True)
                 )
         return outputs
