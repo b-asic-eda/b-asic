@@ -208,11 +208,9 @@ class SeriesTwoportAdaptor(_Adaptor):
 
     .. math::
 
-        \begin{eqnarray}
-        y_0 & = & x_0 - \text{value}\times\left(x_0 + x_1\right)\\
-        y_1 & = & x_1 - (2-\text{value})\times\left(x_0 + x_1\right)\\
-            & = & -2x_0 - x_1  + \text{value}\times\left(x_0 + x_1\right)
-        \end{eqnarray}
+        y_0 & = x_0 - \text{value}\times\left(x_0 + x_1\right)\\
+        y_1 & = x_1 - (2-\text{value})\times\left(x_0 + x_1\right)\\
+            & = -2x_0 - x_1 + \text{value}\times\left(x_0 + x_1\right)
 
     Port 1 is the dependent port.
     """
@@ -309,12 +307,10 @@ class ParallelTwoportAdaptor(_Adaptor):
 
     .. math::
 
-        \begin{eqnarray}
-        y_0 & = & - x_0 + \text{value}\times x_0 + (2 - \text{value}) \times x_1\\
-            & = & 2x_1 - x_0 + \text{value}\times \left(x_0 - x_1\right)
-        y_1 & = & - x_1 + \text{value}\times x_0 + (2 - \text{value}) \times x_1\\
-            & = & x_1 + \text{value}\times\left(x_0 - x_1\right)
-        \end{eqnarray}
+        y_0 & = - x_0 + \text{value}\times x_0 + (2 - \text{value}) \times x_1\\
+            & = 2x_1 - x_0 + \text{value}\times \left(x_0 - x_1\right)\\
+        y_1 & = - x_1 + \text{value}\times x_0 + (2 - \text{value}) \times x_1\\
+            & = x_1 + \text{value}\times\left(x_0 - x_1\right)
 
     Port 1 is the dependent port.
     """
@@ -406,12 +402,10 @@ class SeriesThreeportAdaptor(_Adaptor):
 
     .. math::
 
-        \begin{eqnarray}
-        y_0 & = & x_0 - \text{value}_0\times\left(x_0 + x_1 + x_2\right)\\
-        y_1 & = & x_1 - \text{value}_1\times\left(x_0 + x_1 + x_2\right)\\
-        y_2 & = & x_2 - \left(2 - \text{value}_0 - \text{value}_1\right)\times\left(x_0
+        y_0 & = x_0 - \text{value}_0\times\left(x_0 + x_1 + x_2\right)\\
+        y_1 & = x_1 - \text{value}_1\times\left(x_0 + x_1 + x_2\right)\\
+        y_2 & = x_2 - \left(2 - \text{value}_0 - \text{value}_1\right)\times\left(x_0
                 + x_1 + x_2\right)
-        \end{eqnarray}
 
     Port 2 is the dependent port.
     """
@@ -496,14 +490,12 @@ class ReflectionFreeSeriesThreeportAdaptor(_Adaptor):
 
     .. math::
 
-        \begin{eqnarray}
-        y_0 & = & x_0 - \text{value}\times\left(x_0 + x_1 + x_2\right)\\
-        y_1 & = & -x_0 - x_2\\
-        y_2 & = & x_2 - \left(1 - \text{value}\right)\times\left(x_0
+        y_0 & = x_0 - \text{value}\times\left(x_0 + x_1 + x_2\right)\\
+        y_1 & = -x_0 - x_2\\
+        y_2 & = x_2 - \left(1 - \text{value}\right)\times\left(x_0
                 + x_1 + x_2\right) \\
-            & = & -x_0 - x_1 + \text{value}\times\left(x_0
+            & = -x_0 - x_1 + \text{value}\times\left(x_0
                     + x_1 + x_2\right)
-        \end{eqnarray}
 
     Port 1 is the reflection-free port and port 2 is the dependent port.
     """
@@ -593,13 +585,11 @@ class ParallelThreePortAdaptor(_Adaptor):
 
     .. math::
 
-        \begin{eqnarray}
-        s & = & \text{value}_0 x_0 + \text{value}_1 x_1
+        s & = \text{value}_0 x_0 + \text{value}_1 x_1
                 + (2 - \text{value}_0 - \text{value}_1) x_2\\
-        y_0 & = & s - x_0\\
-        y_1 & = & s - x_1\\
-        y_2 & = & s - x_2
-        \end{eqnarray}
+        y_0 & = s - x_0\\
+        y_1 & = s - x_1\\
+        y_2 & = s - x_2
 
     Port 2 is the dependent port. Both coefficients must be between 0 and 2
     and their sum must not exceed 2.
@@ -686,11 +676,9 @@ class ReflectionFreeParallelThreePortAdaptor(_Adaptor):
 
     .. math::
 
-        \begin{eqnarray}
-        y_1 & = & \text{value} x_0 + (1 - \text{value}) x_2\\
-        y_0 & = & y_1 + x_1 - x_0\\
-        y_2 & = & y_1 + x_1 - x_2
-        \end{eqnarray}
+        y_1 & = \text{value} x_0 + (1 - \text{value}) x_2\\
+        y_0 & = y_1 + x_1 - x_0\\
+        y_2 & = y_1 + x_1 - x_2
 
     Port 1 is the reflection-free port and port 2 is the dependent port.
     The coefficient must be between 0 and 1.
