@@ -43,7 +43,11 @@ from b_asic.core_operations import (
 from b_asic.data_type import DataType, NumRepresentation, _VhdlDataType
 from b_asic.quantization import OverflowMode, QuantizationMode
 from b_asic.signal_type import SignalType
-from b_asic.special_arithmetic_operations import AbsNegMode
+from b_asic.special_arithmetic_operations import (
+    AbsNegMode,
+    AddSubMinMax,
+    AddSubMinMaxMode,
+)
 from b_asic.special_operations import MemoryRead, MemoryWrite, Output
 from b_asic.wdf_operations import SymmetricTwoportAdaptor
 
@@ -1261,7 +1265,12 @@ class VhdlPrinter(Printer):
         self, pe: "ProcessingElement", split: tuple[int, int]
     ) -> bool:
         """Whether the fixed-point arithmetic core registers before output scaling."""
-        if split[1] == 0 or pe.operation_type not in (AddSub, Subtraction, Addition):
+        if split[1] == 0 or pe.operation_type not in (
+            AddSub,
+            AddSubMinMax,
+            Subtraction,
+            Addition,
+        ):
             return False
         dt = self._dt.for_resource(pe)
         # Real Addition scales its combinational sum before the wrapper registers.
@@ -1347,6 +1356,11 @@ class VhdlPrinter(Printer):
     ) -> tuple[WLS, CODE]:
         self._validate_integer_arithmetic(pe)
         return self.print_AddSub_fixed_point_real(pe, **kwargs)
+
+    def print_AddSubMinMax_integer(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
+        return self.print_AddSubMinMax_fixed_point_real(pe, **kwargs)
 
     def print_Input_integer(
         self, pe: "ProcessingElement", **kwargs
@@ -2156,6 +2170,16 @@ class VhdlPrinter(Printer):
     ) -> tuple[WLS, CODE]:
         return self._print_addsub_fixed_point(pe, **kwargs)
 
+    def print_AddSubMinMax_fixed_point_real(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
+        return self._print_addsub_fixed_point(pe, **kwargs)
+
+    def print_AddSubMinMax(self, pe: "ProcessingElement", **kwargs) -> tuple[WLS, CODE]:
+        if self.is_complex:
+            raise ValueError("AddSubMinMax does not support complex numbers.")
+        raise NotImplementedError("AddSubMinMax only supports fixed-point VHDL.")
+
     def _print_addsub_fixed_point(
         self, pe: "ProcessingElement", is_add: str = "is_add", **kwargs
     ) -> tuple[WLS, CODE]:
@@ -2183,6 +2207,12 @@ class VhdlPrinter(Printer):
         operation = {"'1'": "addition", "'0'": "subtraction"}.get(
             is_add, "addition/subtraction"
         )
+        minmax = pe.operation_type is AddSubMinMax
+        if minmax:
+            operation = "addition/subtraction/minimum/maximum"
+            common.signal_declaration(declarations, "is_add", "std_logic")
+            add = list(AddSubMinMaxMode).index(AddSubMinMaxMode.ADD)
+            common.write(code, 1, f"is_add <= '1' when mode = {add} else '0';")
         common.write(code, 1, f"-- Arithmetic: {operation}", start="\n")
         if self.is_complex:
             common.signal_declaration(
@@ -2238,6 +2268,31 @@ class VhdlPrinter(Printer):
                 1,
                 f"{total} <= (resize({inputs[0][part_index]}, {self.bits + 1}) & '1') + ({operand} & cin{part});",
             )
+            value = f"{total}({self.bits + 1} downto 1)"
+            if minmax:
+                # The widened difference cannot overflow. Its sign selects the
+                # original scaled operand without a separate magnitude comparator.
+                modes = list(AddSubMinMaxMode)
+                minimum = modes.index(AddSubMinMaxMode.MIN)
+                maximum = modes.index(AddSubMinMaxMode.MAX)
+                sign = f"{total}({self.bits + 1})"
+                common.signal_declaration(
+                    declarations, "selected", self._raw_fixed_vector(self.bits + 1)
+                )
+                common.write(code, 1, "selected <=")
+                common.write(
+                    code,
+                    2,
+                    f"resize({inputs[0][0]}, {self.bits + 1}) when "
+                    f"(mode = {minimum} and {sign} = '1') or (mode = {maximum} and {sign} = '0') else",
+                )
+                common.write(
+                    code,
+                    2,
+                    f"resize({inputs[1][0]}, {self.bits + 1}) when mode = {minimum} or mode = {maximum} else",
+                )
+                common.write(code, 2, f"{value};")
+                value = "selected"
             common.signal_declaration(
                 declarations,
                 result,
@@ -2247,11 +2302,11 @@ class VhdlPrinter(Printer):
             if register_sum:
                 common.synchronous_process_prologue(code)
                 common.write(code, 3, "if en = '1' then")
-                common.write(code, 4, f"{result} <= {total}({self.bits + 1} downto 1);")
+                common.write(code, 4, f"{result} <= {value};")
                 common.write(code, 3, "end if;")
                 common.synchronous_process_epilogue(code)
             else:
-                common.write(code, 1, f"{result} <= {total}({self.bits + 1} downto 1);")
+                common.write(code, 1, f"{result} <= {value};")
             results.append(result)
 
         scaled, (scale_declarations, scale_code) = self._print_scaled_value(

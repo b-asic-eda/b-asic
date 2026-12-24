@@ -27,6 +27,7 @@ from b_asic.operation import AbstractOperation, MutableDelayMap, Operation, Resu
 from b_asic.port import InputPort
 from b_asic.sfg import SFG
 from b_asic.signal_type import SignalType
+from b_asic.special_arithmetic_operations import AddSubMinMax
 from b_asic.special_operations import Delay, Output
 from b_asic.types import Num
 from b_asic.utility_operations import DontCare, Probe
@@ -42,6 +43,7 @@ _BUILTIN_OPERATION_MODULES = frozenset(
         "b_asic.comparison_operations",
         "b_asic.core_operations",
         "b_asic.fft_operations",
+        "b_asic.special_arithmetic_operations",
         "b_asic.special_operations",
         "b_asic.utility_operations",
         "b_asic.wdf_operations",
@@ -133,11 +135,14 @@ def _integer_value(value: Num) -> int:
 
 def _integer_kernel(op: Operation) -> Callable[..., int] | None:
     """Bind the integer semantics of built-ins whose numeric evaluation differs."""
-    if type(op) in (Addition, Subtraction, AddSub):
-        if op.mul_j:
+    if type(op) in (Addition, Subtraction, AddSub, AddSubMinMax):
+        if op.param("mul_j"):
             raise ValueError("Integer arithmetic does not support mul_j")
-        add = isinstance(op, Addition) or (isinstance(op, AddSub) and op.is_add)
-        combine = operator.add if add else operator.sub
+        if isinstance(op, AddSubMinMax):
+            combine = op._combine
+        else:
+            add = isinstance(op, Addition) or (isinstance(op, AddSub) and op.is_add)
+            combine = operator.add if add else operator.sub
         left, right, out = op.in0_scale, op.in1_scale, op.out0_scale
         if not (left or right or out):
             return combine

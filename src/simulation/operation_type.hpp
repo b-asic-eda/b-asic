@@ -13,7 +13,7 @@ namespace asic {
 // one operation can emit multiple instructions (e.g. r2bfly emits add/sub).
 // clang-format off
 #define ASIC_OPERATION_TYPES(X) \
-	X(c) X(add) X(sub) X(addsub) X(mul) X(div) X(min) X(max) \
+	X(c) X(add) X(sub) X(addsub) X(addsubminmax) X(mul) X(div) X(min) X(max) \
 	X(sqrt) X(conj) X(abs) X(cmul) X(neg) X(imul) X(rec) X(recsqrt) \
 	X(rshift) X(lshift) X(shift) X(mad) X(mads) X(cmp) X(copysign) X(hypot) \
 	X(lt) X(le) X(gt) X(ge) X(eq) X(ne) X(select) X(replacezero) \

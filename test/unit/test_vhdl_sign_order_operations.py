@@ -8,6 +8,8 @@ from b_asic import (
     AbsNeg,
     AbsNegMode,
     Absolute,
+    AddSubMinMax,
+    AddSubMinMaxMode,
     Comparator,
     ComplexConjugate,
     CopySign,
@@ -28,6 +30,90 @@ from test.unit.test_vhdl_floating_point_comparisons import floating_value
 
 OPERATIONS = [Negation, ComplexConjugate, CopySign, Absolute, Min, Max, Comparator]
 BINARY = {CopySign, Min, Max, Comparator}
+
+
+def addsubminmax_pe(latency):
+    processes = []
+    for i, mode in enumerate(AddSubMinMaxMode):
+        op = AddSubMinMax(
+            mode,
+            latency=latency,
+            execution_time=1,
+            in0_scale=int(latency and mode == AddSubMinMaxMode.MIN),
+            in1_scale=int(latency and mode == AddSubMinMaxMode.MAX),
+            out0_scale=int(
+                latency and mode in (AddSubMinMaxMode.SUB, AddSubMinMaxMode.MIN)
+            ),
+        )
+        op.graph_id = f"addsubminmax{i}"
+        processes.append(OperatorProcess(i, op))
+    return ProcessingElement(ProcessCollection(processes, 4), entity_name="dut")
+
+
+def test_addsubminmax_unsupported_formats():
+    pe = addsubminmax_pe(0)
+    with pytest.raises(ValueError, match="complex"):
+        VhdlPrinter(dt=DataType((2, 2), is_complex=True)).print_ProcessingElement(pe)
+    with pytest.raises(NotImplementedError, match="fixed-point"):
+        VhdlPrinter(
+            dt=DataType((5, 10), num_repr=NumRepresentation.FLOATING_POINT)
+        ).print_ProcessingElement(pe)
+
+
+@pytest.mark.vhdl
+@pytest.mark.parametrize("latency", [0, 1])
+@pytest.mark.parametrize("package", [False, True])
+def test_shared_addsubminmax(tmp_path, latency, package):
+    """Exhaust all signed four-bit pairs, including overflowing differences."""
+    dt = DataType((2, 2), overflow_mode=OverflowMode.SATURATION)
+    printer = VhdlPrinter(dt=dt, vhdl_2008=package)
+    code = printer.print_ProcessingElement(addsubminmax_pe(latency))
+    assert code.count(" + ") == 1
+    (tmp_path / "dut.vhdl").write_text(code)
+    result_bits = "to_slv(y)" if package else "std_logic_vector(y)"
+    checks = []
+    for a, b in product(range(-8, 8), repeat=2):
+        results = (
+            (a + b, (a - b) >> 1, min(a >> 1, b) >> 1, max(a, b >> 1))
+            if latency
+            else (a + b, a - b, min(a, b), max(a, b))
+        )
+        for i, value in enumerate(results):
+            checks.append(
+                f'a <= b"{a & 15:04b}"; b <= b"{b & 15:04b}"; '
+                f'cnt <= b"{i:02b}"; wait for 1 ns;'
+            )
+            if latency:
+                # The output shift is controlled one cycle after the operands.
+                checks.append(
+                    f"""clk <= '1'; cnt <= b"{(i + 1) % 4:02b}"; wait for 1 ns; clk <= '0';"""
+                )
+            expected = max(-8, min(7, value))
+            checks.append(
+                f'assert {result_bits} = b"{expected & 15:04b}" report "mode {i}, inputs {a}, {b}" severity failure;'
+            )
+    simulate(
+        tmp_path,
+        ["dut.vhdl"],
+        f"""library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+use ieee.fixed_pkg.all;
+entity tb is end;
+architecture sim of tb is
+    signal clk : std_logic := '0';
+    signal cnt : unsigned(1 downto 0);
+    signal a, b, y : {"sfixed(1 downto -2)" if package else "signed(3 downto 0)"};
+begin
+    dut : entity work.dut port map (clk, '1', cnt, a, b, y);
+    process begin
+        {chr(10).join(checks)}
+        report "PASS";
+        wait;
+    end process;
+end;
+""",
+    )
 
 
 @pytest.mark.vhdl

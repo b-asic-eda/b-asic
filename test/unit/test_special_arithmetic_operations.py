@@ -2,6 +2,8 @@
 
 import math
 
+import apytypes as apy
+import numpy as np
 import pytest
 
 from b_asic import (
@@ -9,14 +11,25 @@ from b_asic import (
     AbsNeg,
     AbsNegMode,
     Absolute,
+    Addition,
+    AddSub,
+    AddSubMinMax,
+    AddSubMinMaxMode,
+    Constant,
+    FastSimulation,
     Input,
+    Max,
+    Min,
     Negation,
     OperatorProcess,
     Output,
     ProcessCollection,
     ProcessingElement,
     SignalType,
+    Simulation,
+    Subtraction,
 )
+from b_asic.data_type import DataType
 
 
 @pytest.mark.parametrize(
@@ -94,3 +107,137 @@ def test_absneg_rewrite_preserves_integer_type():
     (op,) = result.find_by_type(AbsNeg)
     assert op.signal_type == SignalType.INTEGER
     assert result.evaluate(7) == -7
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected", "linear", "swappable"),
+    [
+        (AddSubMinMaxMode.ADD, -0.5, True, True),
+        (AddSubMinMaxMode.SUB, -2.0, True, False),
+        (AddSubMinMaxMode.MIN, -1.25, False, True),
+        (AddSubMinMaxMode.MAX, 0.75, False, True),
+    ],
+)
+def test_addsubminmax_modes(mode, expected, linear, swappable):
+    a, b = Input(), Input()
+    op = AddSubMinMax(mode, a, b)
+    assert op.is_linear is linear
+    assert op.is_swappable is swappable
+    op.in0_scale, op.in1_scale, op.out0_scale = 1, 2, 1
+    assert not op.is_swappable
+    assert op.evaluate_output(0, [-5, 6]) == expected
+    assert op.evaluate(apy.fx(-5, 4, 3), apy.fx(6, 4, 3)) == expected
+    graph = SFG([a, b], [Output(op)])
+    for simulator in (Simulation, FastSimulation):
+        assert simulator(graph, [-5, 6]).step() == [expected]
+        assert simulator(graph, [-5, 6], data_type=DataType((4, 3))).step() == [
+            expected
+        ]
+    with pytest.raises(ValueError, match="complex"):
+        FastSimulation(graph, [1, 2j]).step()
+    with pytest.raises(NotImplementedError, match="complex"):
+        graph.complex_to_real()
+
+
+def test_addsubminmax_parameters():
+    op = AddSubMinMax()
+    assert op.mode is AddSubMinMaxMode.ADD
+    assert "mul_j" not in op.params
+    op.mode = "min"
+    assert op.copy().mode is AddSubMinMaxMode.MIN
+    with pytest.raises(ValueError, match="AddSubMinMaxMode"):
+        op.mode = "invalid"
+    for scale in ("in0_scale", "in1_scale", "out0_scale"):
+        with pytest.raises(TypeError, match=scale):
+            setattr(op, scale, 0.5)
+        with pytest.raises(ValueError, match=scale):
+            setattr(op, scale, -1)
+    with pytest.raises(ValueError, match="complex"):
+        op.evaluate(1, 2, data_type=DataType((4, 3), is_complex=True))
+
+
+@pytest.mark.parametrize("mode", AddSubMinMaxMode)
+@pytest.mark.parametrize(
+    "value", [1 + 0j, np.complex64(2j), apy.fx(1j, 3, 2), apy.fp(1j, 5, 10)]
+)
+def test_addsubminmax_rejects_complex(mode, value):
+    op = AddSubMinMax(mode)
+    with pytest.raises(ValueError, match="complex"):
+        op.evaluate(value, 1)
+    with pytest.raises(ValueError, match="complex"):
+        op.evaluate(1, value)
+
+
+@pytest.mark.parametrize("cls", [Addition, Subtraction, AddSub])
+def test_addsubminmax_rejects_mul_j(cls):
+    a, b = Input(), Input()
+    graph = SFG([a, b], [Output(cls(in0=a, in1=b, mul_j=True))])
+    with pytest.raises(ValueError, match="mul_j=True"):
+        graph.rewrite(AddSubMinMax, cls)
+
+
+def test_addsubminmax_rewrite():
+    a, b = Input(), Input()
+    scales = {"in0_scale": 1, "in1_scale": 2, "out0_scale": 1}
+    ops = [
+        Addition(a, b, name="sum", **scales),
+        Subtraction(a, b, name="difference", **scales),
+        AddSub(True, a, b, name="plus", **scales),
+        AddSub(False, a, b, name="minus", **scales),
+        Min(a, b, name="minimum"),
+        Max(a, b, name="maximum"),
+    ]
+    graph = SFG([a, b], [Output(op) for op in ops])
+    result = graph.rewrite(AddSubMinMax, [Addition, Subtraction, AddSub, Min, Max])
+    assert result.evaluate(8, -4) == graph.evaluate(8, -4)
+    assert {op.name: op.mode for op in result.find_by_type(AddSubMinMax)} == {
+        "sum": AddSubMinMaxMode.ADD,
+        "difference": AddSubMinMaxMode.SUB,
+        "plus": AddSubMinMaxMode.ADD,
+        "minus": AddSubMinMaxMode.SUB,
+        "minimum": AddSubMinMaxMode.MIN,
+        "maximum": AddSubMinMaxMode.MAX,
+    }
+    specialized = result.rewrite(Addition, AddSubMinMax).rewrite(
+        Subtraction, AddSubMinMax
+    )
+    assert len(specialized.find_by_type(AddSubMinMax)) == 2
+    assert specialized.evaluate(-8, 4) == graph.evaluate(-8, 4)
+
+
+def test_addsubminmax_integer_rewrite():
+    a, b = Input(signal_type=SignalType.INTEGER), Input(signal_type=SignalType.INTEGER)
+    op = AddSub(
+        False,
+        a,
+        b,
+        signal_type=SignalType.INTEGER,
+        in1_scale=1,
+        latency=3,
+        latency_offsets={"in1": 1},
+        execution_time=2,
+    )
+    graph = SFG([a, b], [Output(op)]).rewrite(AddSubMinMax, AddSub)
+    (replacement,) = graph.find_by_type(AddSubMinMax)
+    assert replacement.signal_type == SignalType.INTEGER
+    assert replacement.latency_offsets == op.latency_offsets
+    assert replacement.execution_time == op.execution_time
+    assert Simulation(graph, [7, -3]).step() == [9]
+
+
+def test_addsubminmax_propagation():
+    a, b = Input(), Input()
+    graph = SFG(
+        [a, b],
+        [
+            Output(AddSubMinMax(AddSubMinMaxMode.ADD, a, Negation(b), in1_scale=2)),
+            Output(AddSubMinMax(AddSubMinMaxMode.SUB, a, Constant(0))),
+            Output(AddSubMinMax(AddSubMinMaxMode.MIN, a, Constant(0))),
+        ],
+    )
+    result = graph.negation_propagation().constant_propagation()
+    assert {op.mode for op in result.find_by_type(AddSubMinMax)} == {
+        AddSubMinMaxMode.SUB,
+        AddSubMinMaxMode.MIN,
+    }
+    assert result.evaluate(5, 8) == graph.evaluate(5, 8)

@@ -37,7 +37,12 @@ from b_asic.core_operations import (
 from b_asic.data_type import DataType, NumRepresentation
 from b_asic.quantization import OverflowMode, QuantizationMode
 from b_asic.signal_type import SignalType
-from b_asic.special_arithmetic_operations import AbsNeg, AbsNegMode
+from b_asic.special_arithmetic_operations import (
+    AbsNeg,
+    AbsNegMode,
+    AddSubMinMax,
+    AddSubMinMaxMode,
+)
 from b_asic.special_operations import Input, MemoryRead, MemoryWrite, Output
 from b_asic.utility_operations import DontCare
 from b_asic.wdf_operations import SymmetricTwoportAdaptor
@@ -166,6 +171,21 @@ def test_absneg_operator(tmp_path, assert_golden, format_name):
     ops = [AbsNeg(mode, signal_type=kind) for mode in AbsNegMode]
     pe = make_pe(ops, start_times=range(len(ops)))
     check_pe(tmp_path, assert_golden, f"operators/absneg/{format_name}", printer, pe)
+
+
+def test_addsubminmax_operator(tmp_path, assert_golden):
+    pe = make_pe(
+        [
+            AddSubMinMax(AddSubMinMaxMode.ADD),
+            AddSubMinMax(AddSubMinMaxMode.SUB, out0_scale=1),
+            AddSubMinMax(AddSubMinMaxMode.MIN, in0_scale=1),
+            AddSubMinMax(AddSubMinMaxMode.MAX, in1_scale=2),
+        ],
+        latency=1,
+        start_times=range(4),
+    )
+    printer = VhdlPrinter(dt=FIXED_FORMATS["q1_7"])
+    check_pe(tmp_path, assert_golden, "operators/addsubminmax/q1_7", printer, pe)
 
 
 @pytest.mark.parametrize(
