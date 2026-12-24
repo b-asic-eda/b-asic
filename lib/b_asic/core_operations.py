@@ -6,6 +6,7 @@ Contains some of the most commonly used mathematical operations.
 
 import math
 import numbers
+from abc import abstractmethod
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Self, Union, cast
 
@@ -65,7 +66,7 @@ def _simplify_add_sub(operation, is_add: bool) -> "SFG | None":
         if scale:
             shift = RightShift if scale > 0 else LeftShift
             result = shift(abs(scale), result)
-        if index == 1 and operation.mul_j:
+        if index == 1 and operation.param("mul_j"):
             result = ImaginaryMultiplication(result)
         if index == 1 and not is_add:
             result = Negation(result, name=operation.name)
@@ -94,20 +95,23 @@ def _lean_literal(value: Num) -> str:
     return f"({numerator} / {denominator} : Real)"
 
 
-def _lean_add_sub(
+def _lean_scaled_binary(
     inputs: Sequence[str],
     operator: str,
     in0_scale: int,
     in1_scale: int,
     out0_scale: int,
 ) -> str:
-    """Render real addition/subtraction with power-of-two scaling."""
+    """Render a binary operation with power-of-two scaling."""
     left, right = inputs
     if in0_scale:
         left = f"({left} / (2 : Real) ^ ({in0_scale} : Int))"
     if in1_scale:
         right = f"({right} / (2 : Real) ^ ({in1_scale} : Int))"
-    result = f"({left} {operator} {right})"
+    if operator in ("min", "max"):
+        result = f"({operator} {left} {right})"
+    else:
+        result = f"({left} {operator} {right})"
     if out0_scale:
         result = f"({result} / (2 : Real) ^ ({out0_scale} : Int))"
     return result
@@ -508,7 +512,7 @@ class Addition(AbstractOperation):
     def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
         if self.mul_j:
             return super()._lean(inputs, output_index)
-        return _lean_add_sub(
+        return _lean_scaled_binary(
             inputs, "+", self.in0_scale, self.in1_scale, self.out0_scale
         )
 
@@ -797,7 +801,7 @@ class Subtraction(AbstractOperation):
     def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
         if self.mul_j:
             return super()._lean(inputs, output_index)
-        return _lean_add_sub(
+        return _lean_scaled_binary(
             inputs, "-", self.in0_scale, self.in1_scale, self.out0_scale
         )
 
@@ -976,7 +980,111 @@ class Subtraction(AbstractOperation):
         return [_ComplexPair(*results)]
 
 
-class AddSub(AbstractOperation):
+class _ScaledBinaryOperation(AbstractOperation):
+    """Two-input operation with independent input and output right shifts."""
+
+    _polymorphic_signal_types = frozenset({SignalType.ALGORITHM, SignalType.INTEGER})
+    __slots__ = ()
+
+    @staticmethod
+    def _scale(value, shift: int):
+        if not shift:
+            return value
+        if isinstance(value, (apy.APyFixed, apy.APyCFixed)):
+            return value >> shift
+        return value / 2**shift
+
+    @property
+    @abstractmethod
+    def _operator(self) -> str:
+        """Operator symbol or function name used in expressions."""
+
+    def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
+        if self.param("mul_j"):
+            return super()._lean(inputs, output_index)
+        return _lean_scaled_binary(
+            inputs, self._operator, self.in0_scale, self.in1_scale, self.out0_scale
+        )
+
+    def _expr(self, recursive: bool = False) -> str:
+        left, right = self._get_input_representations(recursive)
+        if self.in0_scale:
+            left = f"({left} >> {self.in0_scale})"
+        if self.in1_scale:
+            right = f"({right} >> {self.in1_scale})"
+        if self.param("mul_j"):
+            right = f"j * {right}"
+        op = self._operator
+        expr = f"{left} {op} {right}" if op in ("+", "-") else f"{op}({left}, {right})"
+        return f"({expr}) >> {self.out0_scale}" if self.out0_scale else expr
+
+    def _specialize(self, operation: type[Addition | Subtraction]) -> "SFG":
+        return _simplified_sfg(
+            self,
+            lambda inputs: operation(
+                *inputs,
+                name=self.name,
+                mul_j=bool(self.param("mul_j")),
+                in0_scale=self.in0_scale,
+                in1_scale=self.in1_scale,
+                out0_scale=self.out0_scale,
+                signal_type=self.signal_type,
+            ),
+        )
+
+    @property
+    def in0_scale(self) -> int:
+        """Get the right-shift amount applied to the first input."""
+        return self.param("in0_scale")
+
+    @in0_scale.setter
+    def in0_scale(self, in0_scale: int) -> None:
+        """Set the right-shift amount applied to the first input."""
+        if not isinstance(in0_scale, int):
+            raise TypeError("in0_scale must be an int")
+        if in0_scale < 0:
+            raise ValueError("in0_scale must be non-negative")
+        self.set_param("in0_scale", in0_scale)
+
+    @property
+    def in1_scale(self) -> int:
+        """Get the right-shift amount applied to the second input."""
+        return self.param("in1_scale")
+
+    @in1_scale.setter
+    def in1_scale(self, in1_scale: int) -> None:
+        """Set the right-shift amount applied to the second input."""
+        if not isinstance(in1_scale, int):
+            raise TypeError("in1_scale must be an int")
+        if in1_scale < 0:
+            raise ValueError("in1_scale must be non-negative")
+        self.set_param("in1_scale", in1_scale)
+
+    @property
+    def out0_scale(self) -> int:
+        """
+        Get the right-shift amount applied to the output.
+        """
+        return self.param("out0_scale")
+
+    @out0_scale.setter
+    def out0_scale(self, out0_scale: int) -> None:
+        """
+        Set the right-shift amount applied to the output.
+
+        Parameters
+        ----------
+        out0_scale : int
+            Right-shift amount for the output result.
+        """
+        if not isinstance(out0_scale, int):
+            raise TypeError("out0_scale must be an int")
+        if out0_scale < 0:
+            raise ValueError("out0_scale must be non-negative")
+        self.set_param("out0_scale", out0_scale)
+
+
+class AddSub(_ScaledBinaryOperation):
     r"""
     Two-input addition or subtraction operation.
 
@@ -1021,8 +1129,6 @@ class AddSub(AbstractOperation):
     --------
     Addition, Subtraction
     """
-
-    _polymorphic_signal_types = frozenset({SignalType.ALGORITHM, SignalType.INTEGER})
 
     __slots__ = (
         "_execution_time",
@@ -1092,56 +1198,20 @@ class AddSub(AbstractOperation):
     def _sympy(self, inputs, output_index, context):
         return _sympy_add_sub(self, inputs, self.is_add, context)
 
-    def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
-        if self.mul_j:
-            return super()._lean(inputs, output_index)
-        return _lean_add_sub(
-            inputs,
-            "+" if self.is_add else "-",
-            self.in0_scale,
-            self.in1_scale,
-            self.out0_scale,
-        )
-
-    def _expr(self, recursive: bool = False) -> str:
-        inputs = self._get_input_representations(recursive)
-        op = "+" if self.is_add else "-"
-        in0 = inputs[0]
-        in1 = inputs[1]
-        if self.in0_scale:
-            in0 = f"({in0} >> {self.in0_scale})"
-        if self.in1_scale:
-            in1 = f"({in1} >> {self.in1_scale})"
-        if self.mul_j:
-            in1 = f"j * {in1}"
-        expr = f"{in0} {op} {in1}"
-        if self.out0_scale != 0:
-            return f"({expr}) >> {self.out0_scale}"
-        return expr
+    @property
+    def _operator(self) -> str:
+        return "+" if self.is_add else "-"
 
     def evaluate(self, a, b, data_type=None) -> Num:
-        if self.in0_scale:
-            if isinstance(a, (apy.APyFixed, apy.APyCFixed)):
-                a = a >> self.in0_scale
-            else:
-                a = a / 2**self.in0_scale
-        if self.in1_scale:
-            if isinstance(b, (apy.APyFixed, apy.APyCFixed)):
-                b = b >> self.in1_scale
-            else:
-                b = b / 2**self.in1_scale
+        a = self._scale(a, self.in0_scale)
+        b = self._scale(b, self.in1_scale)
         if self.mul_j:
             if isinstance(b, apy.APyCFixed):
                 b *= apy.fx(1j, 2, 0)
             else:
                 b *= 1j
         res = a + b if self.is_add else a - b
-        if self.out0_scale != 0:
-            if isinstance(res, (apy.APyFixed, apy.APyCFixed)):
-                res = res >> self.out0_scale
-            else:
-                res = res / (2**self.out0_scale)
-        return res
+        return self._scale(res, self.out0_scale)
 
     @property
     def is_add(self) -> bool:
@@ -1182,57 +1252,6 @@ class AddSub(AbstractOperation):
         self.set_param("mul_j", mul_j)
 
     @property
-    def in0_scale(self) -> int:
-        """Get the right-shift amount applied to the first input."""
-        return self.param("in0_scale")
-
-    @in0_scale.setter
-    def in0_scale(self, in0_scale: int) -> None:
-        """Set the right-shift amount applied to the first input."""
-        if not isinstance(in0_scale, int):
-            raise TypeError("in0_scale must be an int")
-        if in0_scale < 0:
-            raise ValueError("in0_scale must be non-negative")
-        self.set_param("in0_scale", in0_scale)
-
-    @property
-    def in1_scale(self) -> int:
-        """Get the right-shift amount applied to the second input."""
-        return self.param("in1_scale")
-
-    @in1_scale.setter
-    def in1_scale(self, in1_scale: int) -> None:
-        """Set the right-shift amount applied to the second input."""
-        if not isinstance(in1_scale, int):
-            raise TypeError("in1_scale must be an int")
-        if in1_scale < 0:
-            raise ValueError("in1_scale must be non-negative")
-        self.set_param("in1_scale", in1_scale)
-
-    @property
-    def out0_scale(self) -> int:
-        """
-        Get the right-shift amount applied to the output.
-        """
-        return self.param("out0_scale")
-
-    @out0_scale.setter
-    def out0_scale(self, out0_scale: int) -> None:
-        """
-        Set the right-shift amount applied to the output.
-
-        Parameters
-        ----------
-        out0_scale : int
-            Right-shift amount for the output result.
-        """
-        if not isinstance(out0_scale, int):
-            raise TypeError("out0_scale must be an int")
-        if out0_scale < 0:
-            raise ValueError("out0_scale must be non-negative")
-        self.set_param("out0_scale", out0_scale)
-
-    @property
     def is_swappable(self) -> bool:
         return self.is_add and self.in0_scale == self.in1_scale and not self.mul_j
 
@@ -1241,20 +1260,6 @@ class AddSub(AbstractOperation):
 
     def _rewrite_Subtraction(self) -> "SFG | None":
         return self._specialize(Subtraction) if not self.is_add else None
-
-    def _specialize(self, operation: type[Addition | Subtraction]) -> "SFG":
-        return _simplified_sfg(
-            self,
-            lambda inputs: operation(
-                *inputs,
-                name=self.name,
-                mul_j=self.mul_j,
-                in0_scale=self.in0_scale,
-                in1_scale=self.in1_scale,
-                out0_scale=self.out0_scale,
-                signal_type=self.signal_type,
-            ),
-        )
 
     def _negation_propagation(
         self,

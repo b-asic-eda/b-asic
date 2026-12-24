@@ -142,6 +142,21 @@ std::optional<native_operation> compile_native_operation(nb::handle op, std::siz
 		evaluate = [](auto x) {
 			return x[0] * imaginary_unit;
 		};
+	} else if (type == operation_type::addsubminmax) {
+		auto const mode = operation_type_from_name(nb::cast<std::string>(op.attr("mode").attr("value")));
+		auto const scale0 = std::pow(2.0, nb::cast<int>(op.attr("in0_scale")));
+		auto const scale1 = std::pow(2.0, nb::cast<int>(op.attr("in1_scale")));
+		auto const scale_out = std::pow(2.0, nb::cast<int>(op.attr("out0_scale")));
+		evaluate = [=](auto x) -> number {
+			require_real(x[0], x[1], "AddSubMinMax does not support complex numbers.");
+			auto const a = x[0].real() / scale0;
+			auto const b = x[1].real() / scale1;
+			if (mode == operation_type::min)
+				return std::min(a, b) / scale_out;
+			if (mode == operation_type::max)
+				return std::max(a, b) / scale_out;
+			return (mode == operation_type::add ? a + b : a - b) / scale_out;
+		};
 	} else if (type == operation_type::add || type == operation_type::sub || type == operation_type::addsub) {
 		auto const scale0 = std::pow(2.0, nb::cast<int>(op.attr("in0_scale")));
 		auto const scale1 = std::pow(2.0, nb::cast<int>(op.attr("in1_scale")));

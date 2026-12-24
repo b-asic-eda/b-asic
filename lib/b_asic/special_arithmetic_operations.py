@@ -1,21 +1,36 @@
 """Arithmetic operations that combine several functions on one processing element."""
 
+import operator
 from collections.abc import Sequence
 from enum import StrEnum
 from typing import TYPE_CHECKING, Literal, Self
 
+import apytypes as apy
 from numpy import abs as np_abs
+from numpy import complexfloating
 
-from b_asic.core_operations import Absolute, Negation, _RealValuedOperation
+from b_asic.core_operations import (
+    Absolute,
+    Addition,
+    AddSub,
+    Max,
+    Min,
+    Negation,
+    Subtraction,
+    _RealValuedOperation,
+    _ScaledBinaryOperation,
+    _simplify_add_sub,
+)
 from b_asic.operation import _ComplexPair
 from b_asic.port import SignalSourceProvider
 from b_asic.signal_type import SignalType
 from b_asic.types import Name, Num, TypeName
 
 if TYPE_CHECKING:
+    from b_asic.sfg import SFG
     from b_asic.utility_operations import Sink
 
-__all__ = ["AbsNeg", "AbsNegMode"]
+__all__ = ["AbsNeg", "AbsNegMode", "AddSubMinMax", "AddSubMinMaxMode"]
 
 
 class AbsNegMode(StrEnum):
@@ -156,3 +171,223 @@ class AbsNeg(_RealValuedOperation):
         if self.mode == AbsNegMode.NEGABS:
             return [_ComplexPair(AbsNeg(AbsNegMode.NEG, magnitude.re), magnitude.im)]
         return [magnitude]
+
+
+class AddSubMinMaxMode(StrEnum):
+    """Functions of :class:`AddSubMinMax` in PE control encoding order."""
+
+    ADD = "add"
+    SUB = "sub"
+    MIN = "min"
+    MAX = "max"
+
+
+_MODE_FUNCTIONS = {
+    AddSubMinMaxMode.ADD: operator.add,
+    AddSubMinMaxMode.SUB: operator.sub,
+    AddSubMinMaxMode.MIN: min,
+    AddSubMinMaxMode.MAX: max,
+}
+
+
+class AddSubMinMax(_ScaledBinaryOperation):
+    r"""
+    Add, subtract, or select the minimum or maximum of two real inputs.
+
+    All modes compute :math:`2^{-s_y} f(2^{-s_0} x_0, 2^{-s_1} x_1)`.
+    Use ``graph.rewrite(AddSubMinMax, [Addition, Subtraction, AddSub, Min, Max])``
+    to share a fixed-point adder across these operations. Complex values and
+    multiplication by j are not supported.
+
+    Parameters
+    ----------
+    mode : AddSubMinMaxMode or {"add", "sub", "min", "max"}, default: AddSubMinMaxMode.ADD
+        Function to apply to the scaled inputs.
+    in0, in1 : SignalSourceProvider, optional
+        Input signals, in operand order.
+    name : Name, optional
+        Operation name.
+    latency : int, optional
+        Operation latency.
+    latency_offsets : dict[str, int], optional
+        Input and output latency offsets.
+    execution_time : int, optional
+        Time before the operation can be reused.
+    out0_scale, in0_scale, in1_scale : int, default: 0
+        Non-negative right shifts of the output and the two inputs.
+    signal_type : SignalType, optional
+        Constrain the inputs and output to algorithm or integer signals.
+    """
+
+    def __init__(
+        self,
+        mode: AddSubMinMaxMode
+        | Literal["add", "sub", "min", "max"] = AddSubMinMaxMode.ADD,
+        in0: SignalSourceProvider | None = None,
+        in1: SignalSourceProvider | None = None,
+        name: Name = Name(""),
+        latency: int | None = None,
+        latency_offsets: dict[str, int] | None = None,
+        execution_time: int | None = None,
+        out0_scale: int = 0,
+        in0_scale: int = 0,
+        in1_scale: int = 0,
+        signal_type: SignalType | None = None,
+    ) -> None:
+        """Construct an AddSubMinMax operation."""
+        super().__init__(
+            input_count=2,
+            output_count=1,
+            name=name,
+            input_sources=[in0, in1],
+            latency=latency,
+            latency_offsets=latency_offsets,
+            execution_time=execution_time,
+        )
+        self.mode = mode
+        self.in0_scale = in0_scale
+        self.in1_scale = in1_scale
+        self.out0_scale = out0_scale
+        self.signal_type = signal_type
+
+    @classmethod
+    def type_name(cls) -> TypeName:
+        return TypeName("addsubminmax")
+
+    @property
+    def mode(self) -> AddSubMinMaxMode:
+        """The function selected for this operation."""
+        return self.param("mode")
+
+    @mode.setter
+    def mode(
+        self, value: AddSubMinMaxMode | Literal["add", "sub", "min", "max"]
+    ) -> None:
+        self.set_param("mode", AddSubMinMaxMode(value))
+
+    @property
+    def is_linear(self) -> bool:
+        return self.mode in (AddSubMinMaxMode.ADD, AddSubMinMaxMode.SUB)
+
+    @property
+    def is_swappable(self) -> bool:
+        return self.mode != AddSubMinMaxMode.SUB and self.in0_scale == self.in1_scale
+
+    def evaluate(self, a, b, data_type=None) -> Num:
+        complex_types = (complex, complexfloating, apy.APyCFixed, apy.APyCFloat)
+        if (
+            isinstance(a, complex_types)
+            or isinstance(b, complex_types)
+            or (data_type is not None and data_type.is_complex)
+        ):
+            raise ValueError("AddSubMinMax does not support complex numbers.")
+        left = self._scale(a, self.in0_scale)
+        right = self._scale(b, self.in1_scale)
+        return self._scale(self._combine(left, right), self.out0_scale)
+
+    @property
+    def _combine(self):
+        """Function applied after numeric or integer scaling."""
+        return _MODE_FUNCTIONS[self.mode]
+
+    def _sympy(self, inputs, output_index, context):
+        two = context.sp.Integer(2)
+        left = inputs[0] * two ** (-self.in0_scale)
+        right = inputs[1] * two ** (-self.in1_scale)
+        if self.mode == AddSubMinMaxMode.MIN:
+            result = context.sp.Min(left, right)
+        elif self.mode == AddSubMinMaxMode.MAX:
+            result = context.sp.Max(left, right)
+        else:
+            result = self._combine(left, right)
+        return result * two ** (-self.out0_scale)
+
+    @property
+    def _operator(self) -> str:
+        if self.mode == AddSubMinMaxMode.ADD:
+            return "+"
+        if self.mode == AddSubMinMaxMode.SUB:
+            return "-"
+        return self.mode.value
+
+    @classmethod
+    def _from_operation(
+        cls, op: Addition | Subtraction | AddSub | Min | Max, mode: AddSubMinMaxMode
+    ) -> Self:
+        if op.param("mul_j"):
+            raise ValueError("AddSubMinMax does not support mul_j=True.")
+        return cls(
+            mode,
+            name=op.name,
+            latency_offsets={
+                k: v for k, v in op.latency_offsets.items() if v is not None
+            },
+            execution_time=op.execution_time,
+            in0_scale=op.param("in0_scale") or 0,
+            in1_scale=op.param("in1_scale") or 0,
+            out0_scale=op.param("out0_scale") or 0,
+            signal_type=op.signal_type,
+        )
+
+    @classmethod
+    def _from_Addition(cls, op: Addition) -> Self:
+        return cls._from_operation(op, AddSubMinMaxMode.ADD)
+
+    @classmethod
+    def _from_Subtraction(cls, op: Subtraction) -> Self:
+        return cls._from_operation(op, AddSubMinMaxMode.SUB)
+
+    @classmethod
+    def _from_AddSub(cls, op: AddSub) -> Self:
+        mode = AddSubMinMaxMode.ADD if op.is_add else AddSubMinMaxMode.SUB
+        return cls._from_operation(op, mode)
+
+    @classmethod
+    def _from_Min(cls, op: Min) -> Self:
+        return cls._from_operation(op, AddSubMinMaxMode.MIN)
+
+    @classmethod
+    def _from_Max(cls, op: Max) -> Self:
+        return cls._from_operation(op, AddSubMinMaxMode.MAX)
+
+    def _rewrite_Addition(self) -> "SFG | None":
+        return self._specialize(Addition) if self.mode == AddSubMinMaxMode.ADD else None
+
+    def _rewrite_Subtraction(self) -> "SFG | None":
+        return (
+            self._specialize(Subtraction) if self.mode == AddSubMinMaxMode.SUB else None
+        )
+
+    def _constant_propagation(self) -> "SFG | None":
+        folded = super()._constant_propagation()
+        if folded is not None or not self.is_linear:
+            return folded
+        return _simplify_add_sub(self, is_add=self.mode == AddSubMinMaxMode.ADD)
+
+    def _negation_propagation(
+        self,
+        *,
+        direction: str = "forward",
+        input_indices: set[int] | None = None,
+        propagate: bool = False,
+    ) -> bool:
+        from b_asic._negation import propagate_add_sub  # noqa: PLC0415
+
+        return (
+            type(self) is AddSubMinMax
+            and self.is_linear
+            and propagate_add_sub(
+                self,
+                is_add=self.mode == AddSubMinMaxMode.ADD,
+                direction=direction,
+                input_indices=input_indices,
+                propagate=propagate,
+            )
+        )
+
+    def _complex_to_real(
+        self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
+    ) -> Sequence[_ComplexPair]:
+        raise NotImplementedError(
+            "AddSubMinMax does not support complex-to-real conversion."
+        )

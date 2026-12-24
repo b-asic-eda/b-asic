@@ -486,6 +486,21 @@ struct arithmetic final {
 			return [v](auto) {
 				return v;
 			};
+		} else if (type == operation_type::addsubminmax) {
+			auto const mode = operation_type_from_name(nb::cast<std::string>(op.attr("mode").attr("value")));
+			auto const s0 = nb::cast<int>(op.attr("in0_scale")), s1 = nb::cast<int>(op.attr("in1_scale")),
+					   so = nb::cast<int>(op.attr("out0_scale"));
+			evaluate = [=](auto x) {
+				if (force_complex || complex_value(x[0]) || complex_value(x[1]))
+					throw nb::value_error("AddSubMinMax does not support complex numbers.");
+				auto const a = shift(x[0], s0);
+				auto const b = shift(x[1], s1);
+				if (mode == operation_type::min)
+					return shift(less_equal(a, b) ? a : b, so);
+				if (mode == operation_type::max)
+					return shift(less_equal(b, a) ? a : b, so);
+				return shift(binary(a, b, mode == operation_type::add ? '+' : '-'), so);
+			};
 		} else if (type == operation_type::add || type == operation_type::sub || type == operation_type::addsub) {
 			auto const s0 = nb::cast<int>(op.attr("in0_scale")), s1 = nb::cast<int>(op.attr("in1_scale")),
 					   so = nb::cast<int>(op.attr("out0_scale"));

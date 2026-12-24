@@ -15,6 +15,7 @@ from b_asic.core_operations import (
 from b_asic.operation import Operation
 from b_asic.port import OutputPort
 from b_asic.signal import Signal
+from b_asic.special_arithmetic_operations import AddSubMinMax, AddSubMinMaxMode
 from b_asic.types import GraphID
 
 
@@ -146,12 +147,16 @@ def replace_add_sub(
     """Change an adder's kind while retaining metadata and input arithmetic."""
     if type(operation) is AddSub:
         replacement = AddSub(is_add=is_add)
+    elif type(operation) is AddSubMinMax:
+        replacement = AddSubMinMax()
     else:
         replacement = Addition() if is_add else Subtraction()
     for name, value in operation.params.items():
         replacement.set_param(name, deepcopy(value))
     if type(replacement) is AddSub:
         replacement.set_param("is_add", is_add)
+    elif type(replacement) is AddSubMinMax:
+        replacement.mode = AddSubMinMaxMode.ADD if is_add else AddSubMinMaxMode.SUB
     replacement.name = operation.name
     replacement.graph_id = (
         operation.graph_id if type(replacement) is type(operation) else GraphID("")
