@@ -12,7 +12,7 @@ def _composite(typ):
 
 
 def _children(typ):
-    if typ.is_struct:
+    if typ.type_kind.name == "struct":
         return tuple(typ.elements)
     return (next(iter(typ.elements)),) * typ.element_count
 
@@ -44,7 +44,7 @@ def _literal(typ, text, scalar):
     if not _composite(typ):
         return scalar(str(typ), text)
     children = _children(typ)
-    if text.startswith("splat (") and typ.is_vector:
+    if text.startswith("splat (") and typ.type_kind.name == "vector":
         return (_typed_literal(children[0], text[7:-1], scalar),) * len(children)
     if text.startswith("<{"):
         text = text[1:-1]
@@ -105,10 +105,9 @@ def _replace(value, indices, replacement):
     return (*value[:i], _replace(value[i], indices[1:], replacement), *value[i + 1 :])
 
 
-def _route(inst, operands, source):
-    """Apply static insertions, extractions and permutations without arithmetic."""
+def _route(inst, operands):
+    """Decode wiring once for both placeholder validation and real signals."""
     opcode = inst.opcode
-    value = source(operands[0])
     if opcode == "shufflevector":
         # LLVM stores the mask on the instruction, not in its operand list.
         match = re.search(
@@ -119,20 +118,26 @@ def _route(inst, operands, source):
             raise ValueError("Unsupported shuffle mask")
         mask = match[1]
         if mask == "zeroinitializer":
-            return (value[0],) * inst.type.element_count
+            return lambda source: (source(operands[0])[0],) * inst.type.element_count
         if mask in {"poison", "undef"}:
-            return (None,) * inst.type.element_count
-        lanes = value + source(operands[1])
-        return tuple(
-            None if item in {"poison", "undef"} else lanes[int(item)]
+            return lambda _: (None,) * inst.type.element_count
+        permutation = tuple(
+            None if item in {"poison", "undef"} else int(item)
             for item in re.findall(r"i32 (\d+|undef|poison)", mask)
         )
+
+        def shuffle(source):
+            lanes = source(operands[0]) + source(operands[1])
+            return tuple(None if i is None else lanes[i] for i in permutation)
+
+        return shuffle
+
     if opcode.endswith("element"):
         index = operands[-1]
         if index.value_kind.name != "constant_int":
             raise ValueError("Vector index must be a compile-time constant")
-        indices = [index.get_constant_value()]
-        if indices[0] >= len(value):
+        indices = [index.constant]
+        if indices[0] >= operands[0].type.element_count:
             raise ValueError("Vector index out of bounds")
     else:
         match = re.search(r"((?:, \d+)+)(?:, !|$)", str(inst).strip())
@@ -140,7 +145,14 @@ def _route(inst, operands, source):
             raise ValueError("Unsupported aggregate indices")
         indices = [int(i) for i in match[1].split(", ")[1:]]
     if opcode.startswith("insert"):
-        return _replace(value, indices, source(operands[1]))
-    for index in indices:
-        value = value[index]
-    return value
+        return lambda source: _replace(
+            source(operands[0]), indices, source(operands[1])
+        )
+
+    def extract(source):
+        value = source(operands[0])
+        for index in indices:
+            value = value[index]
+        return value
+
+    return extract

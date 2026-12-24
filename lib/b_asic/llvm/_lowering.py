@@ -13,6 +13,7 @@ from b_asic.llvm._assignments import _leaves
 from b_asic.llvm._diagnostics import _operation_locations
 from b_asic.llvm._instructions import _FCMP, _ICMP, _INTRINSICS, _is_integer_type
 from b_asic.llvm._memory import _signed_index
+from b_asic.llvm._state import _Flow
 from b_asic.llvm._vectors import _map_lanes
 from b_asic.sfg import SFG
 from b_asic.signal_type import SignalType
@@ -47,13 +48,11 @@ class _Builder:
     def source(self, value):
         if value not in self.values:
             self.values[value] = (
-                Constant(
-                    bool(value.get_constant_value()), signal_type=SignalType.BOOLEAN
-                )
+                Constant(bool(value.constant), signal_type=SignalType.BOOLEAN)
                 if str(value.type) == "i1"
                 else Constant(_signed_index(value), signal_type=SignalType.INTEGER)
                 if _is_integer_type(str(value.type))
-                else Constant(float(value.get_constant_value()))
+                else Constant(float(value.constant))
             )
         return self.values[value]
 
@@ -186,66 +185,51 @@ def _build(function, plan, source_map):
     """Run only the lowering callables selected during validation."""
     graph = _Builder(plan)
     memory = graph.memory
-    states = {}
+    flow = _Flow(plan.ir)
 
-    def initial(address):
-        return (
-            memory._delay(address)
-            if memory.arrays[address[0]].role == "state"
-            else memory.array_inputs[address]
-        )
+    def merge_values(conditions):
+        def combine(address, values):
+            if any(value is None for value in values):
+                role = memory.storage[address[0]].role
+                if role in {"local", "output"}:
+                    # Only a later store can make a partial definition readable.
+                    return None
+                initial = (
+                    memory._delay(address)
+                    if role == "state"
+                    else memory.array_inputs[address]
+                )
+                values = [initial if value is None else value for value in values]
+            return graph.merge(list(zip(conditions, values, strict=True)))
 
-    def merged_state(incoming):
-        # Inout/state values missing from a predecessor retain their initial value.
-        # Partially initialized locals and outputs cannot be loaded until a later
-        # store defines them on every path (validated before building the graph).
-        addresses = set().union(*(state.keys() for _, state in incoming))
-        return {
-            address: graph.merge(
-                [
-                    (
-                        condition,
-                        state[address] if address in state else initial(address),
-                    )
-                    for condition, state in incoming
-                ]
-            )
-            for address in sorted(addresses)
-            if memory.storage[address[0]].role not in {"output", "local"}
-            or all(address in state for _, state in incoming)
-        }
+        return combine
 
     for block in plan.blocks:
-        incoming = graph.edges[block].items()
+        incoming = graph.edges[block]
         graph.path = graph.true if not incoming else graph.false
-        for _, condition in incoming:
+        for condition in incoming.values():
             graph.path = graph.choose(condition, graph.true, graph.path)
-        memory.current = (
-            merged_state([(condition, states[pred]) for pred, condition in incoming])
-            if incoming
-            else {}
-        )
+        memory.current = flow.enter(block, incoming, merge_values(incoming.values()))
         for inst, lower in plan.steps[block]:
             result = lower(graph)
             if result is not None:
                 graph.values[inst] = result
-        states[block] = memory.current.copy()
 
     returns = graph.returns
-    memory.current = merged_state([(path, state) for path, _, state in returns])
-    paths = [path for path, _, _ in returns]
+    paths = [path for path, _ in returns]
+    memory.current = flow.exit(merge_values(paths))
     outputs = (
         []
-        if str(function.global_value_type.get_function_return()) == "void"
+        if str(plan.ir.return_type) == "void"
         else [
             Output(graph.merge(list(zip(paths, lane, strict=True))), real_valued=True)
-            for lane in zip(*(_leaves(value) for _, value, _ in returns), strict=True)
+            for lane in zip(*(_leaves(value) for _, value in returns), strict=True)
         ]
     )
     outputs.extend(memory.outputs())
     sfg = SFG(graph.inputs, outputs, name=function.name)
     if source_map is not None:
-        locations = _operation_locations(function, sfg, plan, graph.values)
+        locations = _operation_locations(sfg, plan, graph.values)
         source_map.clear()
         source_map.update(locations)
     return sfg

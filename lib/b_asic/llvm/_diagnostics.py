@@ -149,7 +149,8 @@ def _string_field(node, key):
 class _Metadata:
     """Resolve canonical metadata numbers from the same module as the instructions."""
 
-    def __init__(self, function):
+    def __init__(self, ir):
+        function = ir.function
         module = function.module
         text = str(module)
         self.nodes = dict(re.findall(r"^!(\d+) = (.+)$", text, re.MULTILINE))
@@ -185,8 +186,8 @@ class _Metadata:
                 continue
             marked = [
                 inst
-                for block in function.blocks
-                for inst in block.instructions
+                for instructions in ir.instructions.values()
+                for inst in instructions
                 if re.search(pattern, str(inst))
             ]
             if len(marked) == len(ids):
@@ -228,14 +229,14 @@ class _Metadata:
         )
 
 
-def _operation_locations(function, graph, plan, values):
+def _operation_locations(graph, plan, values):
     """Map original operations to their graph copies, even for unnamed SSA values."""
-    metadata = _Metadata(function)
+    metadata = _Metadata(plan.ir)
     locations = {}
     writes = {}
     returns = []
     for block in plan.blocks:
-        for inst in block.instructions:
+        for inst in plan.ir.instructions[block]:
             location = metadata.location(inst)
             if inst.opcode == "ret":
                 returns.append(location)
@@ -258,16 +259,16 @@ def _operation_locations(function, graph, plan, values):
 
 
 def _width(typ):
-    if typ.is_struct:
+    if typ.type_kind.name == "struct":
         return sum(_width(t) for t in typ.elements)
     if typ.type_kind.name in {"array", "vector"}:
         return typ.element_count * _width(next(iter(typ.elements)))
     return 1
 
 
-def _interfaces(function, memory):
+def _interfaces(memory):
     inputs, outputs, state, constants = [], [], [], []
-    result = function.global_value_type.get_function_return()
+    result = memory.ir.return_type
     if str(result) != "void":
         outputs.append(_port("result", result))
     touched = set(memory.written)
@@ -302,7 +303,7 @@ def _interfaces(function, memory):
     for arg, name in memory.argument_names.items():
         if name in memory.arrays:
             array_ports(name)
-        elif not arg.type.is_pointer:
+        elif arg.type.type_kind.name != "pointer":
             inputs.append(_port(name, arg.type))
     for name in sorted(memory.globals.keys() & memory.arrays.keys()):
         array_ports(name)
@@ -326,7 +327,7 @@ def _estimate(instructions, memory, ports):
         if opcode == "call" and inst in memory.accesses:
             size += int(memory.accesses[inst].fill is not None)
             continue
-        operands = list(inst.operands)
+        operands = inst.operands
         constants.update(
             arg
             for arg in operands
@@ -349,18 +350,11 @@ def _estimate(instructions, memory, ports):
     return size + sum(_width(value.type) for value in constants)
 
 
-def _loop_hints(function, instructions, metadata):
+def _loop_hints(ir, instructions, metadata):
     """Describe remaining cyclic regions without claiming LLVM cost-model decisions."""
-    blocks = list(function.blocks)
-    terms = {block: list(block.instructions)[-1] for block in blocks}
-    cfg = nx.DiGraph()
-    cfg.add_nodes_from(blocks)
-    cfg.add_edges_from(
-        (block, dest)
-        for block, term in terms.items()
-        for dest in term.operands
-        if dest.value_kind.name == "basic_block"
-    )
+    blocks = list(ir.instructions)
+    terms = {block: items[-1] for block, items in ir.instructions.items()}
+    cfg = nx.DiGraph(ir.successors)
     by_value = {inst: inst for inst in instructions}
     for region in nx.strongly_connected_components(cfg):
         member = next(iter(region))
@@ -369,7 +363,7 @@ def _loop_hints(function, instructions, metadata):
         header = next(block for block in blocks if block in region)
         name = header.name or f"block {blocks.index(header)}"
         reason = f"Loop at {name} remains after unrolling."
-        if any(b"optnone" in attr for attr in function.attributes):
+        if any(b"optnone" in attr for attr in ir.function.attributes):
             yield f"{reason} Remove optnone to allow LLVM optimization."
             continue
         if any(metadata.unroll_disabled(terms[b]) for b in region):
@@ -389,9 +383,7 @@ def _loop_hints(function, instructions, metadata):
                 if value in by_value:
                     work.extend(by_value[value].operands)
         args = [
-            arg.name or f"arg{i}"
-            for i, arg in enumerate(function.arguments)
-            if arg in seen
+            arg.name or f"arg{i}" for i, arg in enumerate(ir.arguments) if arg in seen
         ]
         if args:
             yield f"{reason} Exit condition depends on {', '.join(args)}; use a compile-time trip count or bind scalar bounds with specialize."
@@ -399,7 +391,7 @@ def _loop_hints(function, instructions, metadata):
             yield f"{reason} Check the trip count, early exits and LLVM unroll limits."
 
 
-def _suggestions(function, instructions, diagnostics, metadata):
+def _suggestions(ir, instructions, diagnostics, metadata):
     for issue in diagnostics:
         if issue.message.startswith("Local temporary"):
             yield "Initialize each local element on every incoming path before reading it."
@@ -414,7 +406,7 @@ def _suggestions(function, instructions, diagnostics, metadata):
             yield "Access the whole local object within its lifetime and initialize it after each lifetime start."
             continue
         if "Cyclic control flow" in issue.message:
-            yield from _loop_hints(function, instructions, metadata)
+            yield from _loop_hints(ir, instructions, metadata)
         elif "pointer" in issue.message.lower() or "Cannot infer" in issue.message:
             yield "Use infer_arrays=True for typed constant accesses or provide explicit LLVMArray mappings."
         if issue.opcode in {"getelementptr", "insertelement", "extractelement"}:
@@ -458,8 +450,10 @@ def _suggestions(function, instructions, diagnostics, metadata):
 
 
 def _report(function, plan, functions, explicit, llvm_version, specialize):
-    metadata = _Metadata(function)
-    instructions = [inst for block in plan.blocks for inst in block.instructions]
+    metadata = _Metadata(plan.ir)
+    instructions = [
+        inst for block in plan.blocks for inst in plan.ir.instructions[block]
+    ]
     locations = {
         i: loc
         for i, inst in enumerate(instructions)
@@ -483,7 +477,7 @@ def _report(function, plan, functions, explicit, llvm_version, specialize):
             )
     invalid = set(plan.issue_instructions.values())
     counts = Counter(inst.opcode for inst in instructions if inst in invalid)
-    ports = _interfaces(function, plan.memory)
+    ports = _interfaces(plan.memory)
     arrays = dict(plan.memory.arrays)
     return LLVMAnalysis(
         function.name,
@@ -506,7 +500,7 @@ def _report(function, plan, functions, explicit, llvm_version, specialize):
         tuple(diagnostics),
         dict(counts),
         tuple(
-            dict.fromkeys(_suggestions(function, instructions, diagnostics, metadata))
+            dict.fromkeys(_suggestions(plan.ir, instructions, diagnostics, metadata))
         ),
         _estimate(instructions, plan.memory, ports),
         metadata.compiler,

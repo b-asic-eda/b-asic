@@ -4,11 +4,10 @@ Normalize, validate and lower LLVM IR to a static signal flow graph.
 
 import os
 import warnings
-from collections import deque
 from collections.abc import Mapping
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import NamedTuple
 
 from b_asic.llvm._diagnostics import LLVMAnalysis, LLVMSourceLocation, _report
 from b_asic.llvm._inference import _infer_arrays
@@ -18,6 +17,7 @@ from b_asic.llvm._instructions import (
     _prepare_instructions,
     _supported_type,
 )
+from b_asic.llvm._ir import _IR, _Instruction, _Value
 from b_asic.llvm._lowering import _build
 from b_asic.llvm._memory import (
     LLVMArray,
@@ -27,57 +27,6 @@ from b_asic.llvm._memory import (
 )
 from b_asic.llvm._specialization import _Bindings, _specialized_ir
 from b_asic.sfg import SFG
-
-if TYPE_CHECKING:
-    from llvmlite.binding import ValueRef
-
-
-def _successors(block: "ValueRef") -> list["ValueRef"]:
-    terminator = list(block.instructions)[-1]
-    if terminator.opcode == "switch":
-        # Default target followed by one destination per case.
-        return [op for op in terminator.operands if op.value_kind.name == "basic_block"]
-    if terminator.opcode != "br":
-        return []
-    operands = list(terminator.operands)
-    # LLVM exposes conditional branch operands as condition, false, true.
-    return operands if len(operands) == 1 else [operands[2], operands[1]]
-
-
-def _ordered_blocks(function: "ValueRef", issues: list[str]) -> list["ValueRef"]:
-    """Topologically order the CFG, rejecting loops and unreachable blocks."""
-    blocks = list(function.blocks)
-    canonical = {block: block for block in blocks}
-    successors = {
-        block: list(dict.fromkeys(canonical[target] for target in _successors(block)))
-        for block in blocks
-    }
-    predecessors = {block: set() for block in blocks}
-    for block in blocks:
-        for successor in successors[block]:
-            predecessors[successor].add(block)
-    remaining = {block: len(preds) for block, preds in predecessors.items()}
-    ready = deque(block for block in blocks if not remaining[block])
-    ordered = []
-    reachable = set()
-    pending = [blocks[0]]
-    while pending:
-        block = pending.pop()
-        if block not in reachable:
-            reachable.add(block)
-            pending.extend(successors[block])
-    while ready:
-        block = ready.popleft()
-        ordered.append(block)
-        for successor in successors[block]:
-            remaining[successor] -= 1
-            if not remaining[successor]:
-                ready.append(successor)
-    if len(ordered) != len(blocks):
-        issues.append("Cyclic control flow is unsupported: fully unroll runtime loops.")
-    if any(block not in reachable for block in blocks):
-        issues.append("Unreachable basic blocks are unsupported.")
-    return ordered if len(ordered) == len(blocks) else blocks
 
 
 class LLVMImportWarning(UserWarning):
@@ -391,13 +340,18 @@ def _prepare(ir, function_name, arrays, infer_arrays, specialize):
                 arrays=arrays,
                 promote=False,
             )
-            native = _plan(local_fn, arrays, infer_arrays, bound)
+            native = _plan(_IR(local_fn), arrays, infer_arrays, bound)
             if native.memory.invalid_local:
                 yield local_fn, native, signatures
                 return
         _normalize(binding, function, specialized=bool(specialize), arrays=arrays)
         # Validate before DCE: unused invalid accesses must not disappear.
-        plan = _plan(function, arrays, infer_arrays, bound)
+        if native is not None and str(function) == str(local_fn):
+            # Neither promotion pass changed the function. Keep using the
+            # original snapshot with its owning module, not the new handles.
+            module, function, plan = original, local_fn, native
+        else:
+            plan = _plan(_IR(function), arrays, infer_arrays, bound)
         if plan.issues:
             if native is not None and not native.issues:
                 yield local_fn, native, signatures
@@ -413,19 +367,23 @@ def _prepare(ir, function_name, arrays, infer_arrays, specialize):
             # InstCombine can turn memcpy into integer loads, erase ports,
             # fold casts with rounding, or rely on wrapping integer arithmetic.
             # Only use a cleanup that preserves the B-ASIC contract.
-            if _sensitive_ops(function) == _sensitive_ops(candidate):
-                alternate = _plan(candidate, arrays or {}, infer_arrays, bound)
+            if str(function) == str(candidate):
+                yield function, plan, signatures
+                return
+            candidate_ir = _IR(candidate)
+            if _sensitive_ops(plan.ir) == _sensitive_ops(candidate_ir):
+                alternate = _plan(candidate_ir, arrays, infer_arrays, bound)
                 if not alternate.issues:
                     yield candidate, alternate, signatures
                     return
         yield function, plan, signatures
 
 
-def _sensitive_ops(function):
+def _sensitive_ops(ir):
     return [
         str(inst)
-        for block in function.blocks
-        for inst in block.instructions
+        for instructions in ir.instructions.values()
+        for inst in instructions
         if ((handler := INSTRUCTIONS.get(inst.opcode)) and handler.sensitive)
         or _memory_intrinsic(inst)
         or _lifetime_intrinsic(inst)
@@ -433,49 +391,44 @@ def _sensitive_ops(function):
 
 
 class _Plan(NamedTuple):
-    blocks: list["ValueRef"]
+    ir: _IR
+    blocks: list[_Value]
     memory: _ArrayContext
-    steps: dict["ValueRef", list[tuple["ValueRef", _Lower]]]
+    steps: dict[_Value, list[tuple[_Instruction, _Lower]]]
     literals: dict
     issues: list[str]
-    issue_instructions: dict[int, "ValueRef"]
+    issue_instructions: dict[int, _Instruction]
 
 
 def _plan(
-    function: "ValueRef",
+    ir: _IR,
     arrays: Mapping[str, LLVMArray],
     infer_arrays: bool,
     bound: frozenset[str],
 ) -> "_Plan":
     """Validate the entire function before constructing any graph."""
     issues = []
-    signature = function.global_value_type
-    if signature.is_function_vararg:
+    if ir.variadic:
         issues.append("Variadic functions are unsupported.")
-    return_type = str(signature.get_function_return())
-    if return_type != "void" and not _supported_type(signature.get_function_return()):
+    if str(ir.return_type) != "void" and not _supported_type(ir.return_type):
         issues.append(
             "Unsupported return type; expected supported scalars, fixed aggregates or void."
         )
-    arguments = list(function.arguments)
-    blocks = _ordered_blocks(function, issues)
-    instructions = [inst for block in blocks for inst in block.instructions]
-    globals_ = list(function.module.global_variables)
-    if infer_arrays or globals_:
+    blocks = ir.ordered_blocks(issues)
+    if infer_arrays or ir.globals:
+        instructions = [inst for block in blocks for inst in ir.instructions[block]]
         arrays = _infer_arrays(
-            function, globals_, instructions, arrays, issues, infer_arrays=infer_arrays
+            ir, instructions, arrays, issues, infer_arrays=infer_arrays
         )
-    memory = _ArrayContext(function, globals_, arrays, issues, bound=bound)
+    memory = _ArrayContext(ir, arrays, issues, bound=bound)
     issues.extend(
         f"Unsupported argument {argument}: expected float/double, integer, i1, or a configured array pointer."
-        for argument in arguments
+        for argument in ir.arguments
         if not _supported_type(argument.type) and argument not in memory.pointers
     )
     steps, literals, issue_instructions = _prepare_instructions(blocks, memory)
-    memory.validate_paths(
-        blocks, {block: _successors(block) for block in blocks}, issue_instructions
-    )
-    return _Plan(blocks, memory, steps, literals, issues, issue_instructions)
+    memory.validate_paths(blocks, issue_instructions)
+    return _Plan(ir, blocks, memory, steps, literals, issues, issue_instructions)
 
 
 def llvm_file_to_sfg(
