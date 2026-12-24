@@ -1,6 +1,9 @@
 Subgraph rewrites
 =================
 
+To replace a single operation by its type rather than match a region, see
+:ref:`operation-rewrite-hooks`.
+
 Named, directed rules replace connected combinational regions of an SFG.
 Regions may be connected internally or through shared pattern inputs.
 Pattern inputs bind arbitrary source ports in the host graph. Pattern outputs

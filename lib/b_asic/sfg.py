@@ -4932,6 +4932,7 @@ class SFG(AbstractOperation):
         For a rewrite from ``Source`` to ``Substitute``, the source operation's
         ``_rewrite_Substitute()`` method takes precedence. If it is absent,
         ``Substitute._from_Source(op)`` can provide the replacement instead.
+        See :ref:`operation-rewrite-hooks` for an example of both methods.
 
         Parameters
         ----------
@@ -4941,7 +4942,7 @@ class SFG(AbstractOperation):
             A graph ID, an operation in this SFG, an operation class, or an
             iterable mixing these. Classes select all matching operations in
             the original graph. Each operation is rewritten at most once.
-            Unsupported operations emit a warning and are skipped. A rewrite
+            Unsupported operations emit a warning and are skipped. A source
             method may return None to skip an individual operation silently.
         """
         if not isinstance(substitute, type) or not issubclass(substitute, Operation):

@@ -161,7 +161,7 @@ mathematical expressions, excluding unused declarations and graph metadata.
 Custom operations
 -----------------
 
-Implement :meth:`~b_asic.operation.Operation._sympy` to return a SymPy scalar for
+Implement ``_sympy`` (see :ref:`operation-export-hooks`) to return a SymPy scalar for
 the requested output using the supplied symbolic inputs. ``context.sp`` exposes
 SymPy and ``context.number(value)`` converts numerical parameters. Composite
 operations without a hook are expanded through ``to_sfg()`` when possible;

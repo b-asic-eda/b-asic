@@ -2,7 +2,9 @@
 ``b_asic.operation``
 ********************
 
-For a runnable example of subclassing ``AbstractOperation``, see
+See :doc:`../custom_operations` for a guide to subclassing ``AbstractOperation``,
+including evaluation, rewrite hooks, symbolic export and VHDL generation.
+For a runnable hardware example, see
 :ref:`sphx_glr_examples_architecture_custom_multimode_operation.py`. It shows
 how to evaluate three modes and generate VHDL for a PE shared between them.
 
