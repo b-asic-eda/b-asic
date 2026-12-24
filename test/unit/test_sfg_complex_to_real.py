@@ -26,7 +26,7 @@ from b_asic.core_operations import (
     SquareRoot,
     Subtraction,
 )
-from b_asic.fft_operations import R2Butterfly
+from b_asic.fft_operations import R2Butterfly, Rotation
 from b_asic.operation import AbstractOperation, _ComplexPair
 from b_asic.sfg import SFG
 from b_asic.sfg_generators import (
@@ -178,6 +178,7 @@ def test_threealt_real_right_operand_collapses_to_two_multipliers():
         (Shift(-2), [2 + 3j]),
         (ImaginaryMultiplication(), [2 + 3j]),
         (ComplexConjugate(), [2 + 3j]),
+        (Rotation(8, 3), [4 - 5j]),
         (ConstantMultiplication(2 + 3j), [4 - 5j]),
         (ConstantMultiplication(3j), [4 - 5j]),
         (ConstantMultiplication(2), [4 - 5j]),

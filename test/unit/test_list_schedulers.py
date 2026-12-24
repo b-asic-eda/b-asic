@@ -10,7 +10,7 @@ from b_asic.core_operations import (
     ConstantMultiplication,
     Reciprocal,
 )
-from b_asic.fft_operations import R2Butterfly
+from b_asic.fft_operations import R2Butterfly, Rotation
 from b_asic.list_schedulers import (
     EarliestDeadlineScheduler,
     HybridScheduler,
@@ -189,14 +189,14 @@ class TestEarliestDeadlineScheduler:
     def test_radix_2_fft_8_points(self):
         sfg = radix_2_dif_fft(points=8)
 
-        sfg.set_latency_of_type_name(ConstantMultiplication.type_name(), 2)
-        sfg.set_execution_time_of_type_name(ConstantMultiplication.type_name(), 1)
+        sfg.set_latency_of_type_name(Rotation.type_name(), 2)
+        sfg.set_execution_time_of_type_name(Rotation.type_name(), 1)
         sfg.set_latency_of_type_name(R2Butterfly.type_name(), 1)
         sfg.set_execution_time_of_type_name(R2Butterfly.type_name(), 1)
 
         resources = {
             R2Butterfly.type_name(): 2,
-            ConstantMultiplication.type_name(): 2,
+            Rotation.type_name(): 2,
             Input.type_name(): sys.maxsize,
             Output.type_name(): sys.maxsize,
         }
@@ -215,16 +215,16 @@ class TestEarliestDeadlineScheduler:
             "in7": 0,
             "r2bfly6": 0,
             "r2bfly8": 0,
-            "cmul2": 1,
-            "cmul3": 1,
+            "rot2": 1,
+            "rot3": 1,
             "r2bfly11": 1,
             "r2bfly7": 1,
-            "cmul0": 2,
+            "rot0": 2,
             "r2bfly0": 2,
-            "cmul4": 2,
+            "rot4": 2,
             "r2bfly5": 3,
             "r2bfly1": 3,
-            "cmul1": 4,
+            "rot1": 4,
             "r2bfly2": 4,
             "r2bfly9": 4,
             "r2bfly10": 5,
@@ -367,14 +367,14 @@ class TestLeastSlackTimeScheduler:
     def test_radix_2_fft_8_points(self):
         sfg = radix_2_dif_fft(points=8)
 
-        sfg.set_latency_of_type_name(ConstantMultiplication.type_name(), 2)
-        sfg.set_execution_time_of_type_name(ConstantMultiplication.type_name(), 1)
+        sfg.set_latency_of_type_name(Rotation.type_name(), 2)
+        sfg.set_execution_time_of_type_name(Rotation.type_name(), 1)
         sfg.set_latency_of_type_name(R2Butterfly.type_name(), 1)
         sfg.set_execution_time_of_type_name(R2Butterfly.type_name(), 1)
 
         resources = {
             R2Butterfly.type_name(): 2,
-            ConstantMultiplication.type_name(): 2,
+            Rotation.type_name(): 2,
             Input.type_name(): sys.maxsize,
             Output.type_name(): sys.maxsize,
         }
@@ -393,16 +393,16 @@ class TestLeastSlackTimeScheduler:
             "in7": 0,
             "r2bfly6": 0,
             "r2bfly8": 0,
-            "cmul2": 1,
-            "cmul3": 1,
+            "rot2": 1,
+            "rot3": 1,
             "r2bfly11": 1,
             "r2bfly7": 1,
-            "cmul0": 2,
+            "rot0": 2,
             "r2bfly0": 2,
-            "cmul4": 2,
+            "rot4": 2,
             "r2bfly5": 3,
             "r2bfly1": 3,
-            "cmul1": 4,
+            "rot1": 4,
             "r2bfly2": 4,
             "r2bfly9": 4,
             "r2bfly10": 5,
@@ -507,14 +507,14 @@ class TestHybridScheduler:
     def test_radix_2_fft_8_points(self):
         sfg = radix_2_dif_fft(points=8)
 
-        sfg.set_latency_of_type_name(ConstantMultiplication.type_name(), 2)
-        sfg.set_execution_time_of_type_name(ConstantMultiplication.type_name(), 1)
+        sfg.set_latency_of_type_name(Rotation.type_name(), 2)
+        sfg.set_execution_time_of_type_name(Rotation.type_name(), 1)
         sfg.set_latency_of_type_name(R2Butterfly.type_name(), 1)
         sfg.set_execution_time_of_type_name(R2Butterfly.type_name(), 1)
 
         resources = {
             R2Butterfly.type_name(): 2,
-            ConstantMultiplication.type_name(): 2,
+            Rotation.type_name(): 2,
             Input.type_name(): sys.maxsize,
             Output.type_name(): sys.maxsize,
         }
@@ -531,16 +531,16 @@ class TestHybridScheduler:
             "in7": 0,
             "r2bfly6": 0,
             "r2bfly8": 0,
-            "cmul2": 1,
-            "cmul3": 1,
+            "rot2": 1,
+            "rot3": 1,
             "r2bfly11": 1,
             "r2bfly7": 1,
-            "cmul0": 2,
+            "rot0": 2,
             "r2bfly0": 2,
-            "cmul4": 2,
+            "rot4": 2,
             "r2bfly5": 3,
             "r2bfly1": 3,
-            "cmul1": 4,
+            "rot1": 4,
             "r2bfly2": 4,
             "r2bfly9": 4,
             "r2bfly10": 5,
@@ -561,14 +561,14 @@ class TestHybridScheduler:
     def test_radix_2_fft_8_points_one_output(self):
         sfg = radix_2_dif_fft(points=8)
 
-        sfg.set_latency_of_type_name(ConstantMultiplication.type_name(), 2)
-        sfg.set_execution_time_of_type_name(ConstantMultiplication.type_name(), 1)
+        sfg.set_latency_of_type_name(Rotation.type_name(), 2)
+        sfg.set_execution_time_of_type_name(Rotation.type_name(), 1)
         sfg.set_latency_of_type_name(R2Butterfly.type_name(), 1)
         sfg.set_execution_time_of_type_name(R2Butterfly.type_name(), 1)
 
         resources = {
             R2Butterfly.type_name(): 2,
-            ConstantMultiplication.type_name(): 2,
+            Rotation.type_name(): 2,
             Input.type_name(): sys.maxsize,
             Output.type_name(): 1,
         }
@@ -585,16 +585,16 @@ class TestHybridScheduler:
             "in7": 0,
             "r2bfly6": 0,
             "r2bfly8": 0,
-            "cmul2": 1,
-            "cmul3": 1,
+            "rot2": 1,
+            "rot3": 1,
             "r2bfly11": 1,
             "r2bfly7": 1,
-            "cmul0": 2,
+            "rot0": 2,
             "r2bfly0": 2,
-            "cmul4": 2,
+            "rot4": 2,
             "r2bfly5": 3,
             "r2bfly1": 3,
-            "cmul1": 4,
+            "rot1": 4,
             "r2bfly2": 4,
             "r2bfly9": 4,
             "r2bfly10": 5,
@@ -618,13 +618,13 @@ class TestHybridScheduler:
         sfg = radix_2_dif_fft(points=8)
 
         sfg.set_latency_of_type_name(R2Butterfly.type_name(), 3)
-        sfg.set_latency_of_type_name(ConstantMultiplication.type_name(), 2)
+        sfg.set_latency_of_type_name(Rotation.type_name(), 2)
         sfg.set_execution_time_of_type_name(R2Butterfly.type_name(), 1)
-        sfg.set_execution_time_of_type_name(ConstantMultiplication.type_name(), 1)
+        sfg.set_execution_time_of_type_name(Rotation.type_name(), 1)
 
         resources = {
             R2Butterfly.type_name(): 1,
-            ConstantMultiplication.type_name(): 1,
+            Rotation.type_name(): 1,
             Input.type_name(): sys.maxsize,
             Output.type_name(): sys.maxsize,
         }
@@ -670,17 +670,17 @@ class TestHybridScheduler:
             "r2bfly8": 5,
             "r2bfly11": 6,
             "r2bfly6": 7,
-            "cmul2": 8,
-            "cmul0": 9,
+            "rot2": 8,
+            "rot0": 9,
             "r2bfly1": 9,
-            "cmul3": 10,
+            "rot3": 10,
             "r2bfly7": 10,
             "r2bfly2": 11,
             "r2bfly5": 12,
-            "cmul4": 13,
+            "rot4": 13,
             "r2bfly9": 13,
             "r2bfly3": 15,
-            "cmul1": 15,
+            "rot1": 15,
             "r2bfly10": 16,
             "r2bfly4": 17,
             "out0": 17,
@@ -722,11 +722,11 @@ class TestHybridScheduler:
         sfg = radix_2_dif_fft(points=8)
 
         sfg.set_latency_of_type_name(R2Butterfly.type_name(), 3)
-        sfg.set_latency_of_type_name(ConstantMultiplication.type_name(), 2)
+        sfg.set_latency_of_type_name(Rotation.type_name(), 2)
         sfg.set_execution_time_of_type_name(R2Butterfly.type_name(), 1)
-        sfg.set_execution_time_of_type_name(ConstantMultiplication.type_name(), 1)
+        sfg.set_execution_time_of_type_name(Rotation.type_name(), 1)
 
-        resources = {R2Butterfly.type_name(): 1, ConstantMultiplication.type_name(): 1}
+        resources = {R2Butterfly.type_name(): 1, Rotation.type_name(): 1}
         input_times = {
             "in0": 0,
             "in1": 1,
@@ -768,17 +768,17 @@ class TestHybridScheduler:
             "r2bfly8": 5,
             "r2bfly11": 6,
             "r2bfly6": 7,
-            "cmul2": 8,
-            "cmul0": 9,
+            "rot2": 8,
+            "rot0": 9,
             "r2bfly1": 9,
-            "cmul3": 10,
+            "rot3": 10,
             "r2bfly7": 10,
             "r2bfly2": 11,
             "r2bfly5": 12,
-            "cmul4": 13,
+            "rot4": 13,
             "r2bfly9": 13,
             "r2bfly3": 15,
-            "cmul1": 15,
+            "rot1": 15,
             "r2bfly10": 16,
             "r2bfly4": 17,
             "out0": 17,
@@ -1181,11 +1181,11 @@ class TestHybridScheduler:
         sfg = radix_2_dif_fft(POINTS)
 
         sfg.set_latency_of_type_name(R2Butterfly.type_name(), 1)
-        sfg.set_latency_of_type_name(ConstantMultiplication.type_name(), 3)
+        sfg.set_latency_of_type_name(Rotation.type_name(), 3)
         sfg.set_execution_time_of_type_name(R2Butterfly.type_name(), 1)
-        sfg.set_execution_time_of_type_name(ConstantMultiplication.type_name(), 1)
+        sfg.set_execution_time_of_type_name(Rotation.type_name(), 1)
 
-        resources = {R2Butterfly.type_name(): 1, ConstantMultiplication.type_name(): 1}
+        resources = {R2Butterfly.type_name(): 1, Rotation.type_name(): 1}
         input_times = {f"in{i}": i for i in range(POINTS)}
         output_delta_times = {f"out{i}": i for i in range(POINTS)}
         schedule = Schedule(
@@ -1207,11 +1207,11 @@ class TestHybridScheduler:
     #     sfg = radix_2_dif_fft(POINTS)
 
     #     sfg.set_latency_of_type_name(R2Butterfly.type_name(), 1)
-    #     sfg.set_latency_of_type_name(ConstantMultiplication.type_name(), 3)
+    #     sfg.set_latency_of_type_name(Rotation.type_name(), 3)
     #     sfg.set_execution_time_of_type_name(R2Butterfly.type_name(), 1)
-    #     sfg.set_execution_time_of_type_name(ConstantMultiplication.type_name(), 1)
+    #     sfg.set_execution_time_of_type_name(Rotation.type_name(), 1)
 
-    #     resources = {R2Butterfly.type_name(): 1, ConstantMultiplication.type_name(): 1}
+    #     resources = {R2Butterfly.type_name(): 1, Rotation.type_name(): 1}
     #     input_times = {f"in{i}": i for i in range(POINTS)}
     #     output_delta_times = {f"out{i}": i for i in range(POINTS)}
     #     schedule = Schedule(
@@ -1235,11 +1235,11 @@ class TestHybridScheduler:
         sfg = radix_2_dif_fft(POINTS)
 
         sfg.set_latency_of_type_name(R2Butterfly.type_name(), 1)
-        sfg.set_latency_of_type_name(ConstantMultiplication.type_name(), 3)
+        sfg.set_latency_of_type_name(Rotation.type_name(), 3)
         sfg.set_execution_time_of_type_name(R2Butterfly.type_name(), 1)
-        sfg.set_execution_time_of_type_name(ConstantMultiplication.type_name(), 1)
+        sfg.set_execution_time_of_type_name(Rotation.type_name(), 1)
 
-        resources = {R2Butterfly.type_name(): 1, ConstantMultiplication.type_name(): 1}
+        resources = {R2Butterfly.type_name(): 1, Rotation.type_name(): 1}
         input_times = {f"in{i}": i for i in range(POINTS)}
         output_delta_times = {f"out{i}": i for i in range(POINTS)}
         schedule = Schedule(
@@ -1262,13 +1262,13 @@ class TestHybridScheduler:
         sfg = radix_2_dif_fft(points=4)
 
         sfg.set_latency_of_type_name(R2Butterfly.type_name(), 1)
-        sfg.set_latency_of_type_name(ConstantMultiplication.type_name(), 3)
+        sfg.set_latency_of_type_name(Rotation.type_name(), 3)
         sfg.set_execution_time_of_type_name(R2Butterfly.type_name(), 1)
-        sfg.set_execution_time_of_type_name(ConstantMultiplication.type_name(), 1)
+        sfg.set_execution_time_of_type_name(Rotation.type_name(), 1)
 
         resources = {
             R2Butterfly.type_name(): 1,
-            ConstantMultiplication.type_name(): 1,
+            Rotation.type_name(): 1,
         }
         schedule_1 = Schedule(sfg, scheduler=HybridScheduler(resources))
         schedule_2 = Schedule(
@@ -1285,7 +1285,7 @@ class TestHybridScheduler:
             "in1": 0,
             "in3": 1,
             "r2bfly3": 1,
-            "cmul0": 2,
+            "rot0": 2,
             "in0": 2,
             "in2": 3,
             "r2bfly0": 3,
@@ -1317,7 +1317,7 @@ class TestHybridScheduler:
             "in1": 0,
             "in3": 1,
             "r2bfly3": 1,
-            "cmul0": 2,
+            "rot0": 2,
             "in0": 2,
             "in2": 3,
             "r2bfly0": 3,
@@ -1349,7 +1349,7 @@ class TestHybridScheduler:
             "in1": 0,
             "in3": 1,
             "r2bfly3": 1,
-            "cmul0": 2,
+            "rot0": 2,
             "in0": 2,
             "in2": 3,
             "r2bfly0": 3,
@@ -1381,7 +1381,7 @@ class TestHybridScheduler:
             "in1": 0,
             "in3": 1,
             "r2bfly3": 1,
-            "cmul0": 2,
+            "rot0": 2,
             "in0": 2,
             "in2": 3,
             "r2bfly0": 3,
@@ -1433,13 +1433,13 @@ class TestHybridScheduler:
         sfg = radix_2_dif_fft(points=8)
 
         sfg.set_latency_of_type_name(R2Butterfly.type_name(), 1)
-        sfg.set_latency_of_type_name(ConstantMultiplication.type_name(), 3)
+        sfg.set_latency_of_type_name(Rotation.type_name(), 3)
         sfg.set_execution_time_of_type_name(R2Butterfly.type_name(), 1)
-        sfg.set_execution_time_of_type_name(ConstantMultiplication.type_name(), 1)
+        sfg.set_execution_time_of_type_name(Rotation.type_name(), 1)
 
         resources = {
             R2Butterfly.type_name(): 1,
-            ConstantMultiplication.type_name(): 1,
+            Rotation.type_name(): 1,
         }
         with pytest.raises(
             ValueError,
@@ -1484,13 +1484,13 @@ class TestHybridScheduler:
         sfg = radix_2_dif_fft(points=4)
 
         sfg.set_latency_of_type_name(R2Butterfly.type_name(), 1)
-        sfg.set_latency_of_type_name(ConstantMultiplication.type_name(), 3)
+        sfg.set_latency_of_type_name(Rotation.type_name(), 3)
         sfg.set_execution_time_of_type_name(R2Butterfly.type_name(), 1)
-        sfg.set_execution_time_of_type_name(ConstantMultiplication.type_name(), 1)
+        sfg.set_execution_time_of_type_name(Rotation.type_name(), 1)
 
         resources = {
             R2Butterfly.type_name(): 1,
-            ConstantMultiplication.type_name(): 1,
+            Rotation.type_name(): 1,
         }
         schedule = Schedule(
             sfg,
@@ -1505,7 +1505,7 @@ class TestHybridScheduler:
             "in1": 0,
             "in3": 1,
             "r2bfly3": 1,
-            "cmul0": 2,
+            "rot0": 2,
             "in0": 2,
             "in2": 3,
             "r2bfly0": 3,
@@ -1543,13 +1543,13 @@ class TestHybridScheduler:
         sfg = radix_2_dif_fft(points=4)
 
         sfg.set_latency_of_type_name(R2Butterfly.type_name(), 1)
-        sfg.set_latency_of_type_name(ConstantMultiplication.type_name(), 3)
+        sfg.set_latency_of_type_name(Rotation.type_name(), 3)
         sfg.set_execution_time_of_type_name(R2Butterfly.type_name(), 1)
-        sfg.set_execution_time_of_type_name(ConstantMultiplication.type_name(), 1)
+        sfg.set_execution_time_of_type_name(Rotation.type_name(), 1)
 
         resources = {
             R2Butterfly.type_name(): 1,
-            ConstantMultiplication.type_name(): 1,
+            Rotation.type_name(): 1,
             Input.type_name(): 2,
             Output.type_name(): 2,
         }
@@ -1564,13 +1564,13 @@ class TestHybridScheduler:
         sfg = radix_2_dif_fft(points=4)
 
         sfg.set_latency_of_type_name(R2Butterfly.type_name(), 1)
-        sfg.set_latency_of_type_name(ConstantMultiplication.type_name(), 3)
+        sfg.set_latency_of_type_name(Rotation.type_name(), 3)
         sfg.set_execution_time_of_type_name(R2Butterfly.type_name(), 1)
-        sfg.set_execution_time_of_type_name(ConstantMultiplication.type_name(), 1)
+        sfg.set_execution_time_of_type_name(Rotation.type_name(), 1)
 
         resources = {
             R2Butterfly.type_name(): 1,
-            ConstantMultiplication.type_name(): 1,
+            Rotation.type_name(): 1,
             Input.type_name(): 2,
             Output.type_name(): 2,
         }
@@ -1752,11 +1752,11 @@ class TestListScheduler:
         sfg = radix_2_dif_fft(points=16)
 
         sfg.set_latency_of_type(R2Butterfly, 3)
-        sfg.set_latency_of_type(ConstantMultiplication, 10)
+        sfg.set_latency_of_type(Rotation, 10)
         sfg.set_execution_time_of_type(R2Butterfly, 2)
-        sfg.set_execution_time_of_type(ConstantMultiplication, 10)
+        sfg.set_execution_time_of_type(Rotation, 10)
 
-        resources = {R2Butterfly.type_name(): 1, ConstantMultiplication.type_name(): 1}
+        resources = {R2Butterfly.type_name(): 1, Rotation.type_name(): 1}
 
         schedule = Schedule(
             sfg,
@@ -1790,17 +1790,17 @@ class TestListScheduler:
 
         operations = schedule.get_operations()
         bfs = operations.get_by_type_name(R2Butterfly.type_name())
-        const_muls = operations.get_by_type_name(ConstantMultiplication.type_name())
+        rotations = operations.get_by_type_name(Rotation.type_name())
         inputs = operations.get_by_type_name(Input.type_name())
         outputs = operations.get_by_type_name(Output.type_name())
 
         bf_pe = ProcessingElement(bfs, entity_name="bf1")
-        mul_pe = ProcessingElement(const_muls, entity_name="mul1")
+        rot_pe = ProcessingElement(rotations, entity_name="rot1")
 
         pe_in = ProcessingElement(inputs, entity_name="input")
         pe_out = ProcessingElement(outputs, entity_name="output")
 
-        processing_elements = [bf_pe, mul_pe, pe_in, pe_out]
+        processing_elements = [bf_pe, rot_pe, pe_in, pe_out]
 
         mem_vars = schedule.get_memory_variables()
         direct, mem_vars = mem_vars.split_on_length()
@@ -1836,11 +1836,11 @@ class TestListScheduler:
         sfg.set_latency_offsets_of_type(
             R2Butterfly, {"in0": 0, "in1": 1, "out0": 2, "out1": 3}
         )
-        sfg.set_latency_of_type(ConstantMultiplication, 7)
+        sfg.set_latency_of_type(Rotation, 7)
         sfg.set_execution_time_of_type(R2Butterfly, 2)
-        sfg.set_execution_time_of_type(ConstantMultiplication, 5)
+        sfg.set_execution_time_of_type(Rotation, 5)
 
-        resources = {R2Butterfly.type_name(): 1, ConstantMultiplication.type_name(): 1}
+        resources = {R2Butterfly.type_name(): 1, Rotation.type_name(): 1}
 
         schedule = Schedule(
             sfg,
@@ -1874,17 +1874,17 @@ class TestListScheduler:
 
         operations = schedule.get_operations()
         bfs = operations.get_by_type_name(R2Butterfly.type_name())
-        const_muls = operations.get_by_type_name(ConstantMultiplication.type_name())
+        rotations = operations.get_by_type_name(Rotation.type_name())
         inputs = operations.get_by_type_name(Input.type_name())
         outputs = operations.get_by_type_name(Output.type_name())
 
         bf_pe = ProcessingElement(bfs, entity_name="bf1")
-        mul_pe = ProcessingElement(const_muls, entity_name="mul1")
+        rot_pe = ProcessingElement(rotations, entity_name="rot1")
 
         pe_in = ProcessingElement(inputs, entity_name="input")
         pe_out = ProcessingElement(outputs, entity_name="output")
 
-        processing_elements = [bf_pe, mul_pe, pe_in, pe_out]
+        processing_elements = [bf_pe, rot_pe, pe_in, pe_out]
 
         mem_vars = schedule.get_memory_variables()
         direct, mem_vars = mem_vars.split_on_length()

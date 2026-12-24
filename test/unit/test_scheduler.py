@@ -3,7 +3,7 @@ import pytest
 
 import b_asic.scheduler as scheduler_module
 from b_asic.core_operations import Addition, ConstantMultiplication
-from b_asic.fft_operations import R2Butterfly
+from b_asic.fft_operations import R2Butterfly, Rotation
 from b_asic.schedule import Schedule
 from b_asic.scheduler import ALAPScheduler, ASAPScheduler, ILPScheduler, ListScheduler
 from b_asic.sfg import SFG
@@ -96,8 +96,8 @@ class TestASAPScheduler:
     def test_radix_2_fft_8_points(self):
         sfg = radix_2_dif_fft(points=8)
 
-        sfg.set_latency_of_type_name(ConstantMultiplication.type_name(), 2)
-        sfg.set_execution_time_of_type_name(ConstantMultiplication.type_name(), 1)
+        sfg.set_latency_of_type_name(Rotation.type_name(), 2)
+        sfg.set_execution_time_of_type_name(Rotation.type_name(), 1)
         sfg.set_latency_of_type_name(R2Butterfly.type_name(), 1)
         sfg.set_execution_time_of_type_name(R2Butterfly.type_name(), 1)
 
@@ -116,19 +116,19 @@ class TestASAPScheduler:
             "r2bfly6": 0,
             "r2bfly8": 0,
             "r2bfly11": 0,
-            "cmul3": 1,
+            "rot3": 1,
             "r2bfly7": 1,
-            "cmul2": 1,
+            "rot2": 1,
             "r2bfly1": 1,
-            "cmul0": 1,
-            "cmul4": 2,
+            "rot0": 1,
+            "rot4": 2,
             "r2bfly9": 2,
             "r2bfly5": 3,
             "r2bfly2": 3,
             "out0": 3,
             "out4": 3,
             "r2bfly10": 4,
-            "cmul1": 4,
+            "rot1": 4,
             "r2bfly3": 4,
             "out1": 5,
             "out2": 5,
@@ -273,8 +273,8 @@ class TestALAPScheduler:
     def test_radix_2_fft_8_points(self):
         sfg = radix_2_dif_fft(points=8)
 
-        sfg.set_latency_of_type_name(ConstantMultiplication.type_name(), 2)
-        sfg.set_execution_time_of_type_name(ConstantMultiplication.type_name(), 1)
+        sfg.set_latency_of_type_name(Rotation.type_name(), 2)
+        sfg.set_execution_time_of_type_name(Rotation.type_name(), 1)
         sfg.set_latency_of_type_name(R2Butterfly.type_name(), 1)
         sfg.set_execution_time_of_type_name(R2Butterfly.type_name(), 1)
 
@@ -287,18 +287,18 @@ class TestALAPScheduler:
             "in5": 0,
             "r2bfly6": 0,
             "r2bfly8": 0,
-            "cmul2": 1,
-            "cmul3": 1,
+            "rot2": 1,
+            "rot3": 1,
             "in2": 2,
             "in6": 2,
             "r2bfly11": 2,
             "r2bfly7": 3,
-            "cmul0": 3,
+            "rot0": 3,
             "r2bfly5": 3,
             "in0": 4,
             "in4": 4,
-            "cmul4": 4,
-            "cmul1": 4,
+            "rot4": 4,
+            "rot1": 4,
             "r2bfly0": 4,
             "r2bfly1": 5,
             "r2bfly2": 5,

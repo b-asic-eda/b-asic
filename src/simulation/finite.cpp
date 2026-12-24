@@ -517,7 +517,7 @@ struct arithmetic final {
 			evaluate = [=](auto x) {
 				return binary(real_only ? real(x[0]) : x[0], real_only ? real(x[1]) : x[1], type == operation_type::mul ? '*' : '/');
 			};
-		} else if (type == operation_type::cmul) {
+		} else if (type == operation_type::cmul || type == operation_type::rot) {
 			auto const parameter = op.attr("value");
 			auto v = from_python(parameter, false);
 			// Python numeric coefficients use APyTypes' numeric conversion,

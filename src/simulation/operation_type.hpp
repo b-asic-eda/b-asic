@@ -17,7 +17,7 @@ namespace asic {
 	X(sqrt) X(conj) X(abs) X(cmul) X(neg) X(imul) X(rec) X(recsqrt) \
 	X(rshift) X(lshift) X(shift) X(mad) X(mads) X(cmp) X(copysign) X(hypot) \
 	X(lt) X(le) X(gt) X(ge) X(eq) X(ne) X(select) X(replacezero) \
-	X(c2r) X(r2c) X(r2bfly) X(r2difbfly) X(r2ditbfly) X(r2tfbfly) \
+	X(c2r) X(r2c) X(rot) X(r2bfly) X(r2difbfly) X(r2ditbfly) X(r2tfbfly) \
 	X(r4bfly) X(r3win) X(r5win) X(r7win) \
 	X(sym2p) X(ser2p) X(par2p) X(rfs3p) X(rfp3p) X(ser3p) X(par3p) \
 	X(in) X(out) X(read) X(write) X(t) X(sfg) X(probe) X(sink) X(dontcare)

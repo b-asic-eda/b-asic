@@ -224,10 +224,10 @@ def test_public_mux_strategy_cost(strategy, expected_cost):
     from b_asic.sfg_generators import radix_2_dif_fft
 
     sfg = radix_2_dif_fft(8)
-    for op_type in ("r2bfly", "cmul"):
+    for op_type in ("r2bfly", "rot"):
         sfg.set_latency_of_type_name(op_type, 1)
         sfg.set_execution_time_of_type_name(op_type, 1)
-    resources = {"r2bfly": 1, "cmul": 1, "in": 2, "out": 1}
+    resources = {"r2bfly": 1, "rot": 1, "in": 2, "out": 1}
     schedule = Schedule(
         sfg,
         scheduler=HybridScheduler(

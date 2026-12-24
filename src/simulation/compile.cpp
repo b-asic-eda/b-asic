@@ -343,7 +343,7 @@ private:
 				this->add_unary_operation_output(op, *result_index, prefix, sfg_stack, deferred_delays, instruction_type::conj);
 			} else if (type == operation_type::abs && !real_valued) {
 				this->add_unary_operation_output(op, *result_index, prefix, sfg_stack, deferred_delays, instruction_type::abs);
-			} else if (type == operation_type::cmul) {
+			} else if (type == operation_type::cmul || type == operation_type::rot) {
 				this->add_source(op, 0, prefix, sfg_stack, deferred_delays);
 				this->add_instruction(instruction_type::cmul, *result_index, 0).value = nb::cast<number>(op.attr("value"));
 			} else if (type == operation_type::r2bfly) {
