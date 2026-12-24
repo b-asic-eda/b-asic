@@ -253,7 +253,9 @@ class VhdlPrinter(Printer):
             Override the integer signedness for this call only.
         **kwargs
             Optional VHDL code-generation settings. Explicit values override
-            constructor defaults for this call only. For info, see Notes.
+            constructor defaults for this call only. Custom operation hooks
+            such as ``_vhdl(pe, dt, **kwargs)`` also receive user-defined
+            options. See Notes for the built-in settings.
 
         Notes
         -----
@@ -1703,12 +1705,14 @@ class VhdlPrinter(Printer):
             AbsNegMode.NEGABS: f"{sign} = '0'",
         }
         entry = pe.control_table["mode"]
-        if entry.is_static:
-            return conditions[list(AbsNegMode)[entry.get_static_value()]]
+        used = entry.get_used_values()
+        if len(used) == 1:
+            (index,) = used
+            return conditions[list(AbsNegMode)[index]]
         return " or ".join(
             f'(mode = b"{bin_str(index, entry.bits)}" and {conditions[mode]})'
             for index, mode in enumerate(AbsNegMode)
-            if index in entry.values.values()
+            if index in used
         )
 
     def print_AbsNeg_fixed_point_real(

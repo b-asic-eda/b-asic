@@ -102,6 +102,15 @@ Try the operation on its own and in a graph:
   :class:`~b_asic.comparison_operations.Comparison` for separate input and
   output groups. Inspect ``op.port_types`` for the resolved types.
 
+.. note::
+
+   To use ``Gain`` in the :doc:`SFG GUI <sfg_gui>`, save the imports and
+   class definition above in a ``.py`` file. Give ``k`` a default such as
+   ``k: int = 1``, since the GUI creates operations without arguments.
+   Choose **File → Load operations**, select the file, then click **Gain**
+   in the **Custom operation** palette to add it to the canvas. Loading
+   the file executes its top-level code.
+
 .. _operation-rewrite-hooks:
 
 Rewriting one operation
@@ -159,8 +168,14 @@ Displaying and exporting expressions
     renders a call using the class name.
 
 ``_sympy(self, inputs, output_index, context)``
-    Return **one** SymPy scalar expression or Boolean predicate, not a
-    string or a list. Use ``context.sp`` for SymPy functions and
+    ``inputs`` is a sequence of SymPy expressions in input-port order.
+    The exporter converts Boolean predicates to ``Piecewise`` expressions
+    (1 for true, 0 for false) unless they drive the condition port of
+    ``Select``, where they remain symbolic predicates.
+
+    Return **one** SymPy scalar expression or Boolean predicate for the
+    output port specified by ``output_index`` (zero-based), not a string
+    or a list. Use ``context.sp`` for SymPy functions and
     ``context.number(value)`` for numerical parameters. See
     :doc:`api/symbolic` for installation and the symbolic model.
 
@@ -220,22 +235,307 @@ propagation changes connections on a working copy, unlike ``rewrite``.
     move signs forward to the output or backward to selected inputs when
     algebraically valid. Preserve other consumers of shared signals.
 
-Scheduling and VHDL
--------------------
+Scheduling
+----------
 
 Set latency and execution time before scheduling, either on the graph or by
-passing timing arguments through to the base constructor. Latency describes
-when the result is available; execution time describes when the hardware can
-accept another operation. Use ``latency_offsets`` for individual port timing
-and see :doc:`api/operation` for physical port sharing.
+passing timing arguments through to the base constructor. For example,
+``latency=3, execution_time=1`` means that the result is available three
+cycles after the inputs arrive, but the hardware can accept new inputs
+every cycle. Execution time does not add pipeline stages.
 
-Numerical evaluation does not generate a hardware implementation. If no
-built-in printer handles your operation, define a static ``_vhdl(pe, dt)``
-method on the class. A format-specific hook such as
-``_vhdl_fixed_point_real(pe)`` takes precedence over the generic hook.
-Return ``(output_widths, (declarations, statements))``; the printer applies
-casts for the listed outputs. The hook receives the entire processing
-element, so account for all parameter values scheduled on it, not just
-the first operation. See
-:ref:`sphx_glr_examples_architecture_custom_multimode_operation.py` for a
-complete example with a shared control signal and an output register.
+Setting a single latency places all inputs at offset zero and all outputs
+at that latency. Use ``latency_offsets`` for individual port timing and see
+:doc:`api/operation` for physical port sharing. Operations sharing a processing
+element (PE) must have the same latency and compatible port mappings.
+
+VHDL generation
+---------------
+
+If no built-in printer handles your operation, add a static ``_vhdl`` method
+to the class. It generates the arithmetic core for **all** operations
+scheduled on one PE. The printer builds the surrounding entity, generates
+the controls and inserts the pipeline registers. For most operations,
+the hook only needs to describe combinational logic.
+
+Consider a selector with two inputs and one output of the same type.
+Its constructor stores a Boolean parameter with
+``self.set_param("use_left", flag)``. The printer supplies the operands
+``op_0`` and ``op_1`` and the control ``use_left``. The hook declares and
+drives the result:
+
+.. code-block:: python
+
+    @staticmethod
+    def _vhdl(pe, dt, **kwargs):
+        result_type = dt.for_port(pe, 0, output=True).type_str
+        declarations = f"    signal res_overflow_0 : {result_type};\n"
+        entry = pe.control_table["use_left"]
+        if kwargs.get("specialize_selector", False) and entry.is_static:
+            result = "op_0" if entry.get_static_value() else "op_1"
+        else:
+            result = "op_0 when use_left = '1' else op_1"
+        statements = f"    res_overflow_0 <= {result};\n"
+        return [], (declarations, statements)
+
+The hook returns ``(output_widths, (declarations, statements))``. The printer
+places the declarations before the architecture's ``begin`` and the concurrent
+statements after it. Here ``[]`` means the result already has the output type.
+
+Accept ``**kwargs`` and ignore options you do not use. For example, passing
+``specialize_selector=True`` to ``printer.print(...)`` or
+``printer.print_ProcessingElement(pe, ...)`` lets this hook wire a fixed
+choice directly. Otherwise the same conditional assignment works whether
+the choice is fixed or changes each cycle.
+
+See :ref:`sphx_glr_examples_architecture_custom_multimode_operation.py` for
+a complete three-mode selector with a shared control signal and an output
+register.
+
+Operands and results
+~~~~~~~~~~~~~~~~~~~~
+
+In the signal names below, replace ``i`` with the zero-based **physical**
+port number. Read ``op_0``, ``op_1``, etc. after the input registers, or
+:ref:`read an earlier stage <custom-operation-input-taps>`.
+The printer connects ``res_overflow_0`` to ``p_0_out`` through any output
+registers, and likewise for each other output. Do not drive the entity
+ports directly.
+
+There are two ways to handle quantization and overflow:
+
+* **In the hook:** return ``[]`` for ``output_widths``, as in the selector.
+  Declare and drive each ``res_overflow_i`` in its final port type.
+* **Delegate to the printer:** declare and drive each full-precision
+  ``res_arith_i`` signal in the hook. Return the widths in output-port order.
+  The printer generates the casts and declares and drives ``res_overflow_i``.
+
+For fixed point, each width is ``(integer_bits, fractional_bits)`` **before**
+casting. For example, multiplying two signed ``(1, 7)`` operands produces a
+16-bit ``res_arith_0`` and ``output_widths = [(2, 14)]``. For a complex
+fixed-point result, supply ``res_arith_0_re`` and ``res_arith_0_im`` with the
+same width and return one width pair for the port.
+
+Hook variants and data types
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The generic hook receives the VHDL data type ``dt``. For mixed ports, use
+``dt.for_port(pe, i).type_str`` for input ``i`` and
+``dt.for_port(pe, i, output=True).type_str`` for output ``i``.
+
+A matching format-specific hook takes precedence over the generic hook.
+Its signature is ``(pe, **kwargs)``, without ``dt``. The printer's
+``vhdl_2008`` setting changes the VHDL types, not the hook name.
+
+.. list-table:: Operand and result types inside the PE
+   :header-rows: 1
+
+   * - Hook
+     - ``vhdl_2008=False`` (default)
+     - ``vhdl_2008=True``
+   * - ``_vhdl_fixed_point_real``
+     - ``signed`` or ``unsigned``
+     - ``sfixed`` or ``ufixed`` (``fixed_pkg``)
+   * - ``_vhdl_fixed_point_complex``
+     - ``complex`` with ``signed`` or ``unsigned`` fields
+     - ``complex`` with ``sfixed`` or ``ufixed`` fields
+   * - ``_vhdl_floating_point_real``
+     - Packed ``std_logic_vector``
+     - ``float`` (``float_pkg``)
+   * - ``_vhdl_floating_point_complex``
+     - ``complex`` with ``std_logic_vector`` fields
+     - ``complex`` with ``float`` fields
+   * - ``_vhdl_integer``
+     - ``signed`` or ``unsigned``
+     - ``signed`` or ``unsigned``
+   * - ``_vhdl_boolean``
+     - ``std_logic``
+     - ``std_logic``
+
+The first four hooks handle ``SignalType.ALGORITHM``. The last two handle
+``SignalType.INTEGER`` and ``SignalType.BOOLEAN`` independently of the algorithm
+format. Integer ports use the printer's ``integer_bits`` and ``integer_signed``
+settings.
+
+For example, with ``DataType((1, 7), is_complex=True)`` and the default
+printer settings, B-ASIC generates this VHDL package:
+
+.. code-block:: vhdl
+
+    library ieee;
+    use ieee.std_logic_1164.all;
+    use ieee.numeric_std.all;
+
+    package types is
+        type complex is record
+            re : signed(7 downto 0);
+            im : signed(7 downto 0);
+        end record;
+    end package types;
+
+Read the real and imaginary parts as ``op_0.re`` and ``op_0.im``. With
+``vhdl_2008=True``, both fields use ``sfixed(0 downto -7)`` instead.
+The printer imports the package for the PE; do not redeclare the record
+in the hook.
+
+Generated control tables
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+For each control parameter, B-ASIC builds a table from the operations
+scheduled on the PE. In the selector, ``entry = pe.control_table["use_left"]``
+gives the Python table. In VHDL, read ``use_left`` directly. Do not redeclare
+it, decode ``schedule_cnt`` or read internal ROM bits. Choose parameter names
+that are valid VHDL identifiers and do not clash with the printer's names.
+
+* **Static:** if ``entry.is_static`` is true, ``entry.get_static_value()``
+  returns the shared value. The printer declares a VHDL constant.
+* **Dynamic:** the printer supplies a locally decoded signal or, with
+  centralized control, a PE input driven by the top-level decoder.
+  ``entry.get_static_value()`` raises ``ValueError``. See
+  :ref:`custom-operation-control-timing` for when to read the signal.
+
+``entry.values`` maps operation start cycles to values.
+``entry.get_used_values()`` returns a new set of distinct values. For example,
+scheduled gains of ``0.5``, ``-0.25`` and ``0.5`` give ``{0.5, -0.25}``. A
+static entry gives a one-element set.
+
+**Control types are independent of the data path.** Boolean controls use
+``std_logic``. Numeric controls use ``signed`` or ``unsigned`` vectors even
+when the operands use ``sfixed``, ``ufixed`` or ``float``. For example, a
+Python gain of ``0.5`` with one fractional bit is encoded as the integer
+``1``, not as a floating-point bit pattern. Inspect ``entry.bits``,
+``entry.frac_bits`` and ``entry.is_signed`` when interpreting the vector.
+Complex parameters have separate ``_real`` and ``_imag`` entries, not record
+fields.
+
+Enumerated controls
+^^^^^^^^^^^^^^^^^^^
+
+Use an ``IntEnum`` with explicit hardware codes. A custom ``StrEnum`` has no
+automatic hardware encoding. If your Python API accepts strings, map them
+to codes before calling ``set_param``. Here the two enums share member names:
+
+.. code-block:: python
+
+    from enum import IntEnum, StrEnum
+
+    class Channel(IntEnum):
+        MUTE = 0
+        LEFT = 1
+        RIGHT = 2
+
+    class ChannelName(StrEnum):
+        MUTE = "mute"
+        LEFT = "left"
+        RIGHT = "right"
+
+    def channel_code(channel):
+        if isinstance(channel, str):
+            return Channel[ChannelName(channel).name]
+        return Channel(channel)
+
+    assert channel_code(ChannelName.LEFT) == channel_code("left") == Channel.LEFT
+
+In the constructor, call ``self.set_param("channel", channel_code(channel))``.
+The table retains the ``IntEnum`` members. For example, with
+``entry = pe.control_table["channel"]``, test
+``Channel.LEFT in entry.get_used_values()`` or, for a static entry,
+``entry.get_static_value() == Channel.LEFT``.
+
+Use the same codes in ``evaluate`` and the VHDL hook. For instance,
+``f"channel = {Channel.LEFT.value}"`` emits ``channel = 1``. The code is the
+member's integer value, not its position in the enum. The printer infers
+the width from the scheduled values, not from every member of the enum.
+
+The built-in ``StrEnum`` types ``ComparisonType``, ``AbsNegMode`` and
+``AddSubMinMaxMode`` are exceptions: B-ASIC maps their members to zero-based
+indices in declaration order. Their control tables contain those integers,
+not the strings or enum members.
+
+Pipeline registers and control timing
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+By default, **insert no registers in the hook**. For latency ``L > 0``, the
+wrapper inserts ``L - 1`` input stages and one output stage. At zero latency
+it inserts neither. All stages, including any you implement, must advance
+only on a rising edge of ``clk`` when ``en = '1'``. The ``schedule_cnt`` input
+gives the current cycle in the repeating schedule.
+
+.. _custom-operation-input-taps:
+
+Reading inputs at different pipeline stages
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The wrapper uses the same input depth for every port. You can read each input
+at any existing stage. For example, with two input stages, a sample
+arriving at port 0 in cycle ``t`` follows this path:
+
+* ``t``: ``p_0_in`` is the unregistered input.
+* ``t + 1``: ``p_0_in_reg_0`` holds the sample after one enabled clock edge.
+* ``t + 2``: ``p_0_in_reg_1`` and ``op_0`` both hold the sample.
+
+For port ``i`` and delay ``d`` from its arrival, use ``f"p_{i}_in"`` for
+``d == 0`` and ``f"p_{i}_in_reg_{d - 1}"`` for ``1 <= d <= input_stages``.
+With no input stages, ``op_0`` reads ``p_0_in`` directly.
+
+If input 1 arrives one cycle later than input 0, read ``op_0`` and
+``p_1_in_reg_0`` together at ``t + 2`` for the same operation. Reading an
+earlier stage does not retime controls or output registers.
+
+Placing registers inside the core
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+To move stages into the core, use ``pe_registers`` to specify the stages
+left **outside** it as ``(input_stages, output_stages)``. The PE entity name
+takes precedence over the operation type name. The hook receives the
+options, not a resolved register count. For uniform port timing, calculate
+the number of internal stages as follows:
+
+.. code-block:: python
+
+    latency = pe.processes[0].operation.latency
+    splits = kwargs.get("pe_registers", {})
+    split = splits.get(pe.entity_name, splits.get(pe.operation_type.type_name()))
+    internal_stages = 0 if split is None else latency - sum(split)
+
+The printer rejects a split that exceeds the latency and warns if the
+split accounts for fewer stages. In the latter case the hook must implement
+the remaining stages. The printer does not infer them from the VHDL.
+
+.. _custom-operation-control-timing:
+
+Aligning controls with data
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+For an operation starting at ``t`` with ``n`` wrapper input stages, dynamic
+controls arrive at ``t + n`` by default, alongside operands with input
+offset zero. They may change on the next enabled cycle. Static controls
+are always available.
+
+To change when a control arrives, set its ``control_cycle`` to an integer
+``k`` from zero through the operation latency. The control arrives at
+``t + k``, not ``t + n + k``. Include any input offset in ``k``. This option
+does not move the data or change the latency.
+
+For example, suppose you modify the selector hook to register both
+operands once before selecting. For a latency of three, leave one stage
+on each side of the core and request ``use_left`` at cycle two:
+
+.. code-block:: python
+
+    vhdl = printer.print_ProcessingElement(
+        pe,
+        pe_registers={pe.entity_name: (1, 1)},
+        control_cycle={pe.entity_name: {"use_left": 2}},
+    )
+
+* ``t``: the operands arrive at ``p_0_in`` and ``p_1_in``.
+* ``t + 1``: the wrapper presents ``op_0`` and ``op_1``. Without the override,
+  ``use_left`` would arrive here.
+* ``t + 2``: the selector reads the internally registered operands and the
+  matching ``use_left`` value.
+* ``t + 3``: the output register presents the result at ``p_0_out``.
+
+``pipeline_pe_control=True`` registers the control itself. The printer
+decodes it one cycle earlier, wrapping around the schedule if needed, so
+the control still reaches the core in the requested cycle.

@@ -222,11 +222,11 @@ def test_missing_builtin_generator_keeps_editable_pe():
 def test_custom_generator_dispatch(kind):
     class Custom(DontCare):
         @staticmethod
-        def _vhdl(pe, dt):
+        def _vhdl(pe, dt, **kwargs):
             return [], ("", "generic implementation")
 
         @staticmethod
-        def _vhdl_fixed_point_real(pe):
+        def _vhdl_fixed_point_real(pe, **kwargs):
             return [], ("", "specialized implementation")
 
     pe = make_pe([Custom(signal_type=kind)], latency=0)
@@ -245,17 +245,18 @@ def test_custom_operation_receives_print_kwargs(kind):
     class Custom(DontCare):
         @staticmethod
         def _vhdl(pe, dt, **kwargs):
-            return [], ("", f"-- {kwargs['custom_option']} {dt.type_str}")
+            return [], ("", f"-- generic {kwargs['custom_option']}")
 
         @staticmethod
         def _vhdl_fixed_point_real(pe, **kwargs):
-            return [], ("", f"-- {kwargs['custom_option']} fixed")
+            return [], ("", f"-- fixed {kwargs['custom_option']}")
 
     pe = make_pe([Custom(signal_type=kind)], latency=0)
     rtl = VhdlPrinter(dt=DataType(8)).print_ProcessingElement(
-        pe, custom_option="chosen"
+        pe, custom_option="chosen", unrelated=True
     )
-    assert "-- chosen " in rtl
+    expected = "fixed" if kind == SignalType.ALGORITHM else "generic"
+    assert f"-- {expected} chosen" in rtl
 
 
 def test_operation_helper_receives_print_kwargs():
