@@ -791,7 +791,7 @@ class DragButton(QPushButton):
         index = terminal.port.index
         incoming = isinstance(terminal.port, InputPort)
         # Keep the same corner clearance as a regular two-input operation.
-        side_length = self.width() if index == 2 else self.height()
+        side_length = self.width() if index >= 2 else self.height()
         gap = side_length / 2 - PORTHEIGHT
         rotation = 0
         if index == 0:
@@ -808,12 +808,15 @@ class DragButton(QPushButton):
                 self.height() / 2 + (gap if incoming else -gap),
             )
             direction = 1
-        else:
+        elif index == 2:
             x, y = (
                 self.width() / 2 + (-gap if incoming else gap),
                 self.height() + PORT_STUB,
             )
             direction, rotation = 1, 90
+        else:
+            x, y = self.width() / 2 + (gap if incoming else -gap), -PORT_STUB
+            direction, rotation = -1, 90
         if self.is_flipped():
             x = self.width() - x
             if rotation == 0:

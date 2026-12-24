@@ -2154,6 +2154,8 @@ def test_port_arrowheads_follow_signal_direction(qtbot, angle, flipped):
         "ParallelTwoportAdaptor",
         "SeriesThreeportAdaptor",
         "ReflectionFreeSeriesThreeportAdaptor",
+        "SeriesFourPortAdaptor",
+        "ParallelFourPortAdaptor",
     ],
 )
 @pytest.mark.parametrize("angle", [0, 90, 180, 270])
@@ -2172,17 +2174,17 @@ def test_adaptor_input_output_pairs(qtbot, adaptor_name, angle, flipped):
     for index in range(operation.input_count):
         incoming = button.port_list[index]
         outgoing = button.port_list[operation.input_count + index]
-        dx, dy = [(-1, 0), (1, 0), (0, 1)][index]
+        dx, dy = [(-1, 0), (1, 0), (0, 1), (0, -1)][index]
         if flipped:
             dx = -dx
         expected = [(dx, dy), (-dy, dx), (-dx, -dy), (dy, -dx)][angle // 90]
         assert incoming.scene_direction() == expected
         assert outgoing.scene_direction() == expected
         delta = incoming.anchor() - outgoing.anchor()
-        side_length = button.width() if index == 2 else button.height()
+        side_length = button.width() if index >= 2 else button.height()
         assert delta.manhattanLength() == pytest.approx(side_length - 2 * PORTHEIGHT)
         coordinates = (
-            [incoming.x(), outgoing.x()] if index == 2 else [incoming.y(), outgoing.y()]
+            [incoming.x(), outgoing.x()] if index >= 2 else [incoming.y(), outgoing.y()]
         )
         assert sorted(coordinates) == pytest.approx(
             [PORTHEIGHT, side_length - PORTHEIGHT]
@@ -2346,6 +2348,30 @@ def test_operation_glyph_remains_upright_when_box_rotates(qtbot, operation_name,
     )
 
 
+@pytest.mark.parametrize(
+    "adaptor_name", ["SeriesFourPortAdaptor", "ParallelFourPortAdaptor"]
+)
+def test_four_port_adaptor_properties(qtbot, adaptor_name):
+    import b_asic.wdf_operations as wdf
+
+    window = SFGMainWindow()
+    qtbot.addWidget(window)
+    adaptor = getattr(wdf, adaptor_name)()
+    window.add_operation(adaptor)
+    button = window._drag_buttons[adaptor]
+    button.show_properties_window()
+    dialog = button._properties_window
+    qtbot.addWidget(dialog)
+    for field in dialog._value_fields:
+        field.setText("0.75")
+    dialog.save_properties()
+    assert not dialog._value_error.isHidden()
+    assert adaptor.value == (0, 0, 0)
+    dialog._value_fields[1].setText("0.25")
+    dialog.save_properties()
+    assert adaptor.value == (0.75, 0.25, 0.75)
+
+
 def test_wdf_and_fft_operation_palettes(qtbot):
     from b_asic.fft_operations import R2Butterfly
     from b_asic.wdf_operations import SymmetricTwoportAdaptor
@@ -2360,6 +2386,8 @@ def test_wdf_and_fft_operation_palettes(qtbot):
         "ReflectionFreeSeriesThreeportAdaptor",
         "ParallelThreePortAdaptor",
         "ReflectionFreeParallelThreePortAdaptor",
+        "SeriesFourPortAdaptor",
+        "ParallelFourPortAdaptor",
     }
     wdf_list, fft_list = window._ui.wdf_operations_list, window._ui.fft_operations_list
 

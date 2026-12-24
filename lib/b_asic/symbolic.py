@@ -55,8 +55,8 @@ class SymbolicContext:
     ``coefficient(operation)`` resolves an original Constant,
     ConstantMultiplication, or WDF adaptor. For tuple-valued coefficients,
     ``coefficient(operation, index)`` selects an entry, identified with an
-    ``_0`` or ``_1`` suffix. Coefficients introduced by composite expansion
-    retain their numerical values. ``number(value)``
+    indexed suffix such as ``_0``, ``_1``, or ``_2``. Coefficients introduced by
+    composite expansion retain their numerical values. ``number(value)``
     preserves integers, rationals, floats, and complex values without automatic
     rationalization of floats.
     """
@@ -595,15 +595,7 @@ def _from_sfg(sfg: SFG, coefficients: CoefficientPolicy) -> SymbolicSFG:
     from b_asic.operation import Operation  # noqa: PLC0415
     from b_asic.sfg import SFG  # noqa: PLC0415
     from b_asic.special_operations import Delay, Input, Output  # noqa: PLC0415
-    from b_asic.wdf_operations import (  # noqa: PLC0415
-        ParallelThreePortAdaptor,
-        ParallelTwoportAdaptor,
-        ReflectionFreeParallelThreePortAdaptor,
-        ReflectionFreeSeriesThreeportAdaptor,
-        SeriesThreeportAdaptor,
-        SeriesTwoportAdaptor,
-        SymmetricTwoportAdaptor,
-    )
+    from b_asic.wdf_operations import _Adaptor  # noqa: PLC0415
 
     sympy = _sympy()
     from sympy.logic.boolalg import Boolean  # noqa: PLC0415
@@ -626,18 +618,7 @@ def _from_sfg(sfg: SFG, coefficients: CoefficientPolicy) -> SymbolicSFG:
                 delays.append(op)
                 continue
             if original and isinstance(
-                op,
-                (
-                    Constant,
-                    ConstantMultiplication,
-                    SymmetricTwoportAdaptor,
-                    SeriesTwoportAdaptor,
-                    ParallelTwoportAdaptor,
-                    ReflectionFreeSeriesThreeportAdaptor,
-                    ReflectionFreeParallelThreePortAdaptor,
-                    SeriesThreeportAdaptor,
-                    ParallelThreePortAdaptor,
-                ),
+                op, (Constant, ConstantMultiplication, _Adaptor)
             ):
                 coefficient_ids[op] = graph_id
             if isinstance(op, (Input, Output)) or not op.output_count:

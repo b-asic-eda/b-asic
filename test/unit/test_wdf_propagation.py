@@ -9,10 +9,12 @@ from b_asic.sfg import SFG
 from b_asic.special_operations import Input, Output
 from b_asic.utility_operations import DontCare, Sink
 from b_asic.wdf_operations import (
+    ParallelFourPortAdaptor,
     ParallelThreePortAdaptor,
     ParallelTwoportAdaptor,
     ReflectionFreeParallelThreePortAdaptor,
     ReflectionFreeSeriesThreeportAdaptor,
+    SeriesFourPortAdaptor,
     SeriesThreeportAdaptor,
     SeriesTwoportAdaptor,
     SymmetricTwoportAdaptor,
@@ -26,8 +28,10 @@ ADAPTORS = [
     (ReflectionFreeSeriesThreeportAdaptor, 0.25, 3),
     (ParallelThreePortAdaptor, (0.25, 1.25), 3),
     (ReflectionFreeParallelThreePortAdaptor, 0.25, 3),
+    (SeriesFourPortAdaptor, (0.25, 0.5, 0.875), 4),
+    (ParallelFourPortAdaptor, (0.25, 0.5, 0.875), 4),
 ]
-VALUES = [[2.5, -3.75, 5], [-3.75, 0, 1], [1 + 2j, 3 - 4j, -2 + 0.5j]]
+VALUES = [[2.5, -3.75, 5, 2], [-3.75, 0, 1, -3], [1 + 2j, 3 - 4j, -2 + 0.5j, 1j]]
 
 
 @pytest.mark.parametrize(("adaptor_type", "coefficient", "ports"), ADAPTORS)
@@ -59,11 +63,7 @@ def test_zero_inputs(adaptor_type, coefficient, ports):
                 assert simplified.evaluate_outputs(values[:ports]) == pytest.approx(
                     original.evaluate_outputs(values[:ports])
                 )
-            multiplier_bound = (
-                2
-                if adaptor_type in (SeriesThreeportAdaptor, ParallelThreePortAdaptor)
-                else 1
-            )
+            multiplier_bound = len(coefficient) if isinstance(coefficient, tuple) else 1
             assert (
                 len(simplified.find_by_type(ConstantMultiplication)) <= multiplier_bound
             )
@@ -160,6 +160,10 @@ def test_all_constants(adaptor_type, coefficient, ports, zero):
         (ParallelThreePortAdaptor, (2, 0), 3),
         (ReflectionFreeParallelThreePortAdaptor, 0, 3),
         (ReflectionFreeParallelThreePortAdaptor, 1, 3),
+        (SeriesFourPortAdaptor, (0, 0, 0), 4),
+        (SeriesFourPortAdaptor, (0, 0, 2), 4),
+        (ParallelFourPortAdaptor, (0, 0, 0), 4),
+        (ParallelFourPortAdaptor, (0, 0, 2), 4),
     ],
 )
 @pytest.mark.filterwarnings(

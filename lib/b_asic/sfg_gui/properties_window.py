@@ -31,7 +31,7 @@ class PropertiesWindow(QDialog):
         self._name_layout = QHBoxLayout()
         self._name_layout.setSpacing(50)
         self._name_label = QLabel("Name:")
-        self._edit_name = QLineEdit(self.operation.name or self.operation.type_name)
+        self._edit_name = QLineEdit(self.operation.name or self.operation.type_name())
         self._name_layout.addWidget(self._name_label)
         self._name_layout.addWidget(self._edit_name)
         self._latency_fields = {}
@@ -50,13 +50,17 @@ class PropertiesWindow(QDialog):
                 if hasattr(self.operation.operation, "value")
                 else self.operation.operation.initial_value
             )
-            self._edit_constant = QLineEdit(str(constant))
-
-            self._only_accept_float = QDoubleValidator()
-            self._edit_constant.setValidator(self._only_accept_float)
             self._constant_layout.addWidget(self._constant_value)
-            self._constant_layout.addWidget(self._edit_constant)
+            self._value_fields = []
+            for value in constant if isinstance(constant, tuple) else (constant,):
+                field = QLineEdit(str(value))
+                field.setValidator(QDoubleValidator(field))
+                self._value_fields.append(field)
+                self._constant_layout.addWidget(field)
             self._vertical_layout.addLayout(self._constant_layout)
+            self._value_error = QLabel()
+            self._value_error.hide()
+            self._vertical_layout.addWidget(self._value_error)
 
         self._show_name_layout = QHBoxLayout()
         self._check_show_name = QCheckBox("Show name?")
@@ -149,18 +153,25 @@ class PropertiesWindow(QDialog):
         self._window._logger.info(
             "Saving properties of operation: %s", self.operation.name
         )
+        op = self.operation.operation
+        if hasattr(self, "_value_fields"):
+            try:
+                values = tuple(
+                    float(field.text().replace(",", "."))
+                    for field in self._value_fields
+                )
+                if hasattr(op, "value"):
+                    op.value = values if isinstance(op.value, tuple) else values[0]
+                else:
+                    op.initial_value = values[0]
+            except ValueError as error:
+                self._value_error.setText(str(error))
+                self._value_error.show()
+                return
         name_changed = self.operation.operation.name != self._edit_name.text()
         self.operation.name = self._edit_name.text()
         self.operation.operation.name = self._edit_name.text()
         self.operation.label.setPlainText(self.operation.name)
-        if hasattr(self.operation.operation, "value"):
-            self.operation.operation.value = float(
-                self._edit_constant.text().replace(",", ".")
-            )
-        elif hasattr(self.operation.operation, "initial_value"):
-            self.operation.operation.initial_value = float(
-                self._edit_constant.text().replace(",", ".")
-            )
 
         if self._check_show_name.isChecked():
             self.operation.label.setOpacity(1)
