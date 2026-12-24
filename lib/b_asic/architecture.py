@@ -5,7 +5,7 @@ B-ASIC architecture classes.
 import math
 from abc import ABC, abstractmethod
 from collections import defaultdict
-from collections.abc import Iterable, Iterator
+from collections.abc import Hashable, Iterable, Iterator
 from dataclasses import dataclass
 from itertools import chain
 from typing import (
@@ -66,7 +66,7 @@ def _interconnect_dict() -> int:
 
 
 @dataclass
-class ControlTable:
+class ControlTable[Value: Hashable]:
     """
     Control table for PEs.
 
@@ -78,15 +78,15 @@ class ControlTable:
        The parameter name.
     wl : (int, int)
        Word length specification.
-    values : dict(int, int)
-        Dictionary with clock cycle and bit pattern.
+    values : dict
+        Mapping from scheduled start cycles to control values.
     is_signed : bool
         Whether the parameter is signed or unsigned.
     """
 
     name: str
     wl: tuple[int, int]
-    values: dict[int, int]
+    values: dict[int, Value]
     is_signed: bool
 
     @property
@@ -105,14 +105,19 @@ class ControlTable:
     def is_static(self) -> bool:
         return self.number_of_different_values <= 1
 
-    def get_static_value(self) -> int:
+    def get_static_value(self) -> Value:
+        """Return the single control value, raising ValueError if it varies."""
         if not self.is_static:
             raise ValueError("ControlTable is not static")
         return next(iter(self.values.values()))
 
+    def get_used_values(self) -> set[Value]:
+        """Return a new set of the distinct values used in scheduled cycles."""
+        return set(self.values.values())
+
     @property
     def number_of_different_values(self) -> int:
-        return len(set(self.values.values()))
+        return len(self.get_used_values())
 
 
 class HardwareBlock(ABC):

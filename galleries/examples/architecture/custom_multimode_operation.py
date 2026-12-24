@@ -64,7 +64,7 @@ class AudioSelector(AbstractOperation):
         return self._cast_to_data_type(sample, data_type)
 
     @staticmethod
-    def _vhdl(pe, dt):
+    def _vhdl(pe, dt, **kwargs):
         """Return output cast widths and the VHDL declarations and statements."""
         # Selection does not widen or round the operands. Drive the formatted
         # result directly and return an empty list of casts for the printer.
@@ -91,8 +91,10 @@ sfg  # noqa: B018 - Sphinx-Gallery displays the graph.
 # Generate one shared VHDL processing element
 # -------------------------------------------
 # Schedule left, right, and mute in successive cycles of a repeating period.
-# The printer calls the operation's ``_vhdl(pe, dt)`` hook for the datapath and
-# supplies the entity, schedule decoder, and one-cycle output register.
+# The printer calls ``_vhdl(pe, dt, **kwargs)`` for the combinational datapath.
+# It generates the ``channel`` control from the scheduled parameters and adds
+# the one output register required by ``latency=1``. The hook can ignore
+# printer options it does not use.
 
 processes = [OperatorProcess(cycle, op) for cycle, op in enumerate(selectors)]
 pe = ProcessingElement(

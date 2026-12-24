@@ -36,6 +36,22 @@ from b_asic.special_operations import Input, Output
 from b_asic.utility_operations import Sink
 
 
+@pytest.mark.parametrize("gains", [(0.5, 0.5), (0.5, -0.25, 0.5)])
+def test_control_table_used_values(gains):
+    processes = [
+        OperatorProcess(t, ConstantMultiplication(gain, latency=1, execution_time=1))
+        for t, gain in enumerate(gains)
+    ]
+    pe = ProcessingElement(ProcessCollection(processes, schedule_time=8))
+    entry = pe.control_table["value"]
+    used = entry.get_used_values()
+    assert used == set(gains)
+    assert entry.number_of_different_values == len(used)
+    assert entry.is_static == (len(used) == 1)
+    used.clear()
+    assert entry.get_used_values() == set(gains)
+
+
 @pytest.mark.parametrize(
     "operation_type", [Reciprocal, ReciprocalSquareRoot, SquareRoot, Absolute, Division]
 )
