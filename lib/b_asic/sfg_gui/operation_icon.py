@@ -17,7 +17,12 @@ _SOURCE_COLOR = "#17212b"
 def operation_svg_path(type_name: str) -> Path:
     """Resolve the vector artwork, including the fallback for custom types."""
     name = type_name.lower()
-    name = {"ser4p": "ser3p", "par4p": "par2p"}.get(name, name)
+    name = {
+        "ser4p": "ser3p",
+        "par3p": "par2p",
+        "par4p": "par2p",
+        "rfp3p": "par2p",
+    }.get(name, name)
     path = _ICON_DIRECTORY / f"{name}.svg"
     if not path.is_file():
         path = _ICON_DIRECTORY / "custom_operation.svg"
@@ -26,7 +31,7 @@ def operation_svg_path(type_name: str) -> Path:
 
 @lru_cache(maxsize=256)
 def _themed_svg(type_name: str, color: str) -> bytes:
-    source = operation_svg_path(type_name).read_text()
+    source = operation_svg_path(type_name).read_text(encoding="utf-8")
     return source.replace(_SOURCE_COLOR, color).encode()
 
 

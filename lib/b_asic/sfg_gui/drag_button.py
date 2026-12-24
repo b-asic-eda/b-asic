@@ -30,7 +30,7 @@ from b_asic.sfg_gui._preferences import GAP, GRID, MINBUTTONSIZE, PORT_STUB, POR
 from b_asic.sfg_gui.operation_icon import OperationSymbol, operation_icon
 from b_asic.sfg_gui.port_button import PortButton
 from b_asic.sfg_gui.properties_window import PropertiesWindow
-from b_asic.special_operations import Input, Output
+from b_asic.special_operations import Input, MemoryRead, MemoryWrite, Output
 from b_asic.types import TypeName
 from b_asic.utility_operations import DontCare, Sink
 from b_asic.wdf_operations import (
@@ -694,7 +694,12 @@ class DragButton(QPushButton):
             self._road_sign_body.setPen(QPen(current_theme().border, 2))
             self._road_sign_body.setBrush(current_theme().surface)
             self._road_sign_body.setAcceptedMouseButtons(Qt.NoButton)
-        else:
+
+        # Memory terminals retain the I/O outline but also show their R/W glyph.
+        if self._circular_body is None and (
+            self._road_sign_body is None
+            or isinstance(self.operation, (MemoryRead, MemoryWrite))
+        ):
             size = min(self.iconSize().width(), self.width() - 8, self.height() - 8)
             size -= size % 2
             self._symbol = OperationSymbol(
