@@ -69,7 +69,7 @@ def radix_2_dif_fft(points: int, mem: bool = False) -> SFG:
         for i, port in enumerate(ports)
     ]
 
-    return SFG(inputs=inputs, outputs=outputs)
+    return SFG(inputs=inputs, outputs=outputs, _take_ownership=True)
 
 
 def _construct_dif_fft_stage(

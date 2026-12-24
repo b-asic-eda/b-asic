@@ -1159,43 +1159,25 @@ class TestRadix2FFT:
         POINTS = 256
         sfg = radix_2_dif_fft(points=POINTS)
 
-        assert len(sfg.inputs) == POINTS
-        assert len(sfg.outputs) == POINTS
+        assert sfg.input_count == sfg.output_count == POINTS
 
         n = np.linspace(0, 2 * np.pi, POINTS)
         waveform = np.sin(n)
-        input_samples = [Constant(waveform[i]) for i in range(POINTS)]
-
-        sim = Simulation(sfg, input_samples)
-        sim.run_for(1)
-
-        exp_res = np.fft.fft(waveform)
-        res = sim.results
-        for i in range(POINTS):
-            a = res[f"out{i}"]
-            b = exp_res[i]
-            assert np.isclose(a, b)
+        np.testing.assert_allclose(
+            sfg.evaluate_outputs(waveform), np.fft.fft(waveform), atol=1e-12
+        )
 
     def test_512_points_multi_tone_input(self):
         POINTS = 512
         sfg = radix_2_dif_fft(points=POINTS)
 
-        assert len(sfg.inputs) == POINTS
-        assert len(sfg.outputs) == POINTS
+        assert sfg.input_count == sfg.output_count == POINTS
 
         n = np.linspace(0, 2 * np.pi, POINTS)
         waveform = np.sin(n) + np.sin(0.5 * n) + np.sin(0.1 * n)
-        input_samples = [Constant(waveform[i]) for i in range(POINTS)]
-
-        sim = Simulation(sfg, input_samples)
-        sim.run_for(1)
-
-        exp_res = np.fft.fft(waveform)
-        res = sim.results
-        for i in range(POINTS):
-            a = res[f"out{i}"]
-            b = exp_res[i]
-            assert np.isclose(a, b)
+        np.testing.assert_allclose(
+            sfg.evaluate_outputs(waveform), np.fft.fft(waveform), atol=1e-12
+        )
 
     def test_negative_number_of_points(self):
         POINTS = -8
