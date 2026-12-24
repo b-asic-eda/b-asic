@@ -102,7 +102,9 @@ def richards(
         adaptors.append(adaptor)
     Signal(source, adaptors[-1].input(1))
     output = Output(adaptors[0].output(0), name=Name("y"))
-    return SFG([input_op], [output], name=Name(name)).constant_propagation()
+    return SFG(
+        [input_op], [output], name=Name(name), _take_ownership=True
+    ).constant_propagation()
 
 
 def wdf_allpass(
@@ -186,6 +188,7 @@ def wdf_allpass(
         [input_op],
         [output],
         name=Name("WDF allpass section" if name is None else name),
+        _take_ownership=True,
     ).flatten()
 
 
@@ -282,5 +285,7 @@ def lattice_wdf(
             ConstantMultiplication(0.5, sig_a + sig_b, name="gain"), name=Name("y")
         )
 
-    sfg = SFG([input_op], [output], name=Name(name or "Lattice WDF"))
+    sfg = SFG(
+        [input_op], [output], name=Name(name or "Lattice WDF"), _take_ownership=True
+    )
     return sfg.flatten()

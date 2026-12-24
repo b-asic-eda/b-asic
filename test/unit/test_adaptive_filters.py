@@ -67,6 +67,18 @@ def test_adaptive_fir_custom_update():
     assert calls == [1]
 
 
+def test_adaptive_fir_custom_update_retains_independent_nodes():
+    retained = []
+
+    def hold(weights, samples, error, step_size):
+        retained.extend(weights)
+        return weights
+
+    graph = adaptive_fir(1, update_method=hold, initial_weights=[2])
+    assert retained[0].operation is not graph.find_by_type(Delay)[0]
+    assert Simulation(graph, [3, 0]).step() == [6, -6]
+
+
 @pytest.mark.parametrize("method", ["lms", "nlms"])
 def test_adaptive_fir_zero_step_and_initial_weights(method):
     graph = adaptive_fir(2, 0, update_method=method, initial_weights=[2, -1])

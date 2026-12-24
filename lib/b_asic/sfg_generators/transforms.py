@@ -67,4 +67,4 @@ def walsh_hadamard_transform(
         else Output(port, name=f"X[{i}]")
         for i, port in enumerate(ports)
     ]
-    return SFG(inputs=inputs, outputs=outputs)
+    return SFG(inputs=inputs, outputs=outputs, _take_ownership=True)

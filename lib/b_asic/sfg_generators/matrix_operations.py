@@ -110,7 +110,7 @@ def matrix_multiplication(
     inputs = [elem for row in A for elem in row] + [elem for row in B for elem in row]
     outputs = C
 
-    return SFG(inputs, outputs, name=name)
+    return SFG(inputs, outputs, name=name, _take_ownership=True)
 
 
 def strassen_matrix_multiplication(
@@ -300,4 +300,5 @@ def strassen_matrix_multiplication(
         inputs,
         outputs,
         name="Strassen matrix-multiplication" if name is None else name,
+        _take_ownership=True,
     )

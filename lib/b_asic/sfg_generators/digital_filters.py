@@ -160,7 +160,9 @@ def cic(
             ).output(0)
     if name is None:
         name = "CIC decimator" if mode == "decimation" else "CIC interpolator"
-    return SFG([input_op], [Output(source, name="y")], name=Name(name))
+    return SFG(
+        [input_op], [Output(source, name="y")], name=Name(name), _take_ownership=True
+    )
 
 
 def fir(
@@ -305,7 +307,7 @@ def fir(
                 prev_delay = Delay(prev_delay)
         output <<= prev_add
 
-    return SFG([input_op], [output], name=Name(name))
+    return SFG([input_op], [output], name=Name(name), _take_ownership=True)
 
 
 def direct_form_1_iir(
@@ -394,7 +396,7 @@ def direct_form_1_iir(
 
     tmp_add.input(1).connect(op_a)
 
-    return SFG([input_op], [output], name=Name(name))
+    return SFG([input_op], [output], name=Name(name), _take_ownership=True)
 
 
 def direct_form_2_iir(
@@ -493,4 +495,4 @@ def direct_form_2_iir(
         add = Addition(mul, right_muls[-1], **add_properties)
     output = Output(name="y")
     output <<= add
-    return SFG([input_op], [output], name=Name(name))
+    return SFG([input_op], [output], name=Name(name), _take_ownership=True)
