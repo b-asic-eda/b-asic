@@ -43,12 +43,13 @@ with graph IDs as a fallback, and ``"graph_id"`` uses qualified graph IDs.
 Integers and rational values remain exact; floats are not rationalized.
 Constant, ConstantMultiplication, and WDF adaptors participate. Two-port and
 reflection-free three-port adaptors use one shared coefficient. General
-three-port adaptors use two independent coefficients with ``_0`` and ``_1``
-appended to the operation name or qualified graph ID, for example ``k_0`` and
-``k_1`` or ``ser3p0_0`` and ``ser3p0_1``. Dependent coefficients such as ``1-k``,
-``2-k``, and ``2-k_0-k_1`` are derived from those same symbols. Equal numerical
-values do not imply shared parameters. Duplicate names and names conflicting
-with input/state symbols are disambiguated.
+three- and four-port adaptors use two and three independent coefficients,
+respectively. Their names and qualified graph IDs have zero-based suffixes,
+for example ``k_0``, ``k_1``, and ``k_2`` for a four-port adaptor named ``k``.
+The dependent coefficient is derived from the same symbols, in this case
+``2-k_0-k_1-k_2``. Equal numerical values do not imply shared parameters.
+Duplicate names and names conflicting with input/state symbols are
+disambiguated.
 
 A mapping selects individual coefficients using their qualified graph IDs:
 
@@ -56,7 +57,7 @@ A mapping selects individual coefficients using their qualified graph IDs:
 
     model = graph.to_sympy(coefficients={"cmul0": sp.Symbol("gain")})
 
-For general three-port adaptors, mappings use the suffixed IDs, for example
+For general three- and four-port adaptors, mappings use the suffixed IDs, for example
 ``{"ser3p0_0": sp.Symbol("alpha"), "ser3p0_1": sp.Symbol("beta")}``.
 
 Unspecified coefficients keep their numbers. An explicit mapping can share

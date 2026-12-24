@@ -4617,8 +4617,9 @@ class SFG(AbstractOperation):
             Resolve Constant, ConstantMultiplication, and WDF adaptor
             values numerically, by name (falling back to graph ID), or by
             qualified graph ID. Two-port and reflection-free three-port
-            adaptors use one coefficient. General three-port adaptors use
-            two, with ``_0`` and ``_1`` appended to their names and IDs.
+            adaptors use one coefficient. General three- and four-port
+            adaptors use two and three coefficients, respectively, with
+            zero-based suffixes (``_0``, ``_1``, ...) on their names and IDs.
             Dependent coefficients are derived from these same symbols.
             A mapping from qualified graph IDs to SymPy expressions selects
             individual coefficients; unspecified coefficients remain numerical.

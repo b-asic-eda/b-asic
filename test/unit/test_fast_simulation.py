@@ -191,6 +191,8 @@ def _unexpected_python_evaluation(*args, **kwargs):
         (ba.ParallelTwoportAdaptor, {"value": 1.25}),
         (ba.SeriesThreeportAdaptor, {"value": (0.25, 1.25)}),
         (ba.ParallelThreePortAdaptor, {"value": (0.25, 1.25)}),
+        (ba.SeriesFourPortAdaptor, {"value": (0.25, 0.5, 0.875)}),
+        (ba.ParallelFourPortAdaptor, {"value": (0.25, 0.5, 0.875)}),
         (ba.ReflectionFreeSeriesThreeportAdaptor, {"value": 0.75}),
         (ba.ReflectionFreeParallelThreePortAdaptor, {"value": 0.75}),
     ],

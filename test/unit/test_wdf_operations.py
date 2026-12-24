@@ -1,10 +1,12 @@
 import pytest
 
 from b_asic.wdf_operations import (
+    ParallelFourPortAdaptor,
     ParallelThreePortAdaptor,
     ParallelTwoportAdaptor,
     ReflectionFreeParallelThreePortAdaptor,
     ReflectionFreeSeriesThreeportAdaptor,
+    SeriesFourPortAdaptor,
     SeriesThreeportAdaptor,
     SeriesTwoportAdaptor,
     SymmetricTwoportAdaptor,
@@ -288,3 +290,53 @@ class TestReflectionFreeParallelThreePortAdaptor:
 def test_reflection_free_invalid_output_index(adaptor_type, index):
     with pytest.raises(IndexError, match="Output index out of range"):
         adaptor_type().inputs_required_for_output(index)
+
+
+@pytest.mark.parametrize(
+    "adaptor_type", [SeriesFourPortAdaptor, ParallelFourPortAdaptor]
+)
+class TestFourPortAdaptors:
+    @pytest.mark.parametrize("inputs", [(2, -3, 5, 7), (1j, 1 - 2j, 3, -4 + 0.5j)])
+    @pytest.mark.parametrize(
+        "coefficients", [(0.25, 0.5, 0.875), (0, 0, 0), (2, 0, 0), (0, 1, 1)]
+    )
+    def test_scattering(self, adaptor_type, inputs, coefficients):
+        adaptor = adaptor_type(coefficients)
+        weights = (*coefficients, 2 - sum(coefficients))
+        if adaptor_type is SeriesFourPortAdaptor:
+            expected = [
+                x - k * sum(inputs) for k, x in zip(weights, inputs, strict=True)
+            ]
+        else:
+            total = sum(k * x for k, x in zip(weights, inputs, strict=True))
+            expected = [total - x for x in inputs]
+        assert adaptor.evaluate_outputs(inputs) == pytest.approx(expected)
+        assert adaptor.value == coefficients
+        assert adaptor.input_count == adaptor.output_count == 4
+        assert adaptor.is_linear
+        adaptor.swap_io()
+        assert adaptor.evaluate_outputs(inputs[::-1]) == pytest.approx(expected[::-1])
+
+    def test_reflection_free_port(self, adaptor_type):
+        adaptor = adaptor_type((0.25, 1, 0.5))
+        expected = -14 if adaptor_type is SeriesFourPortAdaptor else 4.75
+        for incident in (0, 3, -1 + 2j):
+            assert adaptor.evaluate_output(1, [2, incident, 5, 7]) == expected
+
+    @pytest.mark.parametrize(
+        ("coefficients", "message"),
+        [
+            ((0, 0), "exactly three values"),
+            ((0, 0, 0, 0), "exactly three values"),
+            ((-1, 1, 0), "each value"),
+            ((0, 0, 3), "each value"),
+            ((1, 0.5, 1), "sum of values"),
+        ],
+    )
+    def test_invalid_coefficients(self, adaptor_type, coefficients, message):
+        with pytest.raises(ValueError, match=message):
+            adaptor_type(coefficients)
+        adaptor = adaptor_type()
+        with pytest.raises(ValueError, match=message):
+            adaptor.value = coefficients
+        assert adaptor.value == (0, 0, 0)

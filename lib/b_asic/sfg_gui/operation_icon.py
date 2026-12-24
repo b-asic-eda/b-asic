@@ -16,7 +16,9 @@ _SOURCE_COLOR = "#17212b"
 
 def operation_svg_path(type_name: str) -> Path:
     """Resolve the vector artwork, including the fallback for custom types."""
-    path = _ICON_DIRECTORY / f"{type_name.lower()}.svg"
+    name = type_name.lower()
+    name = {"ser4p": "ser3p", "par4p": "par2p"}.get(name, name)
+    path = _ICON_DIRECTORY / f"{name}.svg"
     if not path.is_file():
         path = _ICON_DIRECTORY / "custom_operation.svg"
     return path

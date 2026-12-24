@@ -748,3 +748,152 @@ class ReflectionFreeParallelThreePortAdaptor(_Adaptor):
         if output_index == 1:
             return (0, 2)
         return super().inputs_required_for_output(output_index)
+
+
+class _FourPortAdaptor(_Adaptor):
+    """Four-port adaptor with three independent coefficients."""
+
+    is_linear = True
+    is_swappable = True
+
+    def __init__(
+        self,
+        value: tuple[Num, Num, Num] = (0, 0, 0),
+        in0: SignalSourceProvider | None = None,
+        in1: SignalSourceProvider | None = None,
+        in2: SignalSourceProvider | None = None,
+        in3: SignalSourceProvider | None = None,
+        name: Name = Name(""),
+        latency: int | None = None,
+        latency_offsets: dict[str, int] | None = None,
+        execution_time: int | None = None,
+    ):
+        super().__init__(
+            input_count=4,
+            output_count=4,
+            name=Name(name),
+            input_sources=[in0, in1, in2, in3],
+            latency=latency,
+            latency_offsets=latency_offsets,
+            execution_time=execution_time,
+        )
+        self.value = value
+
+    @property
+    def value(self) -> tuple[Num, Num, Num]:
+        """Return the coefficients of ports 0, 1, and 2."""
+        return self.param("value")
+
+    @value.setter
+    def value(self, value: tuple[Num, Num, Num]) -> None:
+        if len(value) != 3:
+            raise ValueError("exactly three values must be supplied")
+        if not all(0 <= v <= 2 for v in value):
+            raise ValueError("each value must be between 0 and 2 (inclusive)")
+        if sum(value) > 2:
+            raise ValueError("sum of values must be between 0 and 2 (inclusive)")
+        self.set_param("value", tuple(value))
+
+    def _symbolic_weights(self, context):
+        values = [context.coefficient(self, i) for i in range(3)]
+        return (*values, 2 - sum(values))
+
+    def swap_io(self, force: bool = False) -> None:
+        """Reverse the port pairs and their corresponding coefficients."""
+        _, v1, v2 = self.value
+        self.value = (2 - sum(self.value), v2, v1)
+        for ports in (self._input_ports, self._output_ports):
+            ports.reverse()
+            for index, port in enumerate(ports):
+                port._index = index
+
+
+class SeriesFourPortAdaptor(_FourPortAdaptor):
+    r"""
+    Wave digital filter series four-port adaptor.
+
+    The three coefficients must be nonnegative and sum to at most 2.
+    Port 3 is the dependent port. A coefficient of 1 makes the corresponding
+    port reflection-free, e.g. port 1 for ``value=(0.25, 1, 0.5)``.
+
+    .. math::
+
+        s & = x_0 + x_1 + x_2 + x_3\\
+        y_0 & = x_0 - \text{value}_0 s\\
+        y_1 & = x_1 - \text{value}_1 s\\
+        y_2 & = x_2 - \text{value}_2 s\\
+        y_3 & = x_3 - (2 - \text{value}_0 - \text{value}_1 - \text{value}_2) s
+    """
+
+    @classmethod
+    def type_name(cls) -> TypeName:
+        return TypeName("ser4p")
+
+    def _sympy(self, inputs, output_index, context):
+        weight = self._symbolic_weights(context)[output_index]
+        return inputs[output_index] - weight * sum(inputs)
+
+    def evaluate(self, a, b, c, d, data_type=None):
+        v0, v1, v2 = self.value
+        total = (a + b) + (c + d)
+        y0 = a - v0 * total
+        y1 = b - v1 * total
+        y2 = c - v2 * total
+        return y0, y1, y2, -((y0 + y1) + (y2 + total))
+
+    def _arithmetic_outputs(self, inputs, zeros, unused):
+        a, b, c, d = inputs
+        total = Addition(Addition(a, b), Addition(c, d))
+        v0, v1, v2 = self.value
+        y0 = Subtraction(a, _scale(v0, total))
+        y1 = Subtraction(b, _scale(v1, total))
+        y2 = Subtraction(c, _scale(v2, total))
+        # Do not keep discarded outputs alive just to compute the dependent port.
+        if unused:
+            y3 = Subtraction(d, _scale(2 - sum(self.value), total))
+        else:
+            y3 = Negation(Addition(Addition(y0, y1), Addition(y2, total)))
+        return [y0, y1, y2, y3]
+
+
+class ParallelFourPortAdaptor(_FourPortAdaptor):
+    r"""
+    Wave digital filter parallel four-port adaptor.
+
+    The three coefficients must be nonnegative and sum to at most 2.
+    Port 3 is the dependent port. A coefficient of 1 makes the corresponding
+    port reflection-free, e.g. port 1 for ``value=(0.25, 1, 0.5)``.
+
+    .. math::
+
+        s & = \text{value}_0 x_0 + \text{value}_1 x_1 + \text{value}_2 x_2
+              + (2 - \text{value}_0 - \text{value}_1 - \text{value}_2) x_3\\
+        y_0 & = s - x_0\\
+        y_1 & = s - x_1\\
+        y_2 & = s - x_2\\
+        y_3 & = s - x_3
+    """
+
+    @classmethod
+    def type_name(cls) -> TypeName:
+        return TypeName("par4p")
+
+    def _sympy(self, inputs, output_index, context):
+        values = self._symbolic_weights(context)
+        total = sum(v * x for v, x in zip(values, inputs, strict=True))
+        return total - inputs[output_index]
+
+    def evaluate(self, a, b, c, d, data_type=None):
+        v0, v1, v2 = self.value
+        d0, d1, d2 = d - a, d - b, d - c
+        y3 = (d - v0 * d0) - (v1 * d1 + v2 * d2)
+        return y3 + d0, y3 + d1, y3 + d2, y3
+
+    def _arithmetic_outputs(self, inputs, zeros, unused):
+        a, b, c, d = inputs
+        v0, v1, v2 = self.value
+        d0, d1, d2 = Subtraction(d, a), Subtraction(d, b), Subtraction(d, c)
+        y3 = Subtraction(
+            Subtraction(d, _scale(v0, d0)), Addition(_scale(v1, d1), _scale(v2, d2))
+        )
+        return [Addition(y3, d0), Addition(y3, d1), Addition(y3, d2), y3]

@@ -20,6 +20,7 @@ namespace asic {
 	X(c2r) X(r2c) X(rot) X(r2bfly) X(r2difbfly) X(r2ditbfly) X(r2tfbfly) \
 	X(r4bfly) X(r3win) X(r5win) X(r7win) \
 	X(sym2p) X(ser2p) X(par2p) X(rfs3p) X(rfp3p) X(ser3p) X(par3p) \
+	X(ser4p) X(par4p) \
 	X(in) X(out) X(read) X(write) X(t) X(sfg) X(probe) X(sink) X(dontcare)
 
 enum class operation_type : std::uint8_t {

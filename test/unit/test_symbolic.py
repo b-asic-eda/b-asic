@@ -53,10 +53,12 @@ from b_asic.special_operations import Delay, Expansion, Input, Output
 from b_asic.symbolic import StatefulSymbolicSFG, SymbolicSFG
 from b_asic.utility_operations import ComplexToReal, DontCare, RealToComplex
 from b_asic.wdf_operations import (
+    ParallelFourPortAdaptor,
     ParallelThreePortAdaptor,
     ParallelTwoportAdaptor,
     ReflectionFreeParallelThreePortAdaptor,
     ReflectionFreeSeriesThreeportAdaptor,
+    SeriesFourPortAdaptor,
     SeriesThreeportAdaptor,
     SeriesTwoportAdaptor,
     SymmetricTwoportAdaptor,
@@ -72,6 +74,8 @@ WDF_ADAPTOR_CASES = [
     (ReflectionFreeParallelThreePortAdaptor, Fraction(1, 4)),
     (SeriesThreeportAdaptor, (Fraction(1, 4), Fraction(1, 2))),
     (ParallelThreePortAdaptor, (Fraction(1, 4), Fraction(1, 2))),
+    (SeriesFourPortAdaptor, (Fraction(1, 4), Fraction(1, 2), Fraction(7, 8))),
+    (ParallelFourPortAdaptor, (Fraction(1, 4), Fraction(1, 2), Fraction(7, 8))),
 ]
 
 
@@ -85,7 +89,7 @@ def test_wdf_adaptor_coefficient_policies(adaptor_type, stored_value, policy):
     graph = SFG(inputs, [Output(port) for port in adaptor.outputs])
     graph_id = graph.find_by_type(adaptor_type)[0].graph_id
     stored = stored_value if isinstance(stored_value, tuple) else (stored_value,)
-    suffixes = ["_0", "_1"] if len(stored) == 2 else [""]
+    suffixes = [f"_{i}" for i in range(len(stored))] if len(stored) > 1 else [""]
     keys = [f"{graph_id}{suffix}" for suffix in suffixes]
     k = sp.Symbol("custom_k")
     if policy == "mapping":
@@ -109,7 +113,9 @@ def test_wdf_adaptor_coefficient_policies(adaptor_type, stored_value, policy):
     assert model.parameters == dict(zip(keys, coefficients, strict=True))
     assert model.parameter_values == (values if policy in ("name", "graph_id") else {})
     k0 = coefficients[0]
-    k1 = coefficients[1] if len(coefficients) == 2 else 0
+    weights = sp.Matrix([*coefficients, 2 - sum(coefficients)])
+    size = adaptor.output_count
+    series = sp.eye(len(weights)) - weights * sp.ones(1, len(weights))
     expected = {
         SymmetricTwoportAdaptor: sp.Matrix([[-k0, 1 + k0], [1 - k0, k0]]),
         SeriesTwoportAdaptor: sp.Matrix([[1 - k0, -k0], [k0 - 2, k0 - 1]]),
@@ -120,29 +126,18 @@ def test_wdf_adaptor_coefficient_policies(adaptor_type, stored_value, policy):
         ReflectionFreeParallelThreePortAdaptor: sp.Matrix(
             [[k0 - 1, 1, 1 - k0], [k0, 0, 1 - k0], [k0, 1, -k0]]
         ),
-        SeriesThreeportAdaptor: sp.Matrix(
-            [
-                [1 - k0, -k0, -k0],
-                [-k1, 1 - k1, -k1],
-                [k0 + k1 - 2, k0 + k1 - 2, k0 + k1 - 1],
-            ]
-        ),
-        ParallelThreePortAdaptor: sp.Matrix(
-            [
-                [k0 - 1, k1, 2 - k0 - k1],
-                [k0, k1 - 1, 2 - k0 - k1],
-                [k0, k1, 1 - k0 - k1],
-            ]
-        ),
+        SeriesThreeportAdaptor: series,
+        ParallelThreePortAdaptor: -series.T,
+        SeriesFourPortAdaptor: series,
+        ParallelFourPortAdaptor: -series.T,
     }[adaptor_type]
-    size = adaptor.output_count
     assert (model.to_tf() - expected).applyfunc(sp.simplify) == sp.zeros(size, size)
     assert (model.outputs - expected * model.inputs).applyfunc(sp.simplify) == sp.zeros(
         size, 1
     )
     numeric = model.to_ss().to_numeric(values)
     np.testing.assert_allclose(numeric.D, np.array(expected.subs(values), dtype=float))
-    for samples in ((2, -3, 4), (-1 + 2j, 3 - 4j, -2 - 3j), (0, 0, 0)):
+    for samples in ((2, -3, 4, 5), (-1 + 2j, 3 - 4j, -2 - 3j, 1j), (0, 0, 0, 0)):
         samples = samples[:size]
         substitutions = {**values, **dict(zip(model.inputs, samples, strict=True))}
         result = np.array(model.outputs.subs(substitutions), dtype=complex).ravel()
@@ -156,17 +151,19 @@ def test_wdf_adaptor_coefficient_policies(adaptor_type, stored_value, policy):
 def test_wdf_coefficients_stay_symbolic_at_special_values(
     adaptor_type, stored_value, special_value
 ):
-    is_pair = isinstance(stored_value, tuple)
-    value = (special_value, special_value) if is_pair else special_value
+    value = special_value
+    if isinstance(stored_value, tuple):
+        value = (special_value, special_value, *([0] * (len(stored_value) - 2)))
     adaptor = adaptor_type(value, name="k")
     inputs = [Input() for _ in adaptor.inputs]
     for port, source in zip(adaptor.inputs, inputs, strict=True):
         port.connect(source)
     graph = SFG(inputs, [Output(port) for port in adaptor.outputs])
     model = graph.to_sympy(coefficients="name")
-    symbols = sp.symbols("k_0 k_1") if is_pair else (sp.Symbol("k"),)
+    stored = value if isinstance(value, tuple) else (value,)
+    symbols = sp.symbols(f"k_0:{len(stored)}") if len(stored) > 1 else (sp.Symbol("k"),)
     assert set(symbols) <= model.free_symbols
-    assert model.parameter_values == dict.fromkeys(symbols, special_value)
+    assert model.parameter_values == dict(zip(symbols, stored, strict=True))
     assert len(model.parameters) == len(symbols)
     numeric = graph.to_sympy(coefficients="value")
     assert (model.outputs.subs(model.parameter_values) - numeric.outputs).applyfunc(
@@ -188,7 +185,11 @@ def test_nested_wdf_adaptor_preserves_coefficient_identity(adaptor_type, stored_
     prefix = graph.find_by_type(SFG)[0].graph_id
     graph_id = f"{prefix}.{inner.find_by_type(adaptor_type)[0].graph_id}"
     stored = stored_value if isinstance(stored_value, tuple) else (stored_value,)
-    keys = [f"{graph_id}_0", f"{graph_id}_1"] if len(stored) == 2 else [graph_id]
+    keys = (
+        [f"{graph_id}_{i}" for i in range(len(stored))]
+        if len(stored) > 1
+        else [graph_id]
+    )
     assert model.parameters == {key: sp.Symbol(key) for key in keys}
     assert model.parameter_values == {
         sp.Symbol(key): sp.sympify(value)
@@ -218,7 +219,9 @@ def test_wdf_feedback_retains_symbolic_state_space_and_transfer(
     model = graph.to_sympy(coefficients="name")
     assert isinstance(model, StatefulSymbolicSFG)
     symbols = (
-        sp.symbols("k_0 k_1") if isinstance(stored_value, tuple) else (sp.Symbol("k"),)
+        sp.symbols(f"k_0:{len(stored_value)}")
+        if isinstance(stored_value, tuple)
+        else (sp.Symbol("k"),)
     )
     assert set(symbols) <= model.free_symbols
     assert set(symbols) <= model.to_tf().free_symbols

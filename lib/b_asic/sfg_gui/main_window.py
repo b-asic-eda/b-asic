@@ -952,7 +952,7 @@ class SFGMainWindow(QMainWindow):
                 button_width = button_height = round(MINBUTTONSIZE * 0.75)
             elif isinstance(op, b_asic.wdf_operations._Adaptor):
                 button_height = ADAPTOR_LONG_SIDE
-                if op.input_count == 3:
+                if op.input_count >= 3:
                     button_width = ADAPTOR_LONG_SIDE
             attr_button.setFixedSize(button_width, button_height)
             attr_button.refresh_theme()

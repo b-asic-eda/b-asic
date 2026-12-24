@@ -352,6 +352,22 @@ std::optional<native_operation> compile_native_operation(nb::handle op, std::siz
 			auto const y2 = x[2] - values[0] * difference0 - values[1] * difference1;
 			return std::array<number, 3>{y2 + difference0, y2 + difference1, y2}[output];
 		};
+	} else if (type == operation_type::ser4p || type == operation_type::par4p) {
+		auto const values = nb::cast<std::array<number, 3>>(op.attr("value"));
+		evaluate = [=](auto x) {
+			if (type == operation_type::ser4p) {
+				auto const s = (x[0] + x[1]) + (x[2] + x[3]);
+				auto const y0 = x[0] - values[0] * s;
+				auto const y1 = x[1] - values[1] * s;
+				auto const y2 = x[2] - values[2] * s;
+				return std::array<number, 4>{y0, y1, y2, -((y0 + y1) + (y2 + s))}[output];
+			}
+			auto const d0 = x[3] - x[0];
+			auto const d1 = x[3] - x[1];
+			auto const d2 = x[3] - x[2];
+			auto const y3 = (x[3] - values[0] * d0) - (values[1] * d1 + values[2] * d2);
+			return std::array<number, 4>{y3 + d0, y3 + d1, y3 + d2, y3}[output];
+		};
 	} else {
 		return std::nullopt;
 	}
