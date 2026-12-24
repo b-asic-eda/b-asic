@@ -42,8 +42,7 @@ from b_asic.llvm._vectors import _lane_type, _map_lanes, _reduction, _scalar_sym
 from b_asic.signal_type import SignalType
 
 if TYPE_CHECKING:
-    from llvmlite.binding import ValueRef
-
+    from b_asic.llvm._ir import _Instruction, _Value
     from b_asic.llvm._lowering import _Builder
 
 _INTRINSICS = {
@@ -105,7 +104,7 @@ def _supported_type(typ):
     return _is_value_type(str(typ))
 
 
-def _comparison_predicate(inst: "ValueRef") -> str:
+def _comparison_predicate(inst: "_Instruction") -> str:
     """Read the predicate after any LLVM floating-point fast-math flags."""
     match = re.search(
         r"\b[fi]cmp\s+(?:samesign\s+)?(?:(?:fast|reassoc|nnan|ninf|nsz|arcp|contract|afn)\s+)*(\w+)",
@@ -141,9 +140,7 @@ class _Validation:
         if value in self.routes:
             return self.routes[value]
         if str(value.type) == "i1" and value.value_kind.name == "constant_int":
-            return Constant(
-                bool(value.get_constant_value()), signal_type=SignalType.BOOLEAN
-            )
+            return Constant(bool(value.constant), signal_type=SignalType.BOOLEAN)
         if value.is_constant and value.value_kind.name not in {
             "constant_fp",
             "constant_int",
@@ -186,7 +183,7 @@ class _Validation:
 
 
 type _Lower = Callable[["_Builder"], object]
-type _Prepare = Callable[[_Validation, "ValueRef", list["ValueRef"]], _Lower]
+type _Prepare = Callable[[_Validation, "_Instruction", tuple["_Value", ...]], _Lower]
 
 
 @dataclass(frozen=True, slots=True)
@@ -282,10 +279,11 @@ def _cast(check, inst, args):
 def _assignment(check, inst, args):
     if not all(_supported_type(arg.type) for arg in args):
         raise ValueError("Unsupported aggregate or vector element type")
-    check.routes[inst] = _route(inst, args, check.placeholder)
+    route = _route(inst, args)
+    check.routes[inst] = route(check.placeholder)
     if check.routes[inst] is None:
         raise ValueError("Extraction of an undefined element")
-    return lambda graph: _route(inst, args, graph.source)
+    return lambda graph: route(graph.source)
 
 
 def _load(check, inst, args):
@@ -350,7 +348,7 @@ def _return(check, inst, args):
 
     def lower(graph):
         value = graph.source(args[0]) if args else None
-        graph.returns.append((graph.path, value, graph.memory.current.copy()))
+        graph.returns.append((graph.path, value))
 
     return lower
 
@@ -435,10 +433,10 @@ def _prepare_instructions(blocks, memory):
     issue_instructions = {}
     steps = {block: [] for block in blocks}
     for block in blocks:
-        for inst in block.instructions:
+        for inst in memory.ir.instructions[block]:
             start = len(check.issues)
             try:
-                operands = list(inst.operands)
+                operands = inst.operands
                 memory.check_local_uses(inst, operands)
                 handler = INSTRUCTIONS.get(inst.opcode)
                 if handler is None:

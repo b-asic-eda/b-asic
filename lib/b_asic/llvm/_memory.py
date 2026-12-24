@@ -13,12 +13,12 @@ import numpy.typing as npt
 
 from b_asic.core_operations import Constant
 from b_asic.llvm._assignments import _composite, _leaves, _map_type
+from b_asic.llvm._state import _Flow, _State
 from b_asic.signal_type import SignalType
 from b_asic.special_operations import Delay, Input, MemoryRead, MemoryWrite, Output
 
 if TYPE_CHECKING:
-    from llvmlite.binding import ValueRef
-
+    from b_asic.llvm._ir import _IR, _Instruction, _Value
     from b_asic.port import SignalSourceProvider
 
 
@@ -178,7 +178,7 @@ _GLOBAL_HEADER = re.compile(
 def _memory_intrinsic(inst):
     if inst.opcode != "call":
         return None
-    callee = list(inst.operands)[-1]
+    callee = inst.operands[-1]
     if callee.value_kind.name != "function":
         return None
     match = re.fullmatch(r"llvm\.(memcpy|memset)\.p0(?:\.p0)?\.i\d+", callee.name)
@@ -188,7 +188,7 @@ def _memory_intrinsic(inst):
 def _lifetime_intrinsic(inst):
     if inst.opcode != "call":
         return None
-    callee = list(inst.operands)[-1]
+    callee = inst.operands[-1]
     if callee.value_kind.name == "function":
         match = re.fullmatch(r"llvm\.lifetime\.(start|end)\.p0", callee.name)
         if match:
@@ -203,9 +203,9 @@ def _access_type(typ, layout):
     """Return the scalar type and width of a contiguous load/store."""
     if typ.type_kind.name == "vector":
         return str(next(iter(typ.elements))), typ.element_count
-    if typ.is_array:
+    if typ.type_kind.name == "array":
         count = 1
-        while typ.is_array:
+        while typ.type_kind.name == "array":
             count *= typ.element_count
             typ = next(iter(typ.elements))
         if typ.type_kind.name == "vector":
@@ -230,9 +230,9 @@ class _Access:
     fill: float | int | None = None
 
 
-def _signed_index(value: "ValueRef") -> int:
+def _signed_index(value: "_Value") -> int:
     """Sign-extend LLVM indices at their declared width, not a host word width."""
-    number = value.get_constant_value()
+    number = value.constant
     width = int(str(value.type)[1:])
     return number - (1 << width) if number & (1 << (width - 1)) else number
 
@@ -267,6 +267,62 @@ def _shape(type_text: str, layout: str) -> tuple[list[int], str]:
     return dimensions, type_text
 
 
+@dataclass(frozen=True, slots=True)
+class _GEP:
+    """Layout-dependent address arithmetic, independent of configured bounds."""
+
+    element: str
+    shape: tuple[int, ...]
+    displacement: int | None
+    global_token: str | None
+
+
+def _decode_gep(value, *, layout):
+    """Decode instruction and folded global GEPs once per normalized function."""
+    token = None
+    if value.value_kind.name == "constant_expr":
+        # llvmlite only exposes the text of folded constant expressions.
+        match = re.fullmatch(
+            r"ptr getelementptr(?:\s+(?:inbounds|nuw|nusw))*\s*\(([^,]+), ptr "
+            r'(@(?:"(?:[^"\\]|\\.)*"|[-a-zA-Z$._0-9]+)), (.*)\)',
+            str(value),
+        )
+        if not match:
+            raise _UnresolvedAddress(
+                f"Unconfigured or unsupported array pointer: {value}."
+            )
+        token = match[2]
+        parts = [re.fullmatch(r"i\d+ (-?\d+)", part) for part in match[3].split(", ")]
+        if not all(parts):
+            raise _UnresolvedAddress("Array addresses must be compile-time constants.")
+        indices = tuple(int(part[1]) for part in parts)
+    else:
+        match = re.search(
+            r"getelementptr(?:\s+(?:inbounds|nuw|nusw))*\s+([^,]+),", str(value)
+        )
+        if not match:
+            raise _UnsupportedMemory("Unsupported GEP source type or flags.")
+        indices = tuple(
+            _signed_index(index) if index.value_kind.name == "constant_int" else None
+            for index in value.operands[1:]
+        )
+    source = match[1]
+    dimensions, element = _shape(source, layout)
+    shape = tuple(dimensions) if source.startswith("[") else ()
+    if None in indices:
+        # Keep the source type for inference even if the offset is dynamic.
+        return _GEP(element, shape, None, token)
+    if not indices or len(indices) > len(dimensions) + 1:
+        raise _UnsupportedMemory("Unsupported GEP indexing depth.")
+    if source.startswith("<") and indices[0]:
+        # Stepping between vectors skips ABI padding; indexing a lane does not.
+        dimensions[0] = _vector_stride(source, element, layout)
+    displacement = sum(
+        index * math.prod(dimensions[level:]) for level, index in enumerate(indices)
+    )
+    return _GEP(element, shape, displacement, token)
+
+
 @dataclass(frozen=True)
 class _Local:
     """A fixed-size, invocation-local object, never an array interface."""
@@ -290,7 +346,7 @@ class _Local:
 def _allocation(inst, layout):
     # Opaque pointer results don't expose the allocated type via ValueRef.
     match = re.match(r"\s*(%.*) = alloca ([^,]+)", str(inst))
-    count = next(iter(inst.operands))
+    count = inst.operands[0]
     if not match or str(inst.type) != "ptr":
         raise _UnsupportedMemory("Unsupported local allocation or address space.")
     if count.value_kind.name != "constant_int" or _signed_index(count) <= 0:
@@ -298,13 +354,13 @@ def _allocation(inst, layout):
             "Local allocation size must be a positive compile-time constant."
         )
     shape, element = _shape(match[2], layout)
-    if count.get_constant_value() != 1:
+    if count.constant != 1:
         if (
             match[2].startswith("<")
             and _vector_stride(match[2], element, layout) != shape[0]
         ):
             raise _UnsupportedMemory("Arrays of padded vectors are unsupported.")
-        shape.insert(0, count.get_constant_value())
+        shape.insert(0, count.constant)
     if not all(shape):
         raise _UnsupportedMemory("Local allocation dimensions must be positive.")
     return match[1], _Local(tuple(shape), element)
@@ -315,8 +371,7 @@ class _ArrayContext:
 
     def __init__(
         self,
-        function: "ValueRef",
-        globals_: Sequence["ValueRef"],
+        ir: "_IR",
         arrays: Mapping[str, LLVMArray],
         issues: list[str],
         *,
@@ -325,18 +380,19 @@ class _ArrayContext:
         self.arrays = arrays
         self.locals: dict[str, _Local] = {}
         self.storage: dict[str, LLVMArray | _Local] = dict(arrays)
-        self.lifetimes: dict[ValueRef, tuple[str, str]] = {}
+        self.lifetimes: dict[_Value, tuple[str, str]] = {}
         self.invalid_local = False
         self.unresolved_locals: set[str] = set()
-        self.layout = function.module.data_layout
+        self.ir = ir
+        self.layout = ir.layout
         self.issues = issues
-        self.arguments = list(function.arguments)
+        self.arguments = ir.arguments
         self.argument_names = {
             arg: name
             for index, arg in enumerate(self.arguments)
             if (name := arg.name or f"arg{index}") not in bound
         }
-        self.globals = {"@" + value.name: value for value in globals_}
+        self.globals = {"@" + value.name: value for value in ir.globals}
         known = set(self.argument_names.values()) | set(self.globals)
         for name, array in arrays.items():
             if name not in known:
@@ -345,7 +401,7 @@ class _ArrayContext:
                 )
             if not isinstance(array, LLVMArray):
                 raise TypeError(f"Array {name!r} must be an LLVMArray.")
-        self.pointers: dict[ValueRef, tuple[str, int]] = {}
+        self.pointers: dict[_Value, tuple[str, int]] = {}
         self.global_tokens: dict[str, str] = {}
         for arg, name in self.argument_names.items():
             if name in arrays:
@@ -355,7 +411,7 @@ class _ArrayContext:
                     )
                 else:
                     self.pointers[arg] = (name, 0)
-                attributes = b" ".join(arg.attributes).decode()
+                attributes = b" ".join(arg.ref.attributes).decode()
                 if re.search(
                     r"\b(?:byval|sret|inalloca|preallocated|byref)\b", attributes
                 ):
@@ -371,7 +427,9 @@ class _ArrayContext:
                     raise _UnsupportedMemory(
                         "Only default-address-space array globals are supported."
                     )
-                dimensions, element = _shape(str(value.global_value_type), self.layout)
+                dimensions, element = _shape(
+                    str(value.ref.global_value_type), self.layout
+                )
                 if element != array.element_type or math.prod(dimensions) != array.size:
                     raise _UnsupportedMemory(
                         f"Global {name} does not match its configured size/type."
@@ -386,9 +444,10 @@ class _ArrayContext:
             token = _GLOBAL_HEADER.match(str(value))
             if token:
                 self.global_tokens[token[1]] = name
-        self.accesses: dict[ValueRef, _Access] = {}
+        self.accesses: dict[_Value, _Access] = {}
         self.written: set[tuple[str, int]] = set()
-        self.current: dict[tuple[str, int], SignalSourceProvider] = {}
+        self.current = _State()
+        self.local_writes: dict[str, list[_Address]] = {}
         self.delays: dict[tuple[str, int], Delay] = {}
         self.constants: dict[_Address, Constant] = {}
         self.array_inputs: dict[tuple[str, int], Input] = {}
@@ -397,21 +456,13 @@ class _ArrayContext:
         """Use logical coordinates for labels, never for pointer arithmetic."""
         return name + "".join(f"[{i}]" for i in self.storage[name].coordinates(index))
 
-    def _gep(
-        self, base: tuple[str, int], type_text: str, indices: Sequence[int]
-    ) -> tuple[str, int]:
+    def _gep(self, base: _Address, gep: _GEP) -> _Address:
         name, offset = base
-        dimensions, element = _shape(type_text, self.layout)
+        element, displacement = gep.element, gep.displacement
+        if displacement is None:
+            raise _UnresolvedAddress("Array addresses must be compile-time constants.")
         if element not in {self.storage[name].element_type, "i8"}:
             raise _UnsupportedMemory("GEP changes the configured array element type.")
-        if not indices or len(indices) > len(dimensions) + 1:
-            raise _UnsupportedMemory("Unsupported GEP indexing depth.")
-        if type_text.startswith("<") and indices[0]:
-            # Stepping between vectors skips ABI padding; indexing a lane does not.
-            dimensions[0] = _vector_stride(type_text, element, self.layout)
-        displacement = sum(
-            index * math.prod(dimensions[level:]) for level, index in enumerate(indices)
-        )
         if element == "i8":
             width = _WIDTHS[self.storage[name].element_type]
             if displacement % width:
@@ -431,26 +482,15 @@ class _ArrayContext:
             )
         return name, offset
 
-    def _pointer(self, value: "ValueRef") -> tuple[str, int]:
+    def _pointer(self, value: "_Value") -> tuple[str, int]:
         if value in self.pointers:
             return self.pointers[value]
-        # LLVM folds GEPs of globals into constant expressions. llvmlite exposes
-        # their text, but not their operands. Accept only this narrow grammar.
         if value.value_kind.name == "constant_expr":
-            match = re.fullmatch(
-                r"ptr getelementptr(?:\s+(?:inbounds|nuw|nusw))*\s*\(([^,]+), ptr "
-                r'(@(?:"(?:[^"\\]|\\.)*"|[-a-zA-Z$._0-9]+)), (.*)\)',
-                str(value),
-            )
-            if match and match[2] in self.global_tokens:
-                parts = match[3].split(", ")
-                indices = [re.fullmatch(r"i\d+ (-?\d+)", part) for part in parts]
-                if all(indices):
-                    return self._gep(
-                        (self.global_tokens[match[2]], 0),
-                        match[1],
-                        [int(index[1]) for index in indices],
-                    )
+            gep = self.ir.gep(value)
+            if gep.global_token in self.global_tokens:
+                address = self._gep((self.global_tokens[gep.global_token], 0), gep)
+                self.pointers[value] = address
+                return address
         raise _UnresolvedAddress(f"Unconfigured or unsupported array pointer: {value}.")
 
     def _range(self, pointer, count, *, write=False):
@@ -470,11 +510,11 @@ class _ArrayContext:
                 "Memory intrinsic operand bundles are unsupported."
             )
         dst, src, length, volatile, _ = operands
-        if volatile.value_kind.name != "constant_int" or volatile.get_constant_value():
+        if volatile.value_kind.name != "constant_int" or volatile.constant:
             raise _UnsupportedMemory("Volatile memory intrinsics are unsupported.")
         if length.value_kind.name != "constant_int":
             raise _UnsupportedMemory("Memory length must be a compile-time constant.")
-        size = length.get_constant_value()
+        size = length.constant
         if not size:
             return _Access()
         element = self.storage[self._pointer(dst)[0]].element_type
@@ -486,7 +526,7 @@ class _ArrayContext:
         if _memory_intrinsic(inst) == "memset":
             if src.value_kind.name != "constant_int":
                 raise _UnsupportedMemory("memset requires a constant fill byte.")
-            pattern = bytes([src.get_constant_value()]) * width
+            pattern = bytes([src.constant]) * width
             if element == "i1":
                 fill = bool(pattern[0] & 1)
             elif element.startswith("i"):
@@ -501,16 +541,16 @@ class _ArrayContext:
             raise _UnsupportedMemory("Overlapping memcpy ranges are unsupported.")
         return _Access(reads, writes)
 
-    def plan(self, inst: "ValueRef") -> None:
+    def plan(self, inst: "_Instruction") -> None:
         """Record a validated static allocation, address or access."""
-        operands = list(inst.operands)
+        operands = inst.operands
         if inst.opcode == "alloca":
             if operands[0].value_kind.name == "argument" or (
                 operands[0].value_kind.name == "constant_int"
                 and _signed_index(operands[0]) <= 0
             ):
                 self.invalid_local = True
-            name, local = _allocation(inst, self.layout)
+            name, local = self.ir.allocation(inst)
             if name in self.storage:
                 raise _UnsupportedMemory(f"Ambiguous local storage name {name}.")
             self.locals[name] = self.storage[name] = local
@@ -537,22 +577,8 @@ class _ArrayContext:
             self.written.update(access.writes)
             return
         if inst.opcode == "getelementptr":
-            indices = operands[1:]
-            if any(index.value_kind.name != "constant_int" for index in indices):
-                # An induction variable stored on the stack may itself need
-                # promotion before its indexing loop can be unrolled.
-                raise _UnresolvedAddress(
-                    "Array addresses must be compile-time constants."
-                )
-            match = re.search(
-                r"getelementptr(?:\s+(?:inbounds|nuw|nusw))*\s+([^,]+),", str(inst)
-            )
-            if not match:
-                raise _UnsupportedMemory("Unsupported GEP source type or flags.")
             self.pointers[inst] = self._gep(
-                self._pointer(operands[0]),
-                match[1],
-                [_signed_index(index) for index in indices],
+                self._pointer(operands[0]), self.ir.gep(inst)
             )
             return
         if re.search(r"\b(?:load|store)\s+(?:atomic|volatile)\b", str(inst)):
@@ -563,17 +589,13 @@ class _ArrayContext:
         pointer = operands[1] if store else operands[0]
         name, _ = self._pointer(pointer)
         array = self.storage[name]
-        value_type, count = _access_type(
-            operands[0].type if store else inst.type, self.layout
-        )
+        typ = operands[0].type if store else inst.type
+        value_type, count = self.ir.access_type(typ)
         if value_type != array.element_type:
             raise _UnsupportedMemory(
                 f"Access type {value_type} does not match {name}'s {array.element_type} elements."
             )
-        if (
-            value_type == "i1"
-            and (operands[0].type if store else inst.type).type_kind.name == "vector"
-        ):
+        if value_type == "i1" and typ.type_kind.name == "vector":
             raise _UnsupportedMemory("Packed boolean vector accesses are unsupported.")
         addresses = self._range(pointer, count, write=store)
         if store:
@@ -608,53 +630,60 @@ class _ArrayContext:
     def reset_local(self, inst):
         """Discard signals at a lifetime boundary."""
         name, _ = self.lifetimes[inst]
-        self.current = {
-            key: value for key, value in self.current.items() if key[0] != name
-        }
+        for address in self.local_writes[name]:
+            self.current.changes[address] = None
 
     def validate_paths(
         self,
-        blocks: Sequence["ValueRef"],
-        successors: Mapping["ValueRef", Sequence["ValueRef"]],
-        issue_instructions: dict[int, "ValueRef"],
+        blocks: Sequence["_Value"],
+        issue_instructions: dict[int, "_Value"],
     ) -> None:
         """Prove reads and required outputs are initialized on every CFG path."""
-        predecessors = {block: [] for block in blocks}
-        for block, targets in successors.items():
-            for target in targets:
-                predecessors[target].append(block)
-        initialized = {}
-        live = {}
-        initially_live = self.locals.keys() - {
+        predecessors = self.ir.predecessors
+        if not self.locals and not any(
+            array.role == "output" for array in self.arrays.values()
+        ):
+            return
+        required = {a for a in self.written if self.storage[a[0]].role == "output"}
+        self.local_writes = {name: [] for name, _ in self.lifetimes.values()}
+        for address in self.written:
+            if address[0] in self.local_writes:
+                self.local_writes[address[0]].append(address)
+        flow = _Flow(self.ir)
+        # Track only locals with explicit lifetime boundaries. Ordinary
+        # allocations are always live and need no per-block set copies.
+        inactive = {}
+        initially_inactive = frozenset(
             name for name, event in self.lifetimes.values() if event == "start"
-        }
-        exits = []
+        )
+
+        def definite(_, values):
+            return all(values)
+
         for block in blocks:
             # A back edge means that this form still needs loop unrolling.
             # Do not mistake its unknown predecessor state for a missing store.
-            if any(pred not in initialized for pred in predecessors[block]):
+            if any(pred not in inactive for pred in predecessors[block]):
                 continue
-            incoming = [initialized[pred] for pred in predecessors[block]]
-            written = set.intersection(*incoming) if incoming else set()
-            lifetimes = [live[pred] for pred in predecessors[block]]
-            active = (
-                set.intersection(*lifetimes) if lifetimes else initially_live.copy()
-            )
-            for inst in block.instructions:
+            written = flow.enter(block, predecessors[block], definite)
+            lifetimes = [inactive[pred] for pred in predecessors[block]]
+            expired = frozenset.union(*lifetimes) if lifetimes else initially_inactive
+            for inst in self.ir.instructions[block]:
                 if inst in self.lifetimes:
                     name, event = self.lifetimes[inst]
-                    written = {address for address in written if address[0] != name}
-                    if event == "start":
-                        active.add(name)
-                    else:
-                        active.discard(name)
+                    for address in self.local_writes[name]:
+                        written.changes[address] = None
+                    expired = expired - {name} if event == "start" else expired | {name}
                     continue
                 if inst not in self.accesses:
                     continue
                 access = self.accesses[inst]
                 # Each side of a transfer addresses a single contiguous object.
-                touched = {side[0][0] for side in (access.reads, access.writes) if side}
-                outside = (touched & self.locals.keys()) - active
+                outside = {
+                    side[0][0]
+                    for side in (access.reads, access.writes)
+                    if side and side[0][0] in expired
+                }
                 for name in sorted(outside):
                     self.invalid_local = True
                     issue_instructions[len(self.issues)] = inst
@@ -665,7 +694,7 @@ class _ArrayContext:
                     if address[0] in outside or address[0] in self.unresolved_locals:
                         continue
                     role = self.storage[address[0]].role
-                    if role in {"local", "output"} and address not in written:
+                    if role in {"local", "output"} and not written.get(address):
                         if role == "local":
                             self.invalid_local = True
                         issue_instructions[len(self.issues)] = inst
@@ -674,18 +703,15 @@ class _ArrayContext:
                             f"{kind} {self.element_name(*address)} is read before it is "
                             "written on every incoming path."
                         )
-                written.update(access.writes)
-            initialized[block] = written
-            live[block] = active
-            if list(block.instructions)[-1].opcode == "ret":
-                exits.append(written)
-        required = {
-            address
-            for address in self.written
-            if self.storage[address[0]].role == "output"
-        }
+                for address in access.writes:
+                    if self.storage[address[0]].role in {"local", "output"}:
+                        written.changes[address] = True
+            inactive[block] = expired
+        if not required or len(inactive) != len(blocks):
+            return
+        final = flow.exit(definite)
         for address in sorted(required):
-            if any(address not in written for written in exits):
+            if not final.get(address):
                 self.issues.append(
                     f"Output array {self.element_name(*address)} is not written on every "
                     "return path; use an inout array to preserve its input value."
@@ -693,7 +719,7 @@ class _ArrayContext:
 
     def create_inputs(
         self,
-    ) -> tuple[list[Input], dict["ValueRef", "SignalSourceProvider"]]:
+    ) -> tuple[list[Input], dict["_Value", "SignalSourceProvider"]]:
         """Keep argument ordering, followed by global arrays in name order."""
         inputs = []
         values = {}
@@ -746,8 +772,9 @@ class _ArrayContext:
 
     def _read(self, address: _Address) -> "SignalSourceProvider":
         """Forward stores, otherwise read the element's original source."""
-        if address in self.current:
-            return self.current[address]
+        value = self.current.get(address)
+        if value is not None:
+            return value
         name, index = address
         array = self.arrays[name]
         if array.role == "constant":
@@ -781,14 +808,15 @@ class _ArrayContext:
         else:
             values = _leaves(value)
         for address, item in zip(access.writes, values, strict=True):
-            self.current[address] = item
+            self.current.changes[address] = item
             if self.storage[address[0]].role == "state":
                 self._delay(address)
 
     def outputs(self) -> list[Output]:
         """Commit state simultaneously and expose final output-array writes."""
         for address, delay in self.delays.items():
-            delay.input(0).connect(self.current.get(address, delay))
+            value = self.current.get(address)
+            delay.input(0).connect(delay if value is None else value)
         names = [name for name in self.argument_names.values() if name in self.arrays]
         names.extend(sorted(self.globals.keys() & self.arrays.keys()))
         outputs = []
@@ -797,7 +825,8 @@ class _ArrayContext:
             if array.role not in {"output", "inout"}:
                 continue
             for index in sorted(index for key, index in self.written if key == name):
-                value = self.current[name, index]
+                value = self.current.get((name, index))
+                assert value is not None
                 label = self.element_name(name, index)
                 outputs.append(
                     MemoryWrite(

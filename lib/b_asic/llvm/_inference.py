@@ -1,15 +1,12 @@
 """Conservative defaults for LLVM array interfaces and persistent state."""
 
 import math
-import re
 from dataclasses import replace
 
 from b_asic.llvm._assignments import _fields, _float_value, _leaves, _typed_literal
 from b_asic.llvm._memory import (
     _GLOBAL_HEADER,
     LLVMArray,
-    _access_type,
-    _allocation,
     _ArrayContext,
     _memory_intrinsic,
     _shape,
@@ -26,7 +23,7 @@ def _global_initial_values(value):
     # Ignore trailing attributes such as alignment, but not nested commas.
     initializer = next(_fields(text[match.end() :]))
     try:
-        values = _typed_literal(value.global_value_type, initializer, _float_value)
+        values = _typed_literal(value.ref.global_value_type, initializer, _float_value)
     except ValueError as exc:
         raise _UnsupportedMemory("Unsupported global initializer.") from exc
     initial = tuple(_leaves(values))
@@ -50,13 +47,13 @@ def _pointer_shape(size, hints):
     return shape if blocks == 1 else (blocks, *shape)
 
 
-def _infer_arrays(function, globals_, instructions, explicit, issues, *, infer_arrays):
+def _infer_arrays(ir, instructions, explicit, issues, *, infer_arrays):
     """Resolve defined constants and optionally infer array I/O and state."""
-    arguments = list(function.arguments)
-    layout = function.module.data_layout
+    arguments = ir.arguments
+    layout = ir.layout
     names = {arg: arg.name or f"arg{index}" for index, arg in enumerate(arguments)}
     origins = {arg: name for arg, name in names.items() if str(arg.type) == "ptr"}
-    globals_by_name = {"@" + value.name: value for value in globals_}
+    globals_by_name = {"@" + value.name: value for value in ir.globals}
     origins.update({value: name for name, value in globals_by_name.items()})
     tokens = {}
     immutable = set()
@@ -71,10 +68,10 @@ def _infer_arrays(function, globals_, instructions, explicit, issues, *, infer_a
             tokens[token[1]] = name
             if token[2] == "constant":
                 immutable.add(name)
-        if not infer_arrays and (name not in immutable or value.is_declaration):
+        if not infer_arrays and (name not in immutable or value.ref.is_declaration):
             continue
         try:
-            dimensions, element = _shape(str(value.global_value_type), layout)
+            dimensions, element = _shape(str(value.ref.global_value_type), layout)
             if element in {"float", "double"} and math.prod(dimensions) > 0:
                 candidates[name] = LLVMArray(
                     "inout", shape=dimensions or (1,), element_type=element
@@ -88,14 +85,10 @@ def _infer_arrays(function, globals_, instructions, explicit, issues, *, infer_a
         if pointer in origins:
             return origins[pointer]
         if pointer.value_kind.name == "constant_expr":
-            return next(
-                (
-                    name
-                    for token, name in tokens.items()
-                    if re.search(re.escape(token) + r"(?=[,\s)])", str(pointer))
-                ),
-                None,
-            )
+            try:
+                return tokens.get(ir.gep(pointer).global_token)
+            except _UnsupportedMemory:
+                return None
         return None
 
     types = {
@@ -106,24 +99,16 @@ def _infer_arrays(function, globals_, instructions, explicit, issues, *, infer_a
     copies = []
     shapes = {}
 
-    def record_shape(name, pointer, type_text):
-        # A type indexing the base pointer describes a block of storage.
+    def record_shape(name, pointer, dimensions, element):
         # A GEP on a derived pointer may instead describe an unrelated slice.
-        dimensions, element = _shape(type_text, layout)
-        if (
-            pointer in names
-            and type_text.startswith("[")
-            and element != "i8"
-            and all(dimensions)
-        ):
+        if pointer in names and dimensions and element != "i8" and all(dimensions):
             shapes.setdefault(name, set()).add(tuple(dimensions))
-        return element
 
     for inst in instructions:
-        operands = list(inst.operands)
+        operands = inst.operands
         if inst.opcode == "alloca":
             try:
-                name, local = _allocation(inst, layout)
+                name, local = ir.allocation(inst)
             except _UnsupportedMemory:
                 continue
             origins[inst] = name
@@ -132,32 +117,29 @@ def _infer_arrays(function, globals_, instructions, explicit, issues, *, infer_a
             name = origin(operands[0])
             if name is not None:
                 origins[inst] = name
-                match = re.search(
-                    r"getelementptr(?:\s+(?:inbounds|nuw|nusw))*\s+([^,]+),", str(inst)
-                )
-                if match:
-                    try:
-                        element = record_shape(name, operands[0], match[1])
-                    except _UnsupportedMemory:
-                        continue
-                    if element != "i8":
-                        types.setdefault(name, set()).add(element)
+                try:
+                    gep = ir.gep(inst)
+                except _UnsupportedMemory:
+                    continue
+                record_shape(name, operands[0], gep.shape, gep.element)
+                if gep.element != "i8":
+                    types.setdefault(name, set()).add(gep.element)
         elif inst.opcode in {"load", "store"}:
             pointer = operands[0] if inst.opcode == "load" else operands[1]
             name = origin(pointer)
             if name is not None:
                 typ = inst.type if inst.opcode == "load" else operands[0].type
-                element, _ = _access_type(typ, layout)
+                element, _ = ir.access_type(typ)
                 types.setdefault(name, set()).add(element)
-                if typ.is_array and element in {"float", "double"}:
-                    record_shape(name, pointer, str(typ))
+                if typ.type_kind.name == "array" and element in {"float", "double"}:
+                    record_shape(name, pointer, *_shape(str(typ), layout))
         elif _memory_intrinsic(inst) == "memcpy":
             dst, src = origin(operands[0]), origin(operands[1])
             if (
                 dst
                 and src
                 and operands[2].value_kind.name == "constant_int"
-                and operands[2].get_constant_value()
+                and operands[2].constant
             ):
                 copies.append((dst, src))
     for name, array in explicit.items():
@@ -188,7 +170,7 @@ def _infer_arrays(function, globals_, instructions, explicit, issues, *, infer_a
             "inout", array.size, element_type=array.element_type
         )
 
-    probe = _ArrayContext(function, globals_, candidates, [])
+    probe = _ArrayContext(ir, candidates, [])
     accesses = {}
     for inst in instructions:
         if inst.opcode not in {
@@ -223,7 +205,7 @@ def _infer_arrays(function, globals_, instructions, explicit, issues, *, infer_a
             continue
         candidate = candidates[name]
         global_value = globals_by_name.get(name)
-        if global_value is not None and not global_value.is_declaration:
+        if global_value is not None and not global_value.ref.is_declaration:
             role = "constant" if name in immutable else "state"
             try:
                 initial = _global_initial_values(global_value)
