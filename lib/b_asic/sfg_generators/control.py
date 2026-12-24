@@ -174,6 +174,7 @@ def pid_controller(
         [reference, measurement],
         [Output(command, name="u", real_valued=True)],
         name="PID controller" if name is None else name,
+        _take_ownership=True,
     )
 
 
@@ -349,6 +350,7 @@ def lead_lag_controller(
         [error],
         [Output(result, name="u", real_valued=True)],
         name="Lead-lag controller" if name is None else name,
+        _take_ownership=True,
     )
 
 
@@ -559,4 +561,4 @@ class _ControlInterface:
             for group, values in groups
             for i, value in enumerate(values)
         ]
-        return SFG(self.inputs, outputs, name=name)
+        return SFG(self.inputs, outputs, name=name, _take_ownership=True)

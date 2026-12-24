@@ -185,7 +185,7 @@ def _sorting_network(size: int, pairs: Iterable[tuple[int, int]]) -> SFG:
             comparator = Comparator(ports[low], ports[high])
             ports[low], ports[high] = comparator.outputs
     outputs = [Output(port, name=f"y[{i}]") for i, port in enumerate(ports[:size])]
-    return SFG(inputs=inputs, outputs=outputs)
+    return SFG(inputs=inputs, outputs=outputs, _take_ownership=True)
 
 
 def _bitonic_pairs(width: int) -> Iterator[tuple[int, int]]:

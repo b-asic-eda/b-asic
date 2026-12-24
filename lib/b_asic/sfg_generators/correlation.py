@@ -128,4 +128,4 @@ def _graph(
         else Output(value, name=f"r[{first_lag + i}]")
         for i, value in enumerate(values)
     ]
-    return SFG(inputs=inputs, outputs=outputs)
+    return SFG(inputs=inputs, outputs=outputs, _take_ownership=True)

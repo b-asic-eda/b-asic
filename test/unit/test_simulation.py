@@ -459,6 +459,32 @@ class TestTopologicalEvaluation:
         assert simulation.run_for(3) == [1]
         assert len(calls) == 1
 
+    def test_setup_copies_graph_once_and_isolates_evaluation(self, monkeypatch):
+        from b_asic import ConstantMultiplication
+
+        source = Input()
+        graph = SFG(source, Output(ConstantMultiplication(2, source)))
+        copies = []
+        copy_graph = SFG.__call__
+
+        def counted_copy(self, *args, **kwargs):
+            copies.append(self)
+            return copy_graph(self, *args, **kwargs)
+
+        monkeypatch.setattr(SFG, "__call__", counted_copy)
+        simulation = Simulation(graph, [[3, 4]])
+        graph.find_by_type(ConstantMultiplication)[0].value = 10
+        assert simulation.step() == [6]
+        assert copies == [graph]
+        assert graph.input_operations[0].value == 0
+
+        exposed = simulation.sfg
+        assert exposed.input_operations[0].value == 3
+        exposed.find_by_type(ConstantMultiplication)[0].value = 20
+        assert simulation.step() == [8]
+        assert simulation.sfg is exposed
+        assert exposed.input_operations[0].value == 4
+
     def test_binds_builtin_scalar_calls(self, monkeypatch):
         from b_asic import MAD, Addition, Negation
         from b_asic.operation import AbstractOperation
@@ -530,6 +556,26 @@ class TestTopologicalEvaluation:
         assert simulation.run() == [6]
         np.testing.assert_array_equal(simulation.results["out0"], [3, 4, 6])
         np.testing.assert_array_equal(simulation.results["sfg0.t0"], [3, 4, 6])
+
+    def test_nested_passthrough_aliases(self):
+        from b_asic import Delay
+
+        source = Input()
+        passthrough = SFG(source, Output(source))
+        outer = Input()
+        chain = passthrough(passthrough(outer))
+        graph = SFG(outer, [Output(chain + 1), Output(Delay(chain))])
+        simulation = Simulation(graph, [[3, 4]])
+        assert simulation.run() == [5, 3]
+        for key in ("sfg0", "sfg0.in0", "sfg1", "sfg1.in0"):
+            np.testing.assert_array_equal(simulation.results[key], [3, 4])
+
+    def test_interface_only_feedback(self):
+        source = Input()
+        passthrough = SFG(source, Output(source))
+        passthrough <<= passthrough
+        with pytest.raises(RuntimeError, match="Direct feedback loop"):
+            Simulation(SFG([], Output(passthrough)))
 
     def test_nested_delay_states_are_independent(self):
         from b_asic import SFG, Delay, Input, Output

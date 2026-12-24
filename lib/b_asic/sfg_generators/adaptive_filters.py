@@ -167,4 +167,6 @@ def adaptive_fir(
         [x, desired],
         [Output(filtered, name="y"), Output(error, name="e")],
         name="Adaptive FIR filter" if name is None else name,
+        # A custom update can supply or retain operations outside this graph.
+        _take_ownership=not callable(update_method),
     )

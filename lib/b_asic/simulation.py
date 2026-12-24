@@ -338,6 +338,7 @@ class Simulation:
 
         # Copy the SFG to make sure it's not modified from the outside.
         self._sfg = sfg()
+        self._public_sfg: SFG | None = None
         self._saved_periods = 0
         self._delays = {}
         self._iteration = 0
@@ -425,8 +426,8 @@ class Simulation:
     ) -> tuple[
         list[_EvaluationStep], dict[ResultKey, ResultKey], dict[ResultKey, ResultKey]
     ]:
-        """Order individual outputs by their required inputs on the flattened SFG."""
-        graph = self._sfg()
+        """Order individual outputs, resolving nested interfaces by result key."""
+        graph = self._sfg
         resolved = graph.validate_signal_types()
         self._boolean_inputs = (
             [
@@ -454,7 +455,6 @@ class Simulation:
             current_graph, prefix = graphs.pop()
             for op in current_graph.operations:
                 key_base = prefix + op.graph_id
-                operations.append((op, key_base))
                 for port in op.outputs:
                     if resolved[port] is SignalType.INTEGER:
                         integer_keys.add(op.key(port.index, key_base))
@@ -478,27 +478,45 @@ class Simulation:
                         aliases[op.key(index, key_base)] = source_key(
                             output.input(0), inner_prefix
                         )
+                elif op.output_count and key_base not in aliases:
+                    # Nested input operations are aliases, not evaluation steps.
+                    operations.append((op, prefix, key_base))
 
         for output in graph.output_operations:
             aliases[output.graph_id] = source_key(output.input(0), "")
 
-        # Keep hierarchical IDs unique when flattening removes SFG interfaces.
-        for op, key_base in operations:
-            op.graph_id = key_base
-        self._evaluation_sfg = graph.flatten()
+        # Bypass interface chains in the plan instead of copying and rewiring
+        # the graph. Keep the aliases themselves for hierarchical traces.
+        for key, source in aliases.items():
+            if source not in aliases:
+                continue
+            visited = {key}
+            while source in aliases:
+                if source in visited:
+                    raise RuntimeError("Direct feedback loop through SFG interfaces.")
+                visited.add(source)
+                source = aliases[source]
+            for alias in visited:
+                aliases[alias] = source
+
+        def dependency_key(port: InputPort, prefix: str) -> ResultKey:
+            key = source_key(port, prefix)
+            return aliases.get(key, key)
+
         steps_by_key = {}
+        delay_updates = {}
         sorter = TopologicalSorter()
-        for op in self._evaluation_sfg.operations:
+        for op, prefix, key_base in operations:
             cache_outputs = not any(
-                op.key(port.index, op.graph_id) in integer_keys for port in op.outputs
+                op.key(port.index, key_base) in integer_keys for port in op.outputs
             )
-            input_keys = (
-                ()
-                if isinstance(op, Delay)
-                else tuple(source_key(port, "") for port in op.inputs)
-            )
+            if isinstance(op, Delay):
+                delay_updates[op.key(0, key_base)] = dependency_key(op.input(0), prefix)
+                input_keys = ()
+            else:
+                input_keys = tuple(dependency_key(port, prefix) for port in op.inputs)
             for port in op.outputs:
-                key = op.key(port.index, op.graph_id)
+                key = op.key(port.index, key_base)
                 dependencies = (
                     ()
                     if isinstance(op, Delay)
@@ -518,7 +536,7 @@ class Simulation:
                     op,
                     port.index,
                     input_keys,
-                    op.graph_id,
+                    key_base,
                     evaluate_scalar,
                     integer,
                     cache_outputs,
@@ -530,14 +548,6 @@ class Simulation:
             raise RuntimeError(
                 "Direct feedback loop detected when ordering simulation outputs."
             ) from exc
-        delay_updates = {
-            op.key(0, op.graph_id): source_key(op.input(0), "")
-            for op in self._evaluation_sfg.find_by_type(Delay)
-        }
-        for key, source in aliases.items():
-            while source in aliases:
-                source = aliases[source]
-            aliases[key] = source
         # A boolean can feed an integer interface without widening its other fanout.
         self._integer_aliases = {}
         for key in integer_keys.intersection(aliases):
@@ -718,7 +728,8 @@ class Simulation:
         # Set the input operation outputs to the fetched input values
         for i, input_op in enumerate(self._sfg.input_operations):
             input_op.value = input_values[i]
-            self._evaluation_sfg.input_operations[i].value = input_values[i]
+            if self._public_sfg is not None:
+                self._public_sfg.input_operations[i].value = input_values[i]
 
         for step in self._evaluation_order:
             if step.evaluate_scalar is not None:
@@ -871,7 +882,20 @@ class Simulation:
     @property
     def sfg(self) -> SFG:
         """The signal flow graph being simulated."""
-        return self._sfg
+        if self._rate_normalization is not None:
+            # Multirate evaluation already runs on a separate normalized graph.
+            return self._sfg
+        # Keep edits to the exposed graph separate from the bound operations,
+        # but only pay for this copy when a caller asks for it.
+        if self._public_sfg is None:
+            self._public_sfg = self._sfg()
+            for source, target in zip(
+                self._sfg.input_operations,
+                self._public_sfg.input_operations,
+                strict=True,
+            ):
+                target.value = source.value
+        return self._public_sfg
 
     def show(self) -> None:
         """Show the simulation results."""
