@@ -1955,6 +1955,16 @@ def test_adaptor_icon_survives_selection(qtbot, adaptor_name):
         assert any(image.pixelColor(x, y).alpha() for x in range(64) for y in range(64))
 
 
+def test_builtin_operations_have_svg_icons():
+    from b_asic import ops
+    from b_asic.sfg_gui.operation_icon import operation_svg_path
+
+    fallback = operation_svg_path("custom_operation")
+    for name in ops.__all__:
+        if not name.startswith("_"):
+            assert operation_svg_path(getattr(ops, name).type_name()) != fallback, name
+
+
 def test_svg_icons_render_and_custom_fallback(qtbot):
     from pathlib import Path
 
@@ -1966,7 +1976,7 @@ def test_svg_icons_render_and_custom_fallback(qtbot):
 
     directory = Path(icons.__file__).with_name("operation_icons")
     for path in directory.glob("*.svg"):
-        assert "<image" not in path.read_text(), path.name
+        assert "<image" not in path.read_text(encoding="utf-8"), path.name
         renderer = QSvgRenderer(str(path))
         assert renderer.isValid(), path.name
         image = QImage(64, 64, QImage.Format_ARGB32)
@@ -2084,7 +2094,9 @@ def test_input_output_use_road_sign_bodies(qtbot, operation_type, angle, flipped
     assert body.path() == original
 
 
-@pytest.mark.parametrize("operation_name", ["Delay", "SquareRoot", "Addition"])
+@pytest.mark.parametrize(
+    "operation_name", ["Delay", "SquareRoot", "Addition", "MemoryRead", "MemoryWrite"]
+)
 def test_scene_symbols_render_as_vectors_at_high_zoom(qtbot, operation_name):
     from qtpy.QtGui import QImage, QPainter
     from qtpy.QtSvg import QSvgRenderer
@@ -2500,12 +2512,13 @@ def test_free_placement_avoids_large_adaptor_boxes(qtbot):
     assert all(not a.intersects(b) for i, a in enumerate(rects) for b in rects[i + 1 :])
 
 
-def test_reflection_free_symbol_does_not_include_port_marker(qtbot):
+@pytest.mark.parametrize(("symbol", "base"), [("rfs3p", "ser3p"), ("rfp3p", "par3p")])
+def test_reflection_free_symbol_does_not_include_port_marker(qtbot, symbol, base):
     from b_asic.sfg_gui.operation_icon import operation_icon
 
     assert (
-        operation_icon("rfs3p").pixmap(64, 64).toImage()
-        == operation_icon("ser3p").pixmap(64, 64).toImage()
+        operation_icon(symbol).pixmap(64, 64).toImage()
+        == operation_icon(base).pixmap(64, 64).toImage()
     )
 
 

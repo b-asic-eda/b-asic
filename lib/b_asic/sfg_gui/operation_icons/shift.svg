@@ -1,1 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><text x="32" y="43" text-anchor="middle" font-family="DejaVu Sans, sans-serif" font-size="36" fill="#17212b">⇆</text></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><path d="M52 22H12L22 12M12 22L22 32M12 42H52L42 32M52 42L42 52" fill="none" stroke="#17212b" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
