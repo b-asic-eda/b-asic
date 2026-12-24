@@ -2,7 +2,7 @@ import pytest
 
 from b_asic.architecture import ProcessingElement
 from b_asic.core_operations import ConstantMultiplication
-from b_asic.fft_operations import R2Butterfly
+from b_asic.fft_operations import R2Butterfly, Rotation
 from b_asic.list_schedulers import HybridScheduler
 from b_asic.schedule import Schedule
 from b_asic.sfg_generators import radix_2_dif_fft
@@ -12,7 +12,7 @@ from b_asic.special_operations import Input, Output
 @pytest.fixture
 def mem_variables_fft16():
     POINTS = 16
-    sfg = radix_2_dif_fft(POINTS)
+    sfg = radix_2_dif_fft(POINTS).rewrite(ConstantMultiplication, Rotation)
     sfg.set_latency_of_type(R2Butterfly, 1)
     sfg.set_latency_of_type(ConstantMultiplication, 3)
     sfg.set_execution_time_of_type(R2Butterfly, 1)
@@ -56,7 +56,7 @@ def mem_variables_fft16():
 @pytest.fixture
 def mem_variables_fft32():
     POINTS = 32
-    sfg = radix_2_dif_fft(POINTS)
+    sfg = radix_2_dif_fft(POINTS).rewrite(ConstantMultiplication, Rotation)
     sfg.set_latency_of_type(R2Butterfly, 1)
     sfg.set_latency_of_type(ConstantMultiplication, 3)
     sfg.set_execution_time_of_type(R2Butterfly, 1)

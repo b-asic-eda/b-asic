@@ -1,13 +1,16 @@
 """
 B-ASIC FFT Operations Module.
 
-Contains selected FFT butterfly operations.
+Contains FFT rotations and butterfly operations.
 """
 
+import cmath
 import math
+import operator
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
+from b_asic.core_operations import ConstantMultiplication
 from b_asic.graph_component import Name, TypeName
 from b_asic.operation import AbstractOperation
 from b_asic.port import SignalSourceProvider
@@ -15,6 +18,132 @@ from b_asic.types import Num
 
 if TYPE_CHECKING:
     from b_asic.sfg import SFG
+
+
+def _twiddle(resolution: int, position: int) -> complex:
+    """Return a forward FFT twiddle, keeping quarter turns exact."""
+    position %= resolution
+    quadrant, remainder = divmod(4 * position, resolution)
+    if not remainder:
+        return (1, -1j, -1, 1j)[quadrant]
+    return cmath.exp(-1j * math.tau * position / resolution)
+
+
+class _RotationBase(AbstractOperation):
+    is_linear = True
+
+    @property
+    def resolution(self) -> int:
+        """Number of equally spaced points on the unit circle."""
+        return self.param("resolution")
+
+    @resolution.setter
+    def resolution(self, resolution: int) -> None:
+        resolution = operator.index(resolution)
+        if resolution < 1:
+            raise ValueError("Resolution must be positive.")
+        self.set_param("resolution", resolution)
+
+    def _rotate(self, signal, position: int):
+        """Keep the rotation explicit when expanding a butterfly into an SFG."""
+        if isinstance(signal, SignalSourceProvider):
+            return Rotation(self.resolution, position, signal)
+        return _twiddle(self.resolution, position) * signal
+
+
+class _SingleRotation(_RotationBase):
+    @property
+    def position(self) -> int:
+        """Clockwise steps from the point 1 on the unit circle."""
+        return self.param("position")
+
+    @position.setter
+    def position(self, position: int) -> None:
+        self.set_param("position", operator.index(position))
+
+    @property
+    def w(self) -> complex:
+        """Twiddle factor for the current resolution and position."""
+        return _twiddle(self.resolution, self.position)
+
+
+class Rotation(_SingleRotation):
+    r"""
+    Rotate a signal by a forward FFT twiddle factor.
+
+    .. math:: y = e^{-2\pi j\,\frac{\mathrm{position}}{\mathrm{resolution}}} x_0
+
+    Parameters
+    ----------
+    resolution : int
+        Positive number of equally spaced points on the unit circle.
+    position : int
+        Clockwise steps from 1, interpreted modulo the resolution.
+    in0 : :class:`~b_asic.port.SignalSourceProvider`, optional
+        Signal to rotate.
+    name : str, optional
+        Operation name.
+    latency : int, optional
+        Delay from input to output in time units.
+    latency_offsets : dict[str, int], optional
+        Latency offsets for the input and output ports.
+    execution_time : int, optional
+        Time before the operation can be reused.
+
+    Notes
+    -----
+    Flattening preserves rotations. Use ``sfg.rewrite(ConstantMultiplication, Rotation)``
+    to replace them with numerical constant multipliers.
+    """
+
+    def __init__(
+        self,
+        resolution: int,
+        position: int,
+        in0: SignalSourceProvider | None = None,
+        name: Name = Name(""),
+        latency: int | None = None,
+        latency_offsets: dict[str, int] | None = None,
+        execution_time: int | None = None,
+    ) -> None:
+        """Construct a rotation."""
+        super().__init__(
+            input_count=1,
+            output_count=1,
+            name=Name(name),
+            input_sources=[in0],
+            latency=latency,
+            latency_offsets=latency_offsets,
+            execution_time=execution_time,
+        )
+        self.resolution = resolution
+        self.position = position
+
+    @classmethod
+    def type_name(cls) -> TypeName:
+        return TypeName("rot")
+
+    @property
+    def value(self) -> complex:
+        """Numerical coefficient used by the simulator and multiplier rewrite."""
+        return self.w
+
+    def evaluate(self, a, data_type=None):
+        if isinstance(a, SignalSourceProvider):
+            return self.copy(in0=a)
+        return a * self.value
+
+    def _rewrite_ConstantMultiplication(self) -> ConstantMultiplication:
+        return ConstantMultiplication(self.value, name=self.name)
+
+    def _complex_to_real(self, inputs, sinks, **kwargs):
+        return self._rewrite_ConstantMultiplication()._complex_to_real(
+            inputs, sinks, **kwargs
+        )
+
+    def _sympy(self, inputs, output_index, context):
+        sp = context.sp
+        return sp.exp(-2 * sp.pi * sp.I * self.position / self.resolution) * inputs[0]
 
 
 class R2Butterfly(AbstractOperation):
@@ -140,23 +269,23 @@ class R2Butterfly(AbstractOperation):
         return SFG(inputs, outputs)
 
 
-class R2DIFButterfly(AbstractOperation):
+class R2DIFButterfly(_SingleRotation):
     r"""
     Radix-2 decimation-in-frequency butterfly operation for FFTs.
 
-    Gives the result of adding its two inputs, as well as the result of subtracting the
-    second input from the first one. This corresponds to a 2-point DFT.
-    The second output is multiplied with the provided twiddle factor (TF).
+    Compute the sum and difference, then rotate only the difference.
 
     .. math::
 
         y_0 & = x_0 + x_1\\
-        y_1 & = w(x_0 - x_1)
+        y_1 & = e^{-2\pi j\,\frac{\mathrm{position}}{\mathrm{resolution}}}(x_0 - x_1)
 
     Parameters
     ----------
-    w : complex
-        Twiddle factor to multiply the second output with.
+    resolution : int
+        Positive number of equally spaced points on the unit circle.
+    position : int
+        Clockwise steps from 1 for the second output.
     in0, in1 : :class:`~b_asic.port.SignalSourceProvider`, optional
         The two signals to compute the 2-point DFT of.
     name : :data:`~b_asic.types.Name`, optional
@@ -189,11 +318,10 @@ class R2DIFButterfly(AbstractOperation):
     _latency_offsets: dict[str, int] | None
     _execution_time: int | None
 
-    is_linear = True
-
     def __init__(
         self,
-        w: complex,
+        resolution: int,
+        position: int,
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = Name(""),
@@ -211,43 +339,34 @@ class R2DIFButterfly(AbstractOperation):
             latency_offsets=latency_offsets,
             execution_time=execution_time,
         )
-        self.set_param("w", w)
+        self.resolution = resolution
+        self.position = position
 
     @classmethod
     def type_name(cls) -> TypeName:
         return TypeName("r2difbfly")
 
-    def evaluate(self, a, b, data_type=None) -> Num:
-        return a + b, self.w * (a - b)
-
-    @property
-    def w(self) -> complex:
-        """Get the twiddle factor."""
-        return self.param("w")
-
-    @w.setter
-    def w(self, w: complex) -> None:
-        """Set the twiddle factor."""
-        self.set_param("w", w)
+    def evaluate(self, a, b, data_type=None) -> tuple[Num, Num]:
+        return a + b, self._rotate(a - b, self.position)
 
 
-class R2DITButterfly(AbstractOperation):
+class R2DITButterfly(_SingleRotation):
     r"""
     Radix-2 decimation-in-time butterfly operation for FFTs.
 
-    Gives the result of adding its two inputs, as well as the result of subtracting the
-    second input from the first one. This corresponds to a 2-point DFT.
-    The second input is multiplied with the provided twiddle factor (TF).
+    Rotate the second input before computing the sum and difference.
 
     .. math::
 
-        y_0 & = x_0 + w*x_1\\
-        y_1 & = x_0 - w*x_1
+        y_0 & = x_0 + e^{-2\pi j\,\frac{\mathrm{position}}{\mathrm{resolution}}} x_1\\
+        y_1 & = x_0 - e^{-2\pi j\,\frac{\mathrm{position}}{\mathrm{resolution}}} x_1
 
     Parameters
     ----------
-    w : complex
-        Twiddle factor to multiply the second input with.
+    resolution : int
+        Positive number of equally spaced points on the unit circle.
+    position : int
+        Clockwise steps from 1 for the second input.
     in0, in1 : :class:`~b_asic.port.SignalSourceProvider`, optional
         The two signals to compute the 2-point DFT of.
     name : :data:`~b_asic.types.Name`, optional
@@ -280,11 +399,10 @@ class R2DITButterfly(AbstractOperation):
     _latency_offsets: dict[str, int] | None
     _execution_time: int | None
 
-    is_linear = True
-
     def __init__(
         self,
-        w: complex,
+        resolution: int,
+        position: int,
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = Name(""),
@@ -302,46 +420,35 @@ class R2DITButterfly(AbstractOperation):
             latency_offsets=latency_offsets,
             execution_time=execution_time,
         )
-        self.set_param("w", w)
+        self.resolution = resolution
+        self.position = position
 
     @classmethod
     def type_name(cls) -> TypeName:
         return TypeName("r2ditbfly")
 
-    def evaluate(self, a, b, data_type=None) -> Num:
-        tmp_b = self.w * b
+    def evaluate(self, a, b, data_type=None) -> tuple[Num, Num]:
+        tmp_b = self._rotate(b, self.position)
         return a + tmp_b, a - tmp_b
 
-    @property
-    def w(self) -> complex:
-        """Get the twiddle factor."""
-        return self.param("w")
 
-    @w.setter
-    def w(self, w: complex) -> None:
-        """Set the twiddle factor."""
-        self.set_param("w", w)
-
-
-class R2TFButterfly(AbstractOperation):
+class R2TFButterfly(_RotationBase):
     r"""
-    Radix-2 butterfly operation for FFTs with twiddle factor (TF) multiplications at both outputs.
+    Radix-2 FFT butterfly with a rotation on each output.
 
-    Gives the result of adding its two inputs, as well as the result of subtracting the
-    second input from the first one. This corresponds to a 2-point DFT.
-    Both outputs are multiplied with the provided TFs.
+    Rotate the sum and difference independently on the same unit-circle grid.
 
     .. math::
 
-        y_0 & = w_0(x_0 + x_1)\\
-        y_1 & = w_1(x_0 - x_1)
+        y_0 & = e^{-2\pi j\,\frac{\mathrm{position0}}{\mathrm{resolution}}}(x_0 + x_1)\\
+        y_1 & = e^{-2\pi j\,\frac{\mathrm{position1}}{\mathrm{resolution}}}(x_0 - x_1)
 
     Parameters
     ----------
-    w0 : complex
-        Twiddle factor to multiply the first output with.
-    w1 : complex
-        Twiddle factor to multiply the second output with.
+    resolution : int
+        Positive number of equally spaced points on the unit circle.
+    position0, position1 : int
+        Clockwise steps from 1 for the sum and difference, respectively.
     in0, in1 : :class:`~b_asic.port.SignalSourceProvider`, optional
         The two signals to compute the 2-point DFT of.
     name : :data:`~b_asic.types.Name`, optional
@@ -374,12 +481,11 @@ class R2TFButterfly(AbstractOperation):
     _latency_offsets: dict[str, int] | None
     _execution_time: int | None
 
-    is_linear = True
-
     def __init__(
         self,
-        w0: complex,
-        w1: complex,
+        resolution: int,
+        position0: int,
+        position1: int,
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = Name(""),
@@ -397,35 +503,44 @@ class R2TFButterfly(AbstractOperation):
             latency_offsets=latency_offsets,
             execution_time=execution_time,
         )
-        self.set_param("w0", w0)
-        self.set_param("w1", w1)
+        self.resolution = resolution
+        self.position0 = position0
+        self.position1 = position1
 
     @classmethod
     def type_name(cls) -> TypeName:
         return TypeName("r2tfbfly")
 
-    def evaluate(self, a, b, data_type=None) -> Num:
-        return self.w0 * (a + b), self.w1 * (a - b)
+    def evaluate(self, a, b, data_type=None) -> tuple[Num, Num]:
+        return self._rotate(a + b, self.position0), self._rotate(a - b, self.position1)
+
+    @property
+    def position0(self) -> int:
+        """Clockwise position for the first output."""
+        return self.param("position0")
+
+    @position0.setter
+    def position0(self, position: int) -> None:
+        self.set_param("position0", operator.index(position))
+
+    @property
+    def position1(self) -> int:
+        """Clockwise position for the second output."""
+        return self.param("position1")
+
+    @position1.setter
+    def position1(self, position: int) -> None:
+        self.set_param("position1", operator.index(position))
 
     @property
     def w0(self) -> complex:
-        """Get the twiddle factor that the first output is multiplied with."""
-        return self.param("w0")
-
-    @w0.setter
-    def w0(self, w0: complex) -> None:
-        """Set the twiddle factor that the first output is multiplied with."""
-        self.set_param("w0", w0)
+        """Twiddle factor for the first output."""
+        return _twiddle(self.resolution, self.position0)
 
     @property
     def w1(self) -> complex:
-        """Get the twiddle factor that the second output is multiplied with."""
-        return self.param("w1")
-
-    @w1.setter
-    def w1(self, w1: complex) -> None:
-        """Set the twiddle factor that the second output is multiplied with."""
-        self.set_param("w1", w1)
+        """Twiddle factor for the second output."""
+        return _twiddle(self.resolution, self.position1)
 
 
 class R4Butterfly(AbstractOperation):

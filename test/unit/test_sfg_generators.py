@@ -8,7 +8,7 @@ from b_asic.core_operations import (
     Reciprocal,
     Subtraction,
 )
-from b_asic.fft_operations import R2Butterfly
+from b_asic.fft_operations import R2Butterfly, Rotation
 from b_asic.sfg_generators import (
     analytical_block_matrix_inverse,
     block_cholesky_matrix_inverse,
@@ -1070,8 +1070,8 @@ class TestRadix2FFT:
         bfs = sfg.find_by_type_name(R2Butterfly.type_name())
         assert len(bfs) == 4
 
-        muls = sfg.find_by_type_name(ConstantMultiplication.type_name())
-        assert len(muls) == 1
+        rotations = sfg.find_by_type(Rotation)
+        assert len(rotations) == 1
 
         # simulate when the input signal is a constant 1
         input_samples = [Impulse() for _ in range(4)]
@@ -1093,8 +1093,12 @@ class TestRadix2FFT:
         bfs = sfg.find_by_type_name(R2Butterfly.type_name())
         assert len(bfs) == 12
 
-        muls = sfg.find_by_type_name(ConstantMultiplication.type_name())
-        assert len(muls) == 5
+        rotations = sfg.find_by_type(Rotation)
+        assert not sfg.find_by_type(ConstantMultiplication)
+        assert sorted(op.position for op in rotations) == [1, 2, 2, 2, 3]
+        for op in rotations:
+            assert op.resolution == 8
+            assert op.name == f"W8^{op.position}"
 
         # simulate when the input signal is an impulse at time 0
         input_samples = [Impulse(), 0, 0, 0, 0, 0, 0, 0]
@@ -1138,8 +1142,8 @@ class TestRadix2FFT:
         bfs = sfg.find_by_type_name(R2Butterfly.type_name())
         assert len(bfs) == 8 * 4
 
-        muls = sfg.find_by_type_name(ConstantMultiplication.type_name())
-        assert len(muls) == 17
+        rotations = sfg.find_by_type(Rotation)
+        assert len(rotations) == 17
 
         n = np.linspace(0, 2 * np.pi, POINTS)
         waveform = np.sin(n)

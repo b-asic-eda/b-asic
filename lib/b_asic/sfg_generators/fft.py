@@ -8,10 +8,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from b_asic.core_operations import (
-    ConstantMultiplication,
-)
-from b_asic.fft_operations import R2Butterfly
+from b_asic.fft_operations import R2Butterfly, Rotation
 from b_asic.sfg import SFG
 from b_asic.special_operations import Input, MemoryRead, MemoryWrite, Output
 
@@ -24,7 +21,7 @@ def radix_2_dif_fft(points: int, mem: bool = False) -> SFG:
     Generate a radix-2 decimation-in-frequency FFT structure.
 
     Butterflies are named ``bf[stage,index]`` with zero-based indices. Twiddle
-    multipliers are named ``WN^k`` for :math:`W_N^k = e^{-2\pi j k/N}`.
+    rotations are named ``WN^k`` for :math:`W_N^k = e^{-2\pi j\,\frac{k}{N}}`.
     Input/output names remain ``x[i]``/``X[i]`` in natural order.
 
     Parameters
@@ -43,7 +40,7 @@ def radix_2_dif_fft(points: int, mem: bool = False) -> SFG:
     :class:`~b_asic.sfg.SFG`
         Signal Flow Graph
     """
-    if points < 0:
+    if points <= 0:
         raise ValueError("Points must be positive number.")
     if points & (points - 1) != 0:
         raise ValueError("Points must be a power of two.")
@@ -53,13 +50,11 @@ def radix_2_dif_fft(points: int, mem: bool = False) -> SFG:
         for i in range(points)
     ]
 
-    ports = inputs
+    ports = [source.output(0) for source in inputs]
     number_of_stages = int(np.log2(points))
 
-    twiddles = _generate_twiddles(points, number_of_stages)
-
     for stage in range(number_of_stages):
-        ports = _construct_dif_fft_stage(ports, stage, twiddles[stage])
+        ports = _construct_dif_fft_stage(ports, stage)
 
     ports = _get_bit_reversed_ports(ports)
     outputs = [
@@ -75,7 +70,6 @@ def radix_2_dif_fft(points: int, mem: bool = False) -> SFG:
 def _construct_dif_fft_stage(
     ports_from_previous_stage: list["OutputPort"],
     stage: int,
-    twiddles: list[np.complex128],
 ):
     ports = ports_from_previous_stage.copy()
     number_of_butterflies = len(ports) // 2
@@ -97,14 +91,11 @@ def _construct_dif_fft_stage(
             )
             output1, output2 = butterfly.outputs
 
-            twiddle_factor = twiddles[bf_index]
-            if twiddle_factor != 1:
-                twiddle_mul = ConstantMultiplication(
-                    twiddles[bf_index],
-                    output2,
-                    name=f"W{len(ports)}^{2**stage * bf_index}",
-                )
-                output2 = twiddle_mul.output(0)
+            position = number_of_groups * bf_index
+            if position:
+                output2 = Rotation(
+                    len(ports), position, output2, name=f"W{len(ports)}^{position}"
+                ).output(0)
 
             ports[input1_index] = output1
             ports[input2_index] = output2
@@ -129,15 +120,3 @@ def _get_bit_reversed_ports(ports: list["OutputPort"]) -> list["OutputPort"]:
     num_of_ports = len(ports)
     bits = int(np.log2(num_of_ports))
     return [ports[_get_bit_reversed_number(i, bits)] for i in range(num_of_ports)]
-
-
-def _generate_twiddles(points: int, number_of_stages: int) -> list[np.complex128]:
-    twiddles = []
-    for stage in range(1, number_of_stages + 1):
-        stage_twiddles = []
-        for k in range(points // 2 ** (stage)):
-            a = 2 ** (stage - 1)
-            twiddle = np.exp(-1j * 2 * np.pi * a * k / points)
-            stage_twiddles.append(twiddle)
-        twiddles.append(stage_twiddles)
-    return twiddles

@@ -41,7 +41,8 @@ for stage, span in enumerate((8, 4, 2)):
             second = first + span // 2
             name = f"stage{stage}_bf{butterfly_index}"
             butterfly = R2DIFButterfly(
-                np.exp(-2j * np.pi * index / span),
+                span,
+                index,
                 ports[first],
                 ports[second],
                 name=name,

@@ -24,6 +24,7 @@ from b_asic import (
     Reciprocal,
     ReplaceZero,
     RightShift,
+    Rotation,
     Select,
     Shift,
     SignalType,
@@ -90,6 +91,7 @@ def test_mad_rewrite_to_mads(do_add):
 @pytest.mark.parametrize(
     ("source", "substitute", "samples"),
     [
+        (Rotation(8, 3), ConstantMultiplication, [0, -2, 1 + 4j]),
         (ConstantMultiplication(2 - 3j), Multiplication, [0, -2, 1 + 4j]),
         (Reciprocal(), Division, [0, -2, 1 + 4j]),
         (Reciprocal(real_valued=True), Division, [0, 3j, 2 + 4j]),

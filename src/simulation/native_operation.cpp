@@ -112,7 +112,7 @@ number winograd7(span<number const> x, std::size_t output) {
 
 std::optional<native_operation> compile_native_operation(nb::handle op, std::size_t output, operation_type type) {
 	auto evaluate = evaluator{};
-	if (type == operation_type::c || type == operation_type::cmul) {
+	if (type == operation_type::c || type == operation_type::cmul || type == operation_type::rot) {
 		auto const coefficient = nb::cast<number>(op.attr("value"));
 		evaluate = [=](auto x) {
 			return type == operation_type::c ? coefficient : x[0] * coefficient;

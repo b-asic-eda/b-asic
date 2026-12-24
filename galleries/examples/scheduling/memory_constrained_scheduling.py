@@ -6,8 +6,7 @@ Memory Constrained Scheduling
 """
 
 from b_asic.architecture import Architecture, Memory, ProcessingElement
-from b_asic.core_operations import ConstantMultiplication
-from b_asic.fft_operations import R2Butterfly
+from b_asic.fft_operations import R2Butterfly, Rotation
 from b_asic.list_schedulers import HybridScheduler
 from b_asic.schedule import Schedule
 from b_asic.scheduler import ASAPScheduler
@@ -23,9 +22,9 @@ sfg
 # %%
 # Set latencies and execution times.
 sfg.set_latency_of_type(R2Butterfly, 3)
-sfg.set_latency_of_type(ConstantMultiplication, 2)
+sfg.set_latency_of_type(Rotation, 2)
 sfg.set_execution_time_of_type(R2Butterfly, 1)
-sfg.set_execution_time_of_type(ConstantMultiplication, 1)
+sfg.set_execution_time_of_type(Rotation, 1)
 
 # # %%
 # Generate an ASAP schedule for reference
@@ -34,7 +33,7 @@ schedule1
 
 # %%
 # Generate a PE constrained HybridSchedule
-resources = {R2Butterfly.type_name(): 1, ConstantMultiplication.type_name(): 1}
+resources = {R2Butterfly.type_name(): 1, Rotation.type_name(): 1}
 schedule2 = Schedule(sfg, scheduler=HybridScheduler(resources))
 schedule2
 
@@ -47,15 +46,15 @@ print("Max write ports:", mem_vars.write_ports_bound())
 operations = schedule2.get_operations()
 bfs = operations.get_by_type_name(R2Butterfly.type_name())
 bfs.show(title="R2Butterfly executions")
-const_muls = operations.get_by_type_name(ConstantMultiplication.type_name())
-const_muls.show(title="ConstMul executions")
+rotations = operations.get_by_type_name(Rotation.type_name())
+rotations.show(title="Rotation executions")
 inputs = operations.get_by_type_name(Input.type_name())
 inputs.show(title="Input executions")
 outputs = operations.get_by_type_name(Output.type_name())
 outputs.show(title="Output executions")
 
 bf_pe = ProcessingElement(bfs, entity_name="bf")
-mul_pe = ProcessingElement(const_muls, entity_name="mul")
+rot_pe = ProcessingElement(rotations, entity_name="rot")
 
 pe_in = ProcessingElement(inputs, entity_name='input')
 pe_out = ProcessingElement(outputs, entity_name='output')
@@ -81,7 +80,7 @@ direct.show(title="Direct interconnects")
 
 # %%
 arch = Architecture(
-    {bf_pe, mul_pe, pe_in, pe_out},
+    {bf_pe, rot_pe, pe_in, pe_out},
     memories,
     direct_interconnects=direct,
 )
@@ -89,7 +88,7 @@ arch
 
 # %%
 # Generate another HybridSchedule but this time constrain the amount of reads and writes to reduce the amount of memories
-resources = {R2Butterfly.type_name(): 1, ConstantMultiplication.type_name(): 1}
+resources = {R2Butterfly.type_name(): 1, Rotation.type_name(): 1}
 schedule3 = Schedule(
     sfg,
     scheduler=HybridScheduler(
@@ -107,15 +106,15 @@ print("Max write ports:", mem_vars.write_ports_bound())
 operations = schedule3.get_operations()
 bfs = operations.get_by_type_name(R2Butterfly.type_name())
 bfs.show(title="R2Butterfly executions")
-const_muls = operations.get_by_type_name(ConstantMultiplication.type_name())
-const_muls.show(title="ConstMul executions")
+rotations = operations.get_by_type_name(Rotation.type_name())
+rotations.show(title="Rotation executions")
 inputs = operations.get_by_type_name(Input.type_name())
 inputs.show(title="Input executions")
 outputs = operations.get_by_type_name(Output.type_name())
 outputs.show(title="Output executions")
 
 bf_pe = ProcessingElement(bfs, entity_name="bf")
-mul_pe = ProcessingElement(const_muls, entity_name="mul")
+rot_pe = ProcessingElement(rotations, entity_name="rot")
 
 pe_in = ProcessingElement(inputs, entity_name='input')
 pe_out = ProcessingElement(outputs, entity_name='output')
@@ -138,7 +137,7 @@ direct.show(title="Direct interconnects")
 
 # %% Synthesize the new architecture, now only using two memories but with data rate
 arch = Architecture(
-    {bf_pe, mul_pe, pe_in, pe_out},
+    {bf_pe, rot_pe, pe_in, pe_out},
     memories,
     direct_interconnects=direct,
 )

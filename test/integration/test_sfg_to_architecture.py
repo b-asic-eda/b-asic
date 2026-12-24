@@ -7,7 +7,7 @@ from b_asic.core_operations import (
     ConstantMultiplication,
     Reciprocal,
 )
-from b_asic.fft_operations import R2Butterfly
+from b_asic.fft_operations import R2Butterfly, Rotation
 from b_asic.list_schedulers import HybridScheduler
 from b_asic.resource_assigner import assign_processing_elements_and_memories
 from b_asic.schedule import Schedule
@@ -94,7 +94,7 @@ def test_pe_constrained_schedule():
 
 
 def test_pe_and_memory_constrained_schedule():
-    sfg = radix_2_dif_fft(points=16)
+    sfg = radix_2_dif_fft(points=16).rewrite(ConstantMultiplication, Rotation)
 
     sfg.set_latency_of_type_name(R2Butterfly.type_name(), 3)
     sfg.set_latency_of_type_name(ConstantMultiplication.type_name(), 2)
@@ -426,7 +426,7 @@ def test_ilp_color_total_mux(mem_variables_fft16):
 
 def test_ilp_resource_algorithm_custom_solver():
     POINTS = 16
-    sfg = radix_2_dif_fft(POINTS)
+    sfg = radix_2_dif_fft(POINTS).rewrite(ConstantMultiplication, Rotation)
     sfg.set_latency_of_type(R2Butterfly, 3)
     sfg.set_latency_of_type(ConstantMultiplication, 8)
     sfg.set_execution_time_of_type(R2Butterfly, 2)
@@ -496,7 +496,7 @@ def test_ilp_resource_algorithm_custom_solver():
 
 def test_joint_resource_assignment():
     POINTS = 32
-    sfg = radix_2_dif_fft(POINTS)
+    sfg = radix_2_dif_fft(POINTS).rewrite(ConstantMultiplication, Rotation)
     sfg.set_latency_of_type_name("r2bfly", 1)
     sfg.set_latency_of_type_name("cmul", 3)
     sfg.set_execution_time_of_type_name("r2bfly", 1)
@@ -547,7 +547,7 @@ def test_joint_resource_assignment():
 
 def test_joint_resource_assignment_mux_reduction():
     POINTS = 32
-    sfg = radix_2_dif_fft(POINTS)
+    sfg = radix_2_dif_fft(POINTS).rewrite(ConstantMultiplication, Rotation)
     sfg.set_latency_of_type_name("r2bfly", 1)
     sfg.set_latency_of_type_name("cmul", 3)
     sfg.set_execution_time_of_type_name("r2bfly", 1)
@@ -646,7 +646,7 @@ def test_separate_ilp_color_no_max_colors_provided(mem_variables_fft16):
 
 def test_joint_ilp_color_no_max_colors_or_resources_provided():
     # test the joint resource assigner with mux reduction can handle no colors provided
-    sfg = radix_2_dif_fft(8)
+    sfg = radix_2_dif_fft(8).rewrite(ConstantMultiplication, Rotation)
     sfg.set_latency_of_type_name("r2bfly", 1)
     sfg.set_latency_of_type_name("cmul", 3)
     sfg.set_execution_time_of_type_name("r2bfly", 1)
@@ -697,7 +697,7 @@ def test_ilp_resource_algorithm_single_port_memory(mem_variables_fft16):
     assert len(arch.processing_elements) == 5
     assert len(arch.memories) <= 2 * 4  # upper bound
 
-    sfg = radix_2_dif_fft(32)
+    sfg = radix_2_dif_fft(32).rewrite(ConstantMultiplication, Rotation)
     sfg.set_latency_of_type_name("r2bfly", 2)
     sfg.set_latency_of_type_name("cmul", 3)
     sfg.set_execution_time_of_type_name("r2bfly", 2)

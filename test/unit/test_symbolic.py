@@ -45,7 +45,7 @@ from b_asic.core_operations import (
     SquareRoot,
     Subtraction,
 )
-from b_asic.fft_operations import R2Butterfly
+from b_asic.fft_operations import R2Butterfly, Rotation
 from b_asic.operation import AbstractOperation, Operation
 from b_asic.sfg import SFG
 from b_asic.simulation import Simulation
@@ -719,6 +719,7 @@ def test_stateful_multi_output_composite_expansion():
         (Max, [3, 4]),
         (Comparator, [4, 3]),
         (R2Butterfly, [3 + 2j, 4 - 1j]),
+        (lambda a, b: Rotation(8, 3, a), [3 + 2j, 1]),
         (lambda a, b: RightShift(2, a), [8, 1]),
         (lambda a, b: LeftShift(2, a), [8, 1]),
         (lambda a, b: Shift(-2, a), [8, 1]),

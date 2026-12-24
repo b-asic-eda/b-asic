@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from b_asic.core_operations import ConstantMultiplication
 from b_asic.fft_operations import (
     R2Butterfly,
     R2DIFButterfly,
@@ -12,15 +13,18 @@ from b_asic.fft_operations import (
     R4Butterfly,
     R5Winograd,
     R7Winograd,
+    Rotation,
 )
+from b_asic.sfg import SFG
+from b_asic.special_operations import Input, Output
 
 
 @pytest.mark.parametrize(
     ("operation_type", "parameters"),
     [
-        (R2DIFButterfly, {"w": 1 - 2j}),
-        (R2DITButterfly, {"w": 1 - 2j}),
-        (R2TFButterfly, {"w0": 2 + 3j, "w1": 1 - 2j}),
+        (R2DIFButterfly, {"resolution": 8, "position": 3}),
+        (R2DITButterfly, {"resolution": 8, "position": 3}),
+        (R2TFButterfly, {"resolution": 8, "position0": 1, "position1": 3}),
     ],
 )
 def test_copy_twiddle_parameters(operation_type, parameters):
@@ -52,111 +56,82 @@ class TestR2Butterfly:
         assert test_operation.evaluate_output(1, [2 + 1j, 3 - 2j]) == -1 + 3j
 
 
-class TestR2DIFButterfly:
-    """Tests for the R2DIFButterfly class."""
+class TestRotation:
+    @pytest.mark.parametrize(
+        ("position", "expected"), [(0, 1), (2, -1j), (4, -1), (-2, 1j), (10, -1j)]
+    )
+    def test_quarter_turns(self, position, expected):
+        rotation = Rotation(8, position)
+        assert rotation.value == expected
+        assert rotation.evaluate_output(0, [2 + 3j]) == expected * (2 + 3j)
 
-    def test_positive(self):
-        test_operation = R2DIFButterfly(w=2)
-        assert test_operation.evaluate_output(0, [2, 3]) == 5
-        assert test_operation.evaluate_output(1, [2, 3]) == -2
+    def test_parameters(self):
+        rotation = Rotation(resolution=7, position=3)
+        assert rotation.value == pytest.approx(np.exp(-6j * np.pi / 7))
+        copy = rotation.copy()
+        assert copy.params == {"resolution": 7, "position": 3}
+        copy.resolution = 4
+        copy.position = 1
+        assert copy.value == -1j
+        assert rotation.position == 3
+        assert rotation.resolution == 7
 
-    def test_negative(self):
-        test_operation = R2DIFButterfly(w=3)
-        assert test_operation.evaluate_output(0, [-2, -3]) == -5
-        assert test_operation.evaluate_output(1, [-2, -3]) == 3
+    @pytest.mark.parametrize("resolution", [0, -4])
+    def test_invalid_resolution(self, resolution):
+        with pytest.raises(ValueError, match="positive"):
+            Rotation(resolution, 1)
 
-    def test_complex(self):
-        test_operation = R2DIFButterfly(w=3 - 3j)
-        assert test_operation.evaluate_output(0, [2 + 1j, 3 - 2j]) == 5 - 1j
-        assert test_operation.evaluate_output(1, [2 + 1j, 3 - 2j]) == 6 + 12j
-
-    def test_set_and_get_w(self):
-        test_operation = R2DIFButterfly(w=1)
-        assert test_operation.w == 1
-        assert test_operation.evaluate_output(0, [2, 3]) == 5
-        assert test_operation.evaluate_output(1, [2, 3]) == -1
-
-        test_operation.w = 4
-        assert test_operation.w == 4
-        assert test_operation.evaluate_output(0, [2, 3]) == 5
-        assert test_operation.evaluate_output(1, [2, 3]) == -4
-
-    def test_copy_with_shared_output_port(self):
-        operation = R2DIFButterfly(
-            w=1 - 2j,
-            latency_offsets={"in0": 0, "in1": 0, "out0": 1, "out1": 3},
-            execution_time=1,
-        )
-        operation.set_port_mapping({"out0": 0, "out1": 0})
-        copied = operation.copy()
-        assert copied.w == operation.w
-        assert copied.latency_offsets == operation.latency_offsets
-        assert copied.port_mapping == operation.port_mapping
-        assert copied.execution_time == operation.execution_time
-        assert copied.evaluate_output(1, [2, 3]) == -1 + 2j
+    @pytest.mark.parametrize(("resolution", "position"), [(4.5, 1), (4, 1.5)])
+    def test_non_integer_parameters(self, resolution, position):
+        with pytest.raises(TypeError):
+            Rotation(resolution, position)
 
 
-class TestR2DITButterfly:
-    """Tests for the R2DITButterfly class."""
+@pytest.mark.parametrize(
+    ("butterfly", "positions"),
+    [
+        (R2DIFButterfly(8, 3), [3]),
+        (R2DITButterfly(8, 3), [3]),
+        (R2TFButterfly(8, 1, 3), [1, 3]),
+    ],
+)
+def test_flatten_rotated_butterfly(butterfly, positions):
+    a, b = Input(), Input()
+    butterfly.input(0).connect(a)
+    butterfly.input(1).connect(b)
+    graph = SFG([a, b], [Output(port) for port in butterfly.outputs])
+    flat = graph.flatten(expand=True)
+    assert not flat.find_by_type(type(butterfly))
+    assert not flat.find_by_type(ConstantMultiplication)
+    assert sorted(
+        (op.resolution, op.position) for op in flat.find_by_type(Rotation)
+    ) == [(8, k) for k in positions]
+    x, y = 2 + 1j, 3 - 2j
+    w = np.exp(-2j * np.pi * 3 / 8)
+    if isinstance(butterfly, R2DIFButterfly):
+        expected = [x + y, w * (x - y)]
+    elif isinstance(butterfly, R2DITButterfly):
+        expected = [x + w * y, x - w * y]
+    else:
+        expected = [np.exp(-2j * np.pi / 8) * (x + y), w * (x - y)]
+    for sfg in (graph, flat, flat.rewrite(ConstantMultiplication, Rotation)):
+        np.testing.assert_allclose(sfg.evaluate_outputs([x, y]), expected)
 
-    def test_positive(self):
-        test_operation = R2DITButterfly(w=2)
-        assert test_operation.evaluate_output(0, [2, 3]) == 8
-        assert test_operation.evaluate_output(1, [2, 3]) == -4
 
-    def test_negative(self):
-        test_operation = R2DITButterfly(w=-3)
-        assert test_operation.evaluate_output(0, [-2, -3]) == 7
-        assert test_operation.evaluate_output(1, [-2, -3]) == -11
-
-    def test_complex(self):
-        test_operation = R2DITButterfly(w=-2 + 2j)
-        assert test_operation.evaluate_output(0, [2 + 1j, 3 - 2j]) == 11j
-        assert test_operation.evaluate_output(1, [2 + 1j, 3 - 2j]) == 4 - 9j
-
-    def test_set_and_get_w(self):
-        test_operation = R2DITButterfly(w=1)
-        assert test_operation.w == 1
-        assert test_operation.evaluate_output(0, [2, 3]) == 5
-        assert test_operation.evaluate_output(1, [2, 3]) == -1
-
-        test_operation.w = 3
-        assert test_operation.w == 3
-        assert test_operation.evaluate_output(0, [2, 3]) == 11
-        assert test_operation.evaluate_output(1, [2, 3]) == -7
-
-
-class TestR2TFButterfly:
-    """Tests for the R2TFButterfly class."""
-
-    def test_positive(self):
-        test_operation = R2TFButterfly(w0=2, w1=3)
-        assert test_operation.evaluate_output(0, [2, 3]) == 10
-        assert test_operation.evaluate_output(1, [2, 3]) == -3
-
-    def test_negative(self):
-        test_operation = R2TFButterfly(w0=-2, w1=-4)
-        assert test_operation.evaluate_output(0, [-2, -3]) == 10
-        assert test_operation.evaluate_output(1, [-2, -3]) == -4
-
-    def test_complex(self):
-        test_operation = R2TFButterfly(w0=-3 + 5j, w1=5 - 7j)
-        assert test_operation.evaluate_output(0, [2 + 1j, 3 - 2j]) == -10 + 28j
-        assert test_operation.evaluate_output(1, [2 + 1j, 3 - 2j]) == 16 + 22j
-
-    def test_set_and_get_w(self):
-        test_operation = R2TFButterfly(w0=1, w1=2)
-        assert test_operation.w0 == 1
-        assert test_operation.w1 == 2
-        assert test_operation.evaluate_output(0, [2, 3]) == 5
-        assert test_operation.evaluate_output(1, [2, 3]) == -2
-
-        test_operation.w0 = 3
-        test_operation.w1 = 4
-        assert test_operation.w0 == 3
-        assert test_operation.w1 == 4
-        assert test_operation.evaluate_output(0, [2, 3]) == 15
-        assert test_operation.evaluate_output(1, [2, 3]) == -4
+def test_copy_with_shared_output_port():
+    operation = R2DIFButterfly(
+        resolution=8,
+        position=2,
+        latency_offsets={"in0": 0, "in1": 0, "out0": 1, "out1": 3},
+        execution_time=1,
+    )
+    operation.set_port_mapping({"out0": 0, "out1": 0})
+    copied = operation.copy()
+    assert copied.w == operation.w
+    assert copied.latency_offsets == operation.latency_offsets
+    assert copied.port_mapping == operation.port_mapping
+    assert copied.execution_time == operation.execution_time
+    assert copied.evaluate_output(1, [2, 3]) == 1j
 
 
 class TestR4Butterfly:
