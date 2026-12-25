@@ -2013,6 +2013,9 @@ class Hypot(AbstractOperation):
 
     Evaluation uses :func:`math.hypot` to avoid intermediate overflow and
     underflow when squaring the inputs. Complex inputs are unsupported.
+    Use ``sfg.expand(Hypot)`` to expand just these norms into
+    two multiplications, an addition and a real square root. The expanded
+    form does not retain the range protection of :func:`math.hypot`.
 
     Parameters
     ----------
@@ -2055,6 +2058,8 @@ class Hypot(AbstractOperation):
         return TypeName("hypot")
 
     def evaluate(self, a, b, data_type=None) -> Num:
+        if isinstance(a, SignalSourceProvider):
+            return SquareRoot(a * a + b * b, real_valued=True, name=self.name)
         complex_types = (complex, _complexfloating, apy.APyCFixed, apy.APyCFloat)
         if isinstance(a, complex_types) or isinstance(b, complex_types):
             raise ValueError("core_operations.Hypot does not support complex numbers.")
@@ -2421,6 +2426,8 @@ class SquareRoot(_RealValuedOperation):
         return context.sp.sqrt(inputs[0])
 
     def evaluate(self, a, data_type=None) -> Num:
+        if isinstance(a, SignalSourceProvider):
+            return self.copy(in0=a)
         return sqrt(float(a.real)) if self.real_valued else sqrt(complex(a))
 
     def _complex_to_real(

@@ -758,64 +758,125 @@ class SFG(AbstractOperation):
 
         Parameters
         ----------
-        expand : bool, optional
-            If True, also expand composite operations (e.g. SymmetricTwoportAdaptor)
-            into their primitive sub-operations via their ``to_sfg()`` method.
-            Operations whose ``to_sfg()`` only wraps themselves (i.e. primitives)
-            are left unchanged.
+        expand : bool, default: False
+            If True, also expand all composite operations via ``to_sfg()``.
+            Primitives are left unchanged.
+
+        See Also
+        --------
+        expand : Decompose operations without inlining nested SFGs.
         """
+        if not isinstance(expand, bool):
+            raise TypeError(
+                "expand must be a bool; use SFG.expand() to select operations"
+            )
+        return self._expand(None if expand else (), inline_subgraphs=True)
+
+    def expand(
+        self, operations: OpSpecifier | Iterable[OpSpecifier] | None = None
+    ) -> "SFG":
+        """
+        Return a copy with selected composite operations decomposed via ``to_sfg()``.
+
+        Nested SFGs are left intact: they are neither inlined nor traversed.
+        Primitives are unchanged.
+
+        Parameters
+        ----------
+        operations : OpSpecifier or iterable of OpSpecifier, optional
+            An operation class, graph ID, instance belonging to this SFG, or a
+            mixture of these. Classes also match subclasses and operations
+            introduced by expansion. IDs and instances select only operations
+            in the original graph. If omitted, expand all composite operations
+            at this level.
+
+        See Also
+        --------
+        flatten : Inline nested SFGs and optionally expand operations.
+
+        Examples
+        --------
+        Expand Euclidean norms while keeping the Givens rotations intact:
+
+        >>> from b_asic import Hypot, qr_matrix_inverse
+        >>> graph = qr_matrix_inverse(3, pe="givens")
+        >>> expanded = graph.expand(Hypot)
+        """
+        return self._expand(operations, inline_subgraphs=False)
+
+    def _expand(
+        self,
+        operations: OpSpecifier | Iterable[OpSpecifier] | None,
+        *,
+        inline_subgraphs: bool,
+    ) -> "SFG":
+        """Expand selected operations and optionally splice in nested SFGs."""
+        from b_asic.rewrites import _normalize_specifiers  # noqa: PLC0415
         from b_asic.utility_operations import Probe, Sink  # noqa: PLC0415
 
+        specifiers = _normalize_specifiers(self, operations)
+        if specifiers is None:
+            specifiers = (Operation,)
+        classes = tuple(spec for spec in specifiers if isinstance(spec, type))
+        ids = {spec for spec in specifiers if isinstance(spec, str)}
         sfg_copy = self()
 
-        changed = True
-        while changed:
-            changed = False
+        while True:
+            # Inline a whole level before rebuilding. Explicit IDs are resolved
+            # only on the first level, before local graph IDs can collide.
+            inlined = []
             for op in sfg_copy.operations:
                 if isinstance(op, SFG):
-                    # Inline interfaces even when an input is unused, or the
-                    # subgraph has no outputs and only terminates at sinks.
-                    for port, input_op in zip(
-                        op.inputs, op.input_operations, strict=True
-                    ):
-                        source = port.connected_source
-                        if source is None:
-                            raise ValueError("Missing source in signal.")
-                        for signal in list(input_op.output(0).signals):
-                            signal.set_source(source)
-                        for signal in list(port.signals):
-                            signal.remove_source()
-                            signal.remove_destination()
-                    for port, output_op in zip(
-                        op.outputs, op.output_operations, strict=True
-                    ):
-                        source = output_op.input(0).connected_source
-                        if source is None:
-                            raise ValueError("Missing source in signal.")
-                        for signal in list(port.signals):
-                            signal.set_source(source)
-                        for signal in list(output_op.input(0).signals):
-                            signal.remove_source()
-                            signal.remove_destination()
-                    flattened = sfg_copy()
-                    op._copy_sink_roots_to(flattened)
-                    op._copy_dontcare_roots_to(flattened)
-                    sfg_copy = flattened
-                    changed = True
-                    break
-                if expand and not isinstance(op, (Input, Output, Sink, Probe)):
+                    if not inline_subgraphs:
+                        continue
+                    op_sfg = op
+                elif not isinstance(op, (Input, Output, Sink, Probe)) and (
+                    op.graph_id in ids or isinstance(op, classes)
+                ):
                     op_sfg = op.to_sfg()
                     inner = [
                         o
                         for o in op_sfg.operations
                         if not isinstance(o, (Input, Output))
                     ]
-                    if len(inner) != 1 or type(inner[0]) is not type(op):
-                        sfg_copy = sfg_copy.replace(op.graph_id, op_sfg)
-                        changed = True
-                        break
+                    if len(inner) == 1 and type(inner[0]) is type(op):
+                        continue
+                else:
+                    continue
+                op_sfg._inline_at(op)
+                inlined.append(op_sfg)
 
-        return sfg_copy
+            if not inlined:
+                return sfg_copy
+            ids.clear()
+            flattened = sfg_copy()
+            for subgraph in inlined:
+                subgraph._copy_sink_roots_to(flattened)
+                subgraph._copy_dontcare_roots_to(flattened)
+            sfg_copy = flattened
+
+    def _inline_at(self, operation: Operation) -> None:
+        """Splice this owned graph into a copy, including unused ports and sinks."""
+        for port, input_op in zip(operation.inputs, self.input_operations, strict=True):
+            source = port.connected_source
+            if source is None:
+                raise ValueError("Missing source in signal.")
+            for signal in list(input_op.output(0).signals):
+                signal.set_source(source)
+            for signal in list(port.signals):
+                signal.remove_source()
+                signal.remove_destination()
+        for port, output_op in zip(
+            operation.outputs, self.output_operations, strict=True
+        ):
+            source = output_op.input(0).connected_source
+            if source is None:
+                raise ValueError("Missing source in signal.")
+            for signal in list(port.signals):
+                signal.set_source(source)
+            for signal in list(output_op.input(0).signals):
+                signal.remove_source()
+                signal.remove_destination()
 
     @property
     def has_probes(self) -> bool:

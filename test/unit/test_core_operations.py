@@ -331,6 +331,16 @@ class TestDivision:
 class TestHypot:
     """Tests for the real two-input Euclidean norm."""
 
+    def test_expansion(self):
+        graph = Hypot(name="length").to_sfg().flatten(expand=True)
+        assert not graph.find_by_type(Hypot)
+        assert len(graph.find_by_type(Multiplication)) == 2
+        assert len(graph.find_by_type(Addition)) == 1
+        (root,) = graph.find_by_type(SquareRoot)
+        assert root.real_valued
+        assert root.name == "length"
+        assert graph.evaluate_output(0, [3, -4]) == 5
+
     @pytest.mark.parametrize(
         ("a", "b", "expected"),
         [
