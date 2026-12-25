@@ -1,5 +1,7 @@
 import pytest
 
+from b_asic.sfg import SFG
+from b_asic.special_operations import Input, Output
 from b_asic.wdf_operations import (
     ParallelFourPortAdaptor,
     ParallelThreePortAdaptor,
@@ -11,6 +13,75 @@ from b_asic.wdf_operations import (
     SeriesTwoportAdaptor,
     SymmetricTwoportAdaptor,
 )
+
+
+@pytest.mark.parametrize(
+    ("adaptor_type", "value", "expected", "order"),
+    [
+        (SeriesTwoportAdaptor, 1.75, 0.25, (1, 0)),
+        (ParallelTwoportAdaptor, 2, 0, (1, 0)),
+        (SeriesThreeportAdaptor, (1.25, 0.5), (0.25, 0.5), (2, 1, 0)),
+        (ParallelThreePortAdaptor, (0.5, 1.25), (0.5, 0.25), (0, 2, 1)),
+        (ReflectionFreeSeriesThreeportAdaptor, 0.75, 0.25, (2, 1, 0)),
+        (ReflectionFreeParallelThreePortAdaptor, 1, 0, (2, 1, 0)),
+        (SeriesFourPortAdaptor, (0.5, 1, 0.25), (0.5, 0.25, 0.25), (0, 3, 2, 1)),
+        (ParallelFourPortAdaptor, (0, 0.5, 1.5), (0, 0.5, 0), (0, 1, 3, 2)),
+        (SeriesThreeportAdaptor, (0.8, 0.4), (0.8, 0.4), (0, 1, 2)),
+        (ParallelThreePortAdaptor, (0.9, 0.9), (2 - 1.8, 0.9), (2, 1, 0)),
+        (ParallelThreePortAdaptor, (0.5, 0.25), (0.5, 0.25), (0, 1, 2)),
+    ],
+)
+def test_normalize_adaptor(adaptor_type, value, expected, order):
+    inputs = [Input() for _ in order]
+    adaptor = adaptor_type(value, *inputs)
+    outputs = [Output(port) for port in adaptor.outputs]
+    original = SFG(inputs, outputs)
+    ports = list(zip(adaptor.inputs, adaptor.outputs, strict=True))
+
+    for _ in range(2):
+        adaptor.normalize()
+        assert adaptor.value == expected
+        for index, old_index in enumerate(order):
+            in_port, out_port = ports[old_index]
+            assert adaptor.input(index) is in_port
+            assert adaptor.output(index) is out_port
+            assert in_port.index == out_port.index == index
+
+    normalized = SFG(inputs, outputs)
+    values = [2 + 1j, -3, 5, 7][: len(order)]
+    assert normalized.evaluate_outputs(values) == pytest.approx(
+        original.evaluate_outputs(values)
+    )
+
+
+def test_normalize_wdf_adaptors():
+    a, b = Input(), Input()
+    series = SeriesTwoportAdaptor(1.75, a, b)
+    inner = SFG([a, b], [Output(port) for port in series.outputs])
+    inputs = [Input(), Input(), Input()]
+    nested = inner(*inputs[:2])
+    parallel = ParallelThreePortAdaptor((0.5, 1.25), *nested.outputs, inputs[2])
+    symmetric = SymmetricTwoportAdaptor(-0.75, *parallel.outputs[:2])
+    original = SFG(
+        inputs, [Output(p) for p in (*symmetric.outputs, parallel.output(2))]
+    )
+
+    normalized = original.normalize_wdf_adaptors()
+    assert normalized.find_by_type(ParallelThreePortAdaptor)[0].value == (0.5, 0.25)
+    assert normalized.find_by_type(SymmetricTwoportAdaptor)[0].value == -0.75
+    assert (
+        normalized.find_by_type(SFG)[0].find_by_type(SeriesTwoportAdaptor)[0].value
+        == 0.25
+    )
+    assert original.find_by_type(ParallelThreePortAdaptor)[0].value == (0.5, 1.25)
+    assert (
+        original.find_by_type(SFG)[0].find_by_type(SeriesTwoportAdaptor)[0].value
+        == 1.75
+    )
+    values = [2 + 1j, -3, 5]
+    assert normalized.evaluate_outputs(values) == pytest.approx(
+        original.evaluate_outputs(values)
+    )
 
 
 class TestSymmetricTwoportAdaptor:
