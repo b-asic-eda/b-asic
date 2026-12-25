@@ -6,7 +6,12 @@ import numpy as np
 import pytest
 
 from b_asic.comparison_operations import Select
-from b_asic.core_operations import Constant, ConstantMultiplication, CopySign
+from b_asic.core_operations import (
+    Constant,
+    ConstantMultiplication,
+    CopySign,
+    GivensRotation,
+)
 from b_asic.sfg_generators import (
     cholesky_decomposition,
     eigenvalue_decomposition,
@@ -279,6 +284,71 @@ def test_jacobi_first_rotation_uses_coefficients_directly(data_type, products, p
     # the identity just wires the coefficients (with one sign change).
     assert counts["mul"] + counts["mads"] == products
     assert counts["condneg"] == (1 if data_type == "real" else 0)
+
+
+def test_jacobi_givens_keeps_identity_inputs_and_unused_outputs():
+    evd = eigenvalue_decomposition(2, sweeps=1, pe="givens")
+    rotations = evd.find_by_type(GivensRotation)
+    assert sorted(
+        tuple(port.connected_source.operation.value for port in op.inputs[:2])
+        for op in rotations
+    ) == [(0, 1), (1, 0)]
+    simplified = evd.constant_propagation()
+    assert not simplified.find_by_type(GivensRotation)
+    np.testing.assert_allclose(simplified.evaluate(1, -2, 4), evd.evaluate(1, -2, 4))
+
+    svd = singular_value_decomposition(
+        2, method="jacobi_two_sided", pe="givens", values_only=True
+    )
+    rotations = svd.find_by_type(GivensRotation)
+    # Two angle combinations, two right updates and two left updates.
+    assert len(rotations) == 6
+    unused = [
+        port
+        for op in rotations
+        for port in op.outputs
+        if isinstance(port.signals[0].destination.operation, Sink)
+    ]
+    assert len(unused) == 2
+    simplified = svd.sink_propagation()
+    assert len(simplified.find_by_type(GivensRotation)) == 4
+    expanded = svd.expand(GivensRotation)
+    assert not expanded.find_by_type(GivensRotation)
+    data = [1, -2, 3, 4]
+    for graph in (simplified, expanded):
+        np.testing.assert_allclose(
+            graph.evaluate_outputs(data), svd.evaluate_outputs(data)
+        )
+
+
+@pytest.mark.parametrize(
+    "generator", [eigenvalue_decomposition, singular_value_decomposition]
+)
+@pytest.mark.parametrize(
+    "method", ["jacobi_one_sided", "jacobi_one_sided_tracked", "jacobi_two_sided"]
+)
+@pytest.mark.parametrize("data_type", ["real", "split"])
+@pytest.mark.parametrize("values_only", [False, True])
+def test_jacobi_givens(generator, method, data_type, values_only):
+    kwargs = {
+        "method": method,
+        "data_type": data_type,
+        "sweeps": 1,
+        "ordering": "systolic",
+        "values_only": values_only,
+        "retain_small_pivots": False,
+        "use_jacobi_pivot_params": True,
+    }
+    graph = generator(3, pe="givens", **kwargs)
+    reference = generator(3, **kwargs)
+    assert graph.find_by_type(GivensRotation)
+    assert not reference.find_by_type(GivensRotation)
+    assert all(port.signals for op in graph.operations for port in op.outputs)
+    rng = np.random.default_rng(42)
+    for data in (np.zeros(graph.input_count), rng.normal(size=graph.input_count)):
+        np.testing.assert_allclose(
+            graph.evaluate_outputs(data), reference.evaluate_outputs(data), atol=1e-12
+        )
 
 
 @pytest.mark.parametrize("fused", [False, True])
@@ -586,7 +656,16 @@ def test_svd_values_only(method, data_type, n, mem, pe):
             assert output.address == j
     assert all(port.signals for op in graph.operations for port in op.outputs)
     products = "mads" if pe == "mads" else "mul"
-    assert graph.operation_counter()[products] < full.operation_counter()[products]
+    if method == "jacobi_two_sided" and data_type == "real" and n <= 2:
+        # The first rotation wires the identity directly. Only the sign
+        # corrections on U are saved, not any multiplications.
+        assert graph.operation_counter()[products] == full.operation_counter()[products]
+        assert (
+            full.operation_counter()["condneg"] - graph.operation_counter()["condneg"]
+            == n * n
+        )
+    else:
+        assert graph.operation_counter()[products] < full.operation_counter()[products]
     if n == 2 and method == "jacobi_two_sided":
         kwargs["sweeps"] = 1
         single = singular_value_decomposition(m, n, values_only=True, **kwargs)
