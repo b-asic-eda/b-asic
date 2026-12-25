@@ -473,39 +473,58 @@ std::vector<Point> place(const Graph& g, const std::vector<Point>& sizes, const 
 			for (auto n : order)
 				if (members.count(n))
 					nodes.push_back(n);
-			std::map<Signature, std::vector<Index>> bands;
+			struct Band {
+				std::map<Index, std::vector<Index>> layers;
+				double height = 0, top = 0;
+			};
+			std::map<Signature, Band> bands;
 			for (auto n : nodes)
 				if (!signatures[n].empty())
-					bands[signatures[n]].push_back(n);
+					bands[signatures[n]].layers[ranks[n]].push_back(n);
 			if (bands.empty())
-				bands[{}] = nodes;
+				for (auto n : nodes)
+					bands[{}].layers[ranks[n]].push_back(n);
+			auto height_of = [&](const std::vector<Index>& layer) {
+				double h = 2 * spacing * (layer.size() - 1);
+				for (auto n : layer)
+					h += blocks[n].size[1];
+				return h;
+			};
+			// Only bands sharing a column need to stack. Pack from both sides
+			// and average the two feasible placements about a common zero axis.
+			// This lets successive forks reuse rows without favoring either side.
+			std::map<Index, double> extent;
+			auto pack_band = [&](const Band& band) {
+				double offset = 0;
+				for (const auto& layer : band.layers)
+					offset = std::max(offset, extent[layer.first]);
+				for (const auto& layer : band.layers)
+					extent[layer.first] = offset + band.height + 4 * spacing;
+				return offset;
+			};
+			for (auto& [signature, band] : bands) {
+				for (const auto& layer : band.layers)
+					band.height = std::max(band.height, height_of(layer.second));
+				band.top = pack_band(band);
+			}
+			extent.clear();
+			for (auto it = bands.rbegin(); it != bands.rend(); ++it) {
+				auto& band = it->second;
+				band.top = (band.top - pack_band(band) - band.height) / 2;
+			}
 			std::map<Index, double> ys;
 			std::map<Index, Point> limits;
 			std::map<Index, std::vector<Point>> occupied;
-			double band_top = 0;
-			for (const auto& band : bands) {
-				std::map<Index, std::vector<Index>> layers;
-				for (auto n : band.second)
-					layers[ranks[n]].push_back(n);
-				auto height_of = [&](const std::vector<Index>& layer) {
-					double h = 2 * spacing * (layer.size() - 1);
-					for (auto n : layer)
-						h += blocks[n].size[1];
-					return h;
-				};
-				double band_height = 0;
-				for (const auto& layer : layers)
-					band_height = std::max(band_height, height_of(layer.second));
-				for (const auto& layer : layers) {
-					double y = band_top + (band_height - height_of(layer.second)) / 2;
+			for (const auto& [signature, band] : bands) {
+				for (const auto& layer : band.layers) {
+					double y = band.top + (band.height - height_of(layer.second)) / 2;
 					for (auto n : layer.second) {
 						ys[n] = y;
-						limits[n] = {band_top, band_top + band_height};
+						limits[n] = {band.top, band.top + band.height};
 						occupied[ranks[n]].push_back({y, y + blocks[n].size[1]});
 						y += blocks[n].size[1] + 2 * spacing;
 					}
 				}
-				band_top += band_height + 4 * spacing;
 			}
 			for (auto n : nodes)
 				if (!ys.count(n)) {
@@ -518,7 +537,7 @@ std::vector<Point> place(const Graph& g, const std::vector<Point>& sizes, const 
 							sum += ys[m] + blocks[m].axis;
 							++num;
 						}
-					double height = blocks[n].size[1], desired = (num ? sum / num : (band_top - 4 * spacing) / 2) - blocks[n].axis;
+					double height = blocks[n].size[1], desired = (num ? sum / num : 0) - blocks[n].axis;
 					auto& intervals = occupied[ranks[n]];
 					std::vector<double> candidates{desired};
 					for (auto interval : intervals) {
@@ -568,7 +587,7 @@ std::vector<Point> place(const Graph& g, const std::vector<Point>& sizes, const 
 				std::set<Index> all(dag.next[n].begin(), dag.next[n].end()), same;
 				all.insert(dag.previous[n].begin(), dag.previous[n].end());
 				for (auto m : all)
-					if (limits[m] == limits[n])
+					if (signatures[m] == signatures[n])
 						same.insert(m);
 				neighbors[n] = same.empty() ? all : same;
 			}
