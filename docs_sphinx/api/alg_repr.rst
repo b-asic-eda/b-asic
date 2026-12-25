@@ -1,8 +1,9 @@
 Algorithmic Representations
 ===========================
 
-Modules for representing and generating signal flow graphs (SFGs) and their components, as well as for alternative algorithmic
-representations, such as state-space and transfer functions.
+Modules for representing and transforming signal flow graphs (SFGs) and their
+components, as well as alternative representations such as state-space models
+and transfer functions. For graphs of specific algorithms, see :doc:`sfg_generators`.
 
 .. toctree::
     :maxdepth: 1
@@ -10,7 +11,6 @@ representations, such as state-space and transfer functions.
     sfg.rst
     rewrites.rst
     signal.rst
-    sfg_generators.rst
     llvm.rst
     graph_component.rst
     operation.rst
