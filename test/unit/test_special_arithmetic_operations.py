@@ -18,6 +18,8 @@ from b_asic import (
     Constant,
     FastSimulation,
     Input,
+    JacobiParameters,
+    JacobiPivot,
     Max,
     Min,
     Negation,
@@ -30,6 +32,114 @@ from b_asic import (
     Subtraction,
 )
 from b_asic.data_type import DataType
+
+
+@pytest.mark.parametrize("retain", [True, False])
+def test_jacobi_pivot(retain):
+    x = Input()
+    pivot = JacobiPivot(
+        x,
+        threshold=0.5,
+        retain_small_pivots=retain,
+        latency=3,
+        latency_offsets={"out0": 2},
+    )
+    assert (pivot.input_count, pivot.output_count) == (1, 2)
+    assert not pivot.is_linear
+    copied = pivot.copy()
+    assert copied.param("threshold") == 0.5
+    assert copied.retain_small_pivots is retain
+    assert [port.latency_offset for port in copied.outputs] == [2, 3]
+    graph = SFG([x], [Output(port) for port in pivot.outputs])
+    expanded = graph.expand(JacobiPivot)
+    assert not expanded.find_by_type(JacobiPivot)
+    for value in (0, -0.25, 0.25, -0.5, 0.5, -2, 2):
+        expected = [value if retain else 0, 0] if abs(value) < 0.5 else [0, abs(value)]
+        assert graph.evaluate(value) == expected
+        assert expanded.evaluate(value) == expected
+    skipped = -0.25 if retain else 0
+    for simulator in (Simulation, FastSimulation):
+        sim = simulator(graph, [[-0.25, -0.5]])
+        assert sim.step() == pytest.approx([skipped, 0])
+        assert sim.step() == pytest.approx([0, 0.5])
+    assert graph.complex_to_real().evaluate(-0.25, 0) == [skipped, 0, 0, 0]
+    with pytest.raises(TypeError, match="retain_small_pivots"):
+        JacobiPivot(retain_small_pivots=1)
+    copied.threshold = 0
+    assert copied.evaluate(-0.25) == (0, 0.25)
+    for threshold in (True, -1, np.nan, np.inf, 1j):
+        with pytest.raises(ValueError, match="threshold"):
+            JacobiPivot(threshold=threshold)
+    with pytest.raises(ValueError, match="complex"):
+        pivot.evaluate(1j)
+
+
+@pytest.mark.parametrize(("delta", "r"), [(3, 2), (-3, 2), (0.0, 1), (-0.0, 1)])
+def test_jacobi_parameters(delta, r):
+    operation = JacobiParameters()
+    assert (operation.input_count, operation.output_count) == (2, 3)
+    assert not operation.is_linear
+    assert not operation.is_swappable
+    c, s, shift = operation.evaluate_outputs([delta, r])
+    assert c >= 0
+    assert math.copysign(1, s) == math.copysign(1, delta)
+    rotation = np.array([[c, s], [-s, c]])
+    np.testing.assert_allclose(rotation.T @ rotation, np.eye(2), atol=1e-15)
+    matrix = np.array([[0, r], [r, delta]])
+    np.testing.assert_allclose(
+        rotation.T @ matrix @ rotation, np.diag([-shift, delta + shift]), atol=1e-15
+    )
+    assert operation.to_sfg().evaluate(delta, r) == pytest.approx((c, s, shift))
+
+
+def test_jacobi_parameters_graph():
+    delta, r = Input(), Input()
+    op = JacobiParameters(
+        delta,
+        r,
+        eps_safe=0.25,
+        latency=8,
+        latency_offsets={"out2": 5},
+        execution_time=2,
+    )
+    copied = op.copy()
+    assert copied.eps_safe == 0.25
+    assert [port.latency_offset for port in copied.outputs] == [8, 8, 5]
+    assert copied.execution_time == 2
+    graph = SFG([delta, r], [Output(port) for port in op.outputs])
+    expanded = graph.expand(JacobiParameters)
+    assert not expanded.find_by_type(JacobiParameters)
+    for g in (graph, expanded):
+        assert g.evaluate(0, 0) == [1, 0, 0]
+        assert g.evaluate(-1, 0.125) == [1, 0, 0]
+        assert g.evaluate(0, 0.25) == pytest.approx([2**-0.5, 2**-0.5, 0.25])
+    for simulator in (Simulation, FastSimulation):
+        assert simulator(graph, [3, 2]).step() == pytest.approx(
+            [2 / math.sqrt(5), 1 / math.sqrt(5), 1]
+        )
+    assert graph.complex_to_real().evaluate(3, 0, 2, 0) == pytest.approx(
+        [2 / math.sqrt(5), 0, 1 / math.sqrt(5), 0, 1, 0]
+    )
+
+
+@pytest.mark.parametrize("scale", [1e-310, 8e307])
+def test_jacobi_parameters_range(scale):
+    op = JacobiParameters()
+    for evaluate in (op.evaluate, op.to_sfg().evaluate):
+        c, s, shift = evaluate(scale, scale)
+        assert c * c + s * s == pytest.approx(1)
+        assert s / c == pytest.approx((math.sqrt(5) - 1) / 2)
+        assert shift / scale == pytest.approx(s / c)
+
+
+def test_jacobi_parameters_invalid():
+    for threshold in (True, -1, np.nan, np.inf):
+        with pytest.raises(ValueError, match="eps_safe"):
+            JacobiParameters(eps_safe=threshold)
+    with pytest.raises(ValueError, match="nonnegative"):
+        JacobiParameters().evaluate(2, -1)
+    with pytest.raises(ValueError, match="complex"):
+        JacobiParameters().evaluate(1j, 1)
 
 
 @pytest.mark.parametrize(
