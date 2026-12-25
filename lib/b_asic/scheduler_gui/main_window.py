@@ -12,7 +12,6 @@ import os
 import pickle
 import sys
 import webbrowser
-from collections import deque
 from collections.abc import Callable
 from functools import partial
 from importlib.machinery import SourceFileLoader
@@ -28,7 +27,6 @@ import qtpy.QtCore
 from qtpy.QtCore import (
     QByteArray,
     QCoreApplication,
-    QFileInfo,
     QPointF,
     QRectF,
     QSettings,
@@ -60,6 +58,7 @@ from b_asic.graph_component import GraphComponent, GraphID
 from b_asic.gui_utils.about_window import AboutWindow
 from b_asic.gui_utils.icons import get_icon
 from b_asic.gui_utils.mpl_window import MPLWidget
+from b_asic.gui_utils.recent_files import update_recent_file_list
 from b_asic.gui_utils.theme import (
     apply_theme,
     install_theme_menu,
@@ -150,7 +149,6 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
     _converted_color_per_type: ClassVar[dict[str, str]] = {}
     _changed_operation_colors: dict[str, QColor]
     _recent_files_actions: list[QAction]
-    _recent_file_paths: deque[str]
     _file_name: str | None
 
     def __init__(self) -> None:
@@ -177,7 +175,6 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
         # Recent files
         self._max_recent_files = 4
         self._recent_files_actions = []
-        self._recent_file_paths = deque(maxlen=self._max_recent_files)
         self._create_recent_file_actions_and_menus()
 
         self._init_graphics()
@@ -590,7 +587,7 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
             )
             return
 
-        self._add_recent_file(abs_path_filename)
+        self._update_recent_file_list(abs_path_filename)
 
         schedule_obj_list = dict(
             inspect.getmembers(module, (lambda x: isinstance(x, Schedule)))
@@ -704,7 +701,7 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
             return
         with Path(self._file_name).open("wb") as f:
             pickle.dump(self._schedule, f)
-        self._add_recent_file(self._file_name)
+        self._update_recent_file_list(self._file_name)
         self.update_statusbar(self.tr("Schedule saved successfully"))
 
     @Slot()
@@ -727,7 +724,7 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
         self._file_name = filename
         with Path(self._file_name).open("wb") as f:
             pickle.dump(self._schedule, f)
-        self._add_recent_file(self._file_name)
+        self._update_recent_file_list(self._file_name)
         self.update_statusbar(self.tr("Schedule saved successfully"))
 
     @Slot()
@@ -771,7 +768,7 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
 
         self.open(schedule)
         self._file_name = abs_path_filename
-        self._add_recent_file(abs_path_filename)
+        self._update_recent_file_list(abs_path_filename)
         settings = QSettings()
         settings.setValue("scheduler/last_opened_file", self._file_name)
         self._toggle_file_loaded(True)
@@ -1471,39 +1468,16 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
             if not dock.isClosed():
                 dock.widget().refresh(self._schedule)
 
-    def _update_recent_file_list(self) -> None:
-        settings = QSettings()
-        rfp = cast(deque, settings.value("scheduler/recentFiles"))
-        if rfp:
-            dequelen = len(rfp)
-            if dequelen > 0:
-                for i in range(dequelen):
-                    action = self._recent_files_actions[i]
-                    action.setText(rfp[i])
-                    action.setData(QFileInfo(rfp[i]))
-                    action.setVisible(True)
-
-                for i in range(dequelen, self._max_recent_files):
-                    self._recent_files_actions[i].setVisible(False)
+    def _update_recent_file_list(self, filename: str | Path | None = None) -> None:
+        update_recent_file_list(
+            QSettings(), "scheduler/recentFiles", self._recent_files_actions, filename
+        )
 
     def _open_recent_file(self, action) -> None:
         if action.data().filePath().endswith(".bsc"):
             self._open_schedule_file(action.data().filePath())
         else:
             self._load_from_file(action.data().filePath())
-
-    def _add_recent_file(self, filename) -> None:
-        settings = QSettings()
-        rfp = cast(deque, settings.value("scheduler/recentFiles"))
-        if rfp:
-            if filename not in rfp:
-                rfp.append(filename)
-        else:
-            rfp = deque(maxlen=self._max_recent_files)
-            rfp.append(filename)
-        settings.setValue("scheduler/recentFiles", rfp)
-
-        self._update_recent_file_list()
 
     def _zoom_to_fit(self, event=None) -> None:
         """Zoom to fit schedule in window keeping aspect ratio."""

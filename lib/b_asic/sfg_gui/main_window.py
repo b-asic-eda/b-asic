@@ -8,7 +8,6 @@ import importlib.util
 import logging
 import sys
 import webbrowser
-from collections import deque
 from collections.abc import Sequence
 from pathlib import Path
 from types import ModuleType
@@ -52,6 +51,7 @@ from b_asic.gui_utils.about_window import AboutWindow
 from b_asic.gui_utils.decorators import decorate_class, handle_error
 from b_asic.gui_utils.icons import get_icon
 from b_asic.gui_utils.plot_window import PlotWindow
+from b_asic.gui_utils.recent_files import update_recent_file_list
 from b_asic.gui_utils.theme import (
     apply_theme,
     current_theme,
@@ -176,7 +176,6 @@ class SFGMainWindow(QMainWindow):
         # Add operations
         self._max_recent_files = 4
         self._recent_files_actions: list[QAction] = []
-        self._recent_files_paths: deque[str] = deque(maxlen=self._max_recent_files)
 
         self._operation_palettes = (
             (b_asic.core_operations, self._ui.core_operations_list),
@@ -481,7 +480,7 @@ class SFGMainWindow(QMainWindow):
             )
             return
 
-        self._add_recent_file(module)
+        self._update_recent_file_list(module)
 
         while sfg.name in self._sfg_dict:
             self._logger.warning(
@@ -597,36 +596,13 @@ class SFGMainWindow(QMainWindow):
             self.showFullScreen()
             self._fullscreen_action.setIcon(get_icon("full-screen-exit"))
 
-    def _read_recent_files(self, settings: QSettings) -> deque[str]:
-        try:
-            paths = settings.value("SFG/recentFiles", [])
-        except RuntimeError:
-            # PySide6 cannot deserialize a deque saved by an older version.
-            self._logger.warning("Discarding unreadable recent-file history")
-            settings.remove("SFG/recentFiles")
-            paths = []
-        return deque(paths or [], maxlen=self._max_recent_files)
-
-    def _update_recent_file_list(self) -> None:
-        rfp = self._read_recent_files(QSettings())
-        for i, action in enumerate(self._recent_files_actions):
-            action.setVisible(i < len(rfp))
-            if i < len(rfp):
-                action.setText(str(rfp[i]))
-                action.setData(QFileInfo(str(rfp[i])))
+    def _update_recent_file_list(self, filename: str | Path | None = None) -> None:
+        update_recent_file_list(
+            QSettings(), "SFG/recentFiles", self._recent_files_actions, filename
+        )
 
     def _open_recent_file(self, action) -> None:
         self._load_from_file(action.data().filePath())
-
-    def _add_recent_file(self, module) -> None:
-        settings = QSettings()
-        rfp = self._read_recent_files(settings)
-        if module not in rfp:
-            rfp.append(module)
-
-        settings.setValue("SFG/recentFiles", list(rfp))
-
-        self._update_recent_file_list()
 
     def exit_app(self, event=None) -> None:
         """Exit the application."""
