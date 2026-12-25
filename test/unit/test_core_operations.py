@@ -13,8 +13,10 @@ from b_asic import (
     Comparator,
     ComplexConjugate,
     Constant,
+    ConstantGivensRotation,
     ConstantMultiplication,
     Division,
+    GivensRotation,
     Hypot,
     ImaginaryMultiplication,
     Input,
@@ -359,6 +361,54 @@ class TestHypot:
         operation.swap_io()
         assert operation.input(0).connected_source is b.output(0)
         assert operation.complex_to_real().evaluate(3, 7, -4, 9) == [5, 0]
+
+
+class TestGivensRotation:
+    """Tests for variable and fixed Givens rotations."""
+
+    def test_variable_rotation(self):
+        rotation = GivensRotation()
+        assert (rotation.input_count, rotation.output_count) == (4, 2)
+        assert not rotation.is_linear
+        assert rotation.evaluate_outputs([3, 4, 0.6, 0.8]) == pytest.approx([5, 0])
+        assert rotation.to_sfg().evaluate(2, 3, 0, 1) == [3, -2]
+
+    def test_linearity(self):
+        assert GivensRotation(Input(), Input(), Constant(0), Constant(1)).is_linear
+        assert GivensRotation(Constant(3), Constant(4), Input(), Input()).is_linear
+        assert not GivensRotation(Input(), Constant(4), Constant(0), Input()).is_linear
+
+    @pytest.mark.parametrize("angle", [0, np.pi / 2, -np.pi / 3])
+    def test_constant_angle(self, angle):
+        rotation = ConstantGivensRotation(angle=angle)
+        assert (rotation.input_count, rotation.output_count) == (2, 2)
+        assert rotation.is_linear
+        c, s = np.cos(angle), np.sin(angle)
+        assert rotation.value == pytest.approx((c, s))
+        expected = GivensRotation().evaluate(2, 3, c, s)
+        assert rotation.evaluate_outputs([2, 3]) == pytest.approx(expected)
+        assert ConstantGivensRotation(angle).to_sfg().evaluate(2, 3) == pytest.approx(
+            expected
+        )
+
+    def test_constant_pair(self):
+        rotation = ConstantGivensRotation((2, -1), latency=3)
+        copied = rotation.copy()
+        rotation.value = (1, 0)
+        assert rotation.evaluate(3, 4) == (3, 4)
+        assert copied.latency == 3
+        assert copied.evaluate(3, 4) == (2, 11)
+        assert copied.to_sfg().evaluate(3, 4) == [2, 11]
+
+    def test_invalid_coefficients(self):
+        x, y = Input(), Input()
+        with pytest.raises(ValueError, match="either value or angle"):
+            ConstantGivensRotation((1, 0), x, y, angle=0)
+        with pytest.raises(ValueError, match="pair"):
+            ConstantGivensRotation((1,), x, y)
+        with pytest.raises(TypeError, match="coefficients must be real"):
+            ConstantGivensRotation((1, "s"), x, y)
+        assert x.output(0).signal_count == y.output(0).signal_count == 0
 
 
 class TestSquareRoot:

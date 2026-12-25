@@ -41,7 +41,9 @@ Coefficient policies
 ``"value"`` (the default) uses stored numbers, ``"name"`` uses operation names
 with graph IDs as a fallback, and ``"graph_id"`` uses qualified graph IDs.
 Integers and rational values remain exact; floats are not rationalized.
-Constant, ConstantMultiplication, and WDF adaptors participate. Two-port and
+Constant, ConstantMultiplication, ConstantGivensRotation, and WDF adaptors
+participate. ConstantGivensRotation uses suffixes ``_0`` and ``_1`` for the
+cosine and sine, respectively, even when constructed from an angle. Two-port and
 reflection-free three-port adaptors use one shared coefficient. General
 three- and four-port adaptors use two and three independent coefficients,
 respectively. Their names and qualified graph IDs have zero-based suffixes,

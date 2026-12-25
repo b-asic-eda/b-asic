@@ -53,7 +53,8 @@ class SymbolicContext:
 
     ``sp`` exposes SymPy without requiring operations to import it eagerly.
     ``coefficient(operation)`` resolves an original Constant,
-    ConstantMultiplication, or WDF adaptor. For tuple-valued coefficients,
+    ConstantMultiplication, ConstantGivensRotation, or WDF adaptor.
+    For tuple-valued coefficients,
     ``coefficient(operation, index)`` selects an entry, identified with an
     indexed suffix such as ``_0``, ``_1``, or ``_2``. Coefficients introduced by
     composite expansion retain their numerical values. ``number(value)``
@@ -591,7 +592,11 @@ class SymbolicStateSpace(_SymbolicResult):
 def _from_sfg(sfg: SFG, coefficients: CoefficientPolicy) -> SymbolicSFG:
     """Extract expressions through a virtual flattening with stable identities."""
     from b_asic.comparison_operations import Select  # noqa: PLC0415
-    from b_asic.core_operations import Constant, ConstantMultiplication  # noqa: PLC0415
+    from b_asic.core_operations import (  # noqa: PLC0415
+        Constant,
+        ConstantGivensRotation,
+        ConstantMultiplication,
+    )
     from b_asic.operation import Operation  # noqa: PLC0415
     from b_asic.sfg import SFG  # noqa: PLC0415
     from b_asic.special_operations import Delay, Input, Output  # noqa: PLC0415
@@ -618,7 +623,7 @@ def _from_sfg(sfg: SFG, coefficients: CoefficientPolicy) -> SymbolicSFG:
                 delays.append(op)
                 continue
             if original and isinstance(
-                op, (Constant, ConstantMultiplication, _Adaptor)
+                op, (Constant, ConstantMultiplication, ConstantGivensRotation, _Adaptor)
             ):
                 coefficient_ids[op] = graph_id
             if isinstance(op, (Input, Output)) or not op.output_count:

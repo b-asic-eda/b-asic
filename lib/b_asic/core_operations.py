@@ -2075,6 +2075,283 @@ class Hypot(AbstractOperation):
         return _real_valued(self, inputs, sinks)
 
 
+def _givens_rotation(x, y, c, s):
+    """Apply the same rotation to numbers, symbolic expressions, or graph inputs."""
+    return x * c + y * s, y * c - x * s
+
+
+class _GivensRotation(AbstractOperation):
+    """Share propagation using the operand order x, y, c, s for both rotations."""
+
+    def _rotation_constants(self) -> dict[int, Num]:
+        constants = {
+            i: source.operation.value
+            for i, port in enumerate(self.inputs)
+            if (source := port.connected_source) is not None
+            and isinstance(source.operation, Constant)
+        }
+        if isinstance(self, ConstantGivensRotation):
+            constants[2], constants[3] = self.value
+        return constants
+
+    def _constant_propagation(self) -> "SFG | None":
+        from b_asic.sfg import SFG  # noqa: PLC0415
+        from b_asic.special_operations import Input, Output  # noqa: PLC0415
+
+        constants = self._rotation_constants()
+        if len(constants) == 4:
+            return super()._constant_propagation()
+        if 0 in constants.values():
+            return self._rotation_arithmetic(constants)
+        if isinstance(self, GivensRotation) and all(
+            isinstance(constants.get(i), numbers.Real) for i in (2, 3)
+        ):
+            inputs = [Input() for _ in self.inputs]
+            rotation = ConstantGivensRotation(
+                (constants[2], constants[3]), *inputs[:2], name=self.name
+            )
+            return SFG(inputs, [Output(port) for port in rotation.outputs])
+        return None
+
+    def _sink_propagation(self) -> "SFG | None":
+        from b_asic.utility_operations import Sink  # noqa: PLC0415
+
+        unused = {
+            i
+            for i, port in enumerate(self.outputs)
+            if all(
+                signal.destination is not None
+                and isinstance(signal.destination.operation, Sink)
+                for signal in port.signals
+            )
+        }
+        if not unused:
+            return None
+        if len(unused) == 2:
+            return super()._sink_propagation()
+        return self._rotation_arithmetic(self._rotation_constants(), unused.pop())
+
+    def _rotation_arithmetic(
+        self, constants: dict[int, Num], unused: int | None = None
+    ) -> "SFG":
+        """Build only the live rows and nonzero products of the rotation matrix."""
+        from b_asic.sfg import SFG  # noqa: PLC0415
+        from b_asic.special_operations import Input, Output  # noqa: PLC0415
+        from b_asic.utility_operations import DontCare  # noqa: PLC0415
+
+        inputs = [Input() for _ in self.inputs]
+        zeros = {i for i, value in constants.items() if value == 0}
+
+        def product(i, j, *, negate=False):
+            if i in zeros or j in zeros:
+                return Constant(0)
+            if i in constants and j in constants:
+                value = constants[i] * constants[j]
+                return Constant(-value if negate else value)
+            if i in constants:
+                i, j = j, i
+            if j not in constants:
+                result = Multiplication(inputs[i], inputs[j])
+                return Negation(result) if negate else result
+            scale = -constants[j] if negate else constants[j]
+            if scale == 1:
+                return inputs[i]
+            if scale == -1:
+                return Negation(inputs[i])
+            return ConstantMultiplication(scale, inputs[i])
+
+        def row(i):
+            if i == unused:
+                return DontCare()
+            if i in zeros or 2 in zeros:
+                return product(1 - i, 3, negate=i == 1)
+            if 1 - i in zeros or 3 in zeros:
+                return product(i, 2)
+            combine = Addition if i == 0 else Subtraction
+            return combine(product(i, 2), product(1 - i, 3), name=self.name)
+
+        return SFG(inputs, [Output(row(0)), Output(row(1))])
+
+
+class GivensRotation(_GivensRotation):
+    r"""
+    Apply a Givens rotation with two signal inputs and two coefficient inputs.
+
+    .. math::
+
+        \begin{bmatrix} y_0 \\ y_1 \end{bmatrix}
+        =
+        \begin{bmatrix} c & s \\ -s & c \end{bmatrix}
+        \begin{bmatrix} x_0 \\ x_1 \end{bmatrix}
+
+    Parameters
+    ----------
+    in0, in1 : SignalSourceProvider, optional
+        Components of the vector to rotate.
+    in2, in3 : SignalSourceProvider, optional
+        Cosine and sine coefficients, respectively.
+    name : Name, optional
+        Operation name.
+    latency : int, optional
+        Operation latency.
+    latency_offsets : dict[str, int], optional
+        Input and output latency offsets.
+    execution_time : int, optional
+        Time before the operation can be reused.
+
+    See Also
+    --------
+    ConstantGivensRotation
+    """
+
+    def __init__(
+        self,
+        in0: SignalSourceProvider | None = None,
+        in1: SignalSourceProvider | None = None,
+        in2: SignalSourceProvider | None = None,
+        in3: SignalSourceProvider | None = None,
+        name: Name = Name(""),
+        latency: int | None = None,
+        latency_offsets: dict[str, int] | None = None,
+        execution_time: int | None = None,
+    ) -> None:
+        """Construct a four-input Givens rotation."""
+        super().__init__(
+            input_count=4,
+            output_count=2,
+            name=Name(name),
+            input_sources=[in0, in1, in2, in3],
+            latency=latency,
+            latency_offsets=latency_offsets,
+            execution_time=execution_time,
+        )
+
+    @classmethod
+    def type_name(cls) -> TypeName:
+        return TypeName("grot")
+
+    @property
+    def is_linear(self) -> bool:
+        # Every product has a constant factor if either pair is constant.
+        return any(
+            all(
+                port.connected_source is not None
+                and port.connected_source.operation.is_constant
+                for port in pair
+            )
+            for pair in (self.inputs[:2], self.inputs[2:])
+        )
+
+    def evaluate(self, x, y, c, s, data_type=None):
+        return _givens_rotation(x, y, c, s)
+
+    def _sympy(self, inputs, output_index, context):
+        return _givens_rotation(*inputs)[output_index]
+
+
+class ConstantGivensRotation(_GivensRotation):
+    r"""
+    Apply a :class:`GivensRotation` with fixed cosine and sine coefficients.
+
+    .. math::
+
+        \begin{bmatrix} y_0 \\ y_1 \end{bmatrix}
+        =
+        \begin{bmatrix} c & s \\ -s & c \end{bmatrix}
+        \begin{bmatrix} x_0 \\ x_1 \end{bmatrix}
+
+    For an angle :math:`\theta`, the coefficient matrix is
+
+    .. math::
+
+        \begin{bmatrix}
+            \cos\theta & \sin\theta \\
+            -\sin\theta & \cos\theta
+        \end{bmatrix}.
+
+    Parameters
+    ----------
+    value : float or tuple[float, float], optional
+        Angle in radians or a pair ``(c, s)`` used without normalization.
+        The default is the identity rotation.
+    in0, in1 : SignalSourceProvider, optional
+        Components of the vector to rotate.
+    name : Name, optional
+        Operation name.
+    latency : int, optional
+        Operation latency.
+    latency_offsets : dict[str, int], optional
+        Input and output latency offsets.
+    execution_time : int, optional
+        Time before the operation can be reused.
+    angle : float, optional
+        Angle in radians, as an alternative to *value*.
+    """
+
+    is_linear = True
+
+    def __init__(
+        self,
+        value: float | tuple[float, float] | None = None,
+        in0: SignalSourceProvider | None = None,
+        in1: SignalSourceProvider | None = None,
+        name: Name = Name(""),
+        latency: int | None = None,
+        latency_offsets: dict[str, int] | None = None,
+        execution_time: int | None = None,
+        *,
+        angle: float | None = None,
+    ) -> None:
+        """Construct a two-input Givens rotation."""
+        if angle is not None:
+            if value is not None:
+                raise ValueError("Specify either value or angle, not both.")
+            if not isinstance(angle, numbers.Real):
+                raise TypeError("The rotation angle must be real.")
+            value = angle
+        coefficients = self._coefficients((1, 0) if value is None else value)
+        super().__init__(
+            input_count=2,
+            output_count=2,
+            name=Name(name),
+            input_sources=[in0, in1],
+            latency=latency,
+            latency_offsets=latency_offsets,
+            execution_time=execution_time,
+        )
+        self.set_param("value", coefficients)
+
+    @classmethod
+    def type_name(cls) -> TypeName:
+        return TypeName("cgrot")
+
+    @staticmethod
+    def _coefficients(value: float | tuple[float, float]) -> tuple[float, float]:
+        if isinstance(value, numbers.Real):
+            return math.cos(value), math.sin(value)
+        if not isinstance(value, tuple) or len(value) != 2:
+            raise ValueError("Expected an angle in radians or a (c, s) pair.")
+        if not all(isinstance(v, numbers.Real) for v in value):
+            raise TypeError("The rotation coefficients must be real.")
+        return value
+
+    @property
+    def value(self) -> tuple[float, float]:
+        """Cosine and sine coefficients, in that order."""
+        return self.param("value")
+
+    @value.setter
+    def value(self, value: float | tuple[float, float]) -> None:
+        self.set_param("value", self._coefficients(value))
+
+    def evaluate(self, x, y, data_type=None):
+        return _givens_rotation(x, y, *self.value)
+
+    def _sympy(self, inputs, output_index, context):
+        c, s = context.coefficient(self, 0), context.coefficient(self, 1)
+        return _givens_rotation(*inputs, c, s)[output_index]
+
+
 class SquareRoot(_RealValuedOperation):
     r"""
     Square root operation.

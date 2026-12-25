@@ -1522,6 +1522,8 @@ class SFG(AbstractOperation):
         zero or disabled.
         WDF adaptors with zero inputs reduce to arithmetic on the remaining
         inputs, sharing coefficient multiplications between outputs.
+        Givens rotations with constant real coefficients become constant
+        rotations. Zero inputs or coefficients eliminate the affected products.
         Cascaded ConstantMultiplications merge by multiplying their coefficients;
         a resulting coefficient of one is replaced by direct wiring.
 
@@ -1889,8 +1891,8 @@ class SFG(AbstractOperation):
         inputs. Operation-specific ``_sink_propagation`` hooks can simplify
         partially used multi-output operations. Computations shared with a
         required output are retained, including their delay state.
-        WDF adaptor outputs are expanded into only the arithmetic needed for
-        the retained results.
+        WDF adaptors and Givens rotations are expanded into only the arithmetic
+        needed for the retained results.
 
         Parameters
         ----------
