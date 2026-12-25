@@ -354,7 +354,8 @@ class SymbolicSFG(_SymbolicResult):
 
     ``inputs`` and ``outputs`` are immutable SymPy column matrices in graph
     interface order. Input symbols have a real assumption when the corresponding
-    Input is marked ``real_valued=True``; other inputs have no real assumption.
+    Input is marked ``real_valued=True``. Boolean and integer inputs and states
+    are always real; other symbols have no real assumption by default.
     ``input_ids`` and ``output_ids`` identify the corresponding graph nodes.
     ``parameters`` maps coefficient graph IDs to their resolved expressions.
     ``parameter_values`` maps coefficient symbols to their stored numbers;
@@ -599,6 +600,7 @@ def _from_sfg(sfg: SFG, coefficients: CoefficientPolicy) -> SymbolicSFG:
     )
     from b_asic.operation import Operation  # noqa: PLC0415
     from b_asic.sfg import SFG  # noqa: PLC0415
+    from b_asic.signal_type import SignalType  # noqa: PLC0415
     from b_asic.special_operations import Delay, Input, Output  # noqa: PLC0415
     from b_asic.wdf_operations import _Adaptor  # noqa: PLC0415
 
@@ -654,13 +656,20 @@ def _from_sfg(sfg: SFG, coefficients: CoefficientPolicy) -> SymbolicSFG:
 
     collect(sfg)
     delays.sort(key=identities.__getitem__)
+    types = sfg.validate_signal_types()
     inputs = [
         sympy.Symbol(f"u{index}", real=True)
         if getattr(op, "real_valued", None)
+        or types[op.output(0)] != SignalType.ALGORITHM
         else sympy.Symbol(f"u{index}")
         for index, op in enumerate(sfg.input_operations)
     ]
-    states = [sympy.Symbol(f"x{index}") for index in range(len(delays))]
+    states = [
+        sympy.Symbol(f"x{index}", real=True)
+        if types.get(op.output(0), SignalType.ALGORITHM) != SignalType.ALGORITHM
+        else sympy.Symbol(f"x{index}")
+        for index, op in enumerate(delays)
+    ]
     context = SymbolicContext(coefficients, coefficient_ids, [*inputs, *states])
     values = {
         op.output(0): symbol

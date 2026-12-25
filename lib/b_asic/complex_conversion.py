@@ -1,29 +1,120 @@
 """Algebraic conversion from complex signals to pairs of real signals."""
 
+from collections import deque
 from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, cast
 
+from b_asic.comparison_operations import Comparison, Select
 from b_asic.core_operations import (
+    MAD,
+    MADS,
     Absolute,
     Addition,
+    AddSub,
+    Comparator,
+    ComplexConjugate,
     Constant,
+    ConstantGivensRotation,
+    ConstantMultiplication,
+    CopySign,
     Division,
+    GivensRotation,
+    Hypot,
+    LeftShift,
+    Max,
     Min,
     Multiplication,
     Negation,
     Reciprocal,
     RightShift,
+    Shift,
     SquareRoot,
     Subtraction,
 )
 from b_asic.operation import Operation, _ComplexPair
-from b_asic.port import OutputPort, SignalSourceProvider
+from b_asic.port import OutputPort, Port, SignalSourceProvider
+from b_asic.signal_type import SignalType
 from b_asic.special_operations import Input, Output
 from b_asic.types import GraphID
 from b_asic.utility_operations import ComplexToReal, Probe, RealToComplex, Sink
 
 if TYPE_CHECKING:
     from b_asic.sfg import SFG
+
+
+def _real_outputs(graph: "SFG", types: dict[Port, SignalType]) -> set[OutputPort]:
+    """Prove real data paths without assuming that all algorithm signals are real."""
+    from b_asic.special_arithmetic_operations import (  # noqa: PLC0415
+        ConditionalNegation,
+        JacobiParameters,
+        JacobiPivot,
+        JacobiPivotParams,
+    )
+
+    real: set[OutputPort] = set()
+    # A worklist also handles feedback without assuming a topological order.
+    pending = deque(graph.operations)
+    while pending:
+        op = pending.popleft()
+        if all(port in real for port in op.outputs):
+            continue
+        if isinstance(op, Constant):
+            known = op.value.imag == 0
+        elif isinstance(op, ConstantMultiplication):
+            known = op.value.imag == 0 and op.input(0).connected_source in real
+        elif isinstance(
+            op,
+            (
+                Addition,
+                Subtraction,
+                AddSub,
+                Negation,
+                Multiplication,
+                MAD,
+                MADS,
+                ComplexConjugate,
+                Min,
+                Max,
+                Comparator,
+                Select,
+                LeftShift,
+                RightShift,
+                Shift,
+                GivensRotation,
+                ConstantGivensRotation,
+            ),
+        ):
+            operands = op.inputs
+            if isinstance(op, MAD) and not op.do_add:
+                operands = operands[:2]
+            elif isinstance(op, MADS) and not op.do_addsub:
+                operands = operands[1:]
+            known = not op.param("mul_j") and all(
+                port.connected_source in real for port in operands
+            )
+        else:
+            known = getattr(op, "real_valued", False) or isinstance(
+                op,
+                (
+                    Absolute,
+                    Hypot,
+                    CopySign,
+                    ComplexToReal,
+                    ConditionalNegation,
+                    JacobiParameters,
+                    JacobiPivot,
+                    JacobiPivotParams,
+                ),
+            )
+        for port in op.outputs:
+            if port not in real and (known or types[port] != SignalType.ALGORITHM):
+                real.add(port)
+                pending.extend(
+                    signal.destination.operation
+                    for signal in port.signals
+                    if signal.destination is not None
+                )
+    return real
 
 
 def _product(left: _ComplexPair, right: _ComplexPair, method: str) -> _ComplexPair:
@@ -65,9 +156,7 @@ def _reciprocal(value: _ComplexPair) -> _ComplexPair:
 
 def _square_root(value: _ComplexPair) -> _ComplexPair:
     a, b = value.re, value.im
-    radius = SquareRoot(
-        Addition(Multiplication(a, a), Multiplication(b, b)), real_valued=True
-    )
+    radius = Hypot(a, b)
     real = SquareRoot(RightShift(1, Addition(radius, a)), real_valued=True)
     magnitude = SquareRoot(RightShift(1, Subtraction(radius, a)), real_valued=True)
     # b / |b| is +/-1, or infinity at zero: clamp to +1 on the real axis
@@ -105,8 +194,18 @@ def _select_operations(
     """Resolve selectors before flattening, retaining hierarchical graph IDs."""
     from b_asic.sfg import SFG  # noqa: PLC0415
 
+    nested = bool(sfg.find_by_type(SFG))
+    graph = sfg() if nested or operations is not None else sfg
+    if nested:
+        # A nested interface may be the only constraint on a whole data path.
+        # Pin its inferred scalar types on the copy before inlining removes it.
+        for port, kind in graph.validate_signal_types().items():
+            op = port.operation
+            if kind != SignalType.ALGORITHM and kind in op._polymorphic_signal_types:
+                op.signal_type = kind
+
     if operations is None:
-        graph = sfg.flatten()
+        graph = graph.flatten()
         return graph, {op.graph_id for op in graph.operations}
     if isinstance(operations, str | type):
         selectors = [operations]
@@ -137,7 +236,6 @@ def _select_operations(
             elif convert:
                 selected.add(graph_id)
 
-    graph = sfg()
     visit(graph)
     if missing := ids - found:
         raise ValueError(f"No operation with GraphID {sorted(missing)!r} found in SFG")
@@ -270,6 +368,8 @@ def complex_to_real(
     if not isinstance(split_io, bool):
         raise TypeError("split_io must be a bool")
     graph, selected = _select_operations(sfg, operations)
+    types = graph.validate_signal_types()
+    real = _real_outputs(graph, types)
     sources: dict[OutputPort, OutputPort | _ComplexPair] = {}
     placeholders: dict[Operation, list[Input] | list[_ComplexPair]] = {}
     inputs: list[Input] = []
@@ -278,7 +378,8 @@ def complex_to_real(
     preserved: set[Operation] = set()
     for input_operation in graph.input_operations:
         original_input = cast(Input, input_operation)
-        if split_io and original_input.graph_id in selected:
+        scalar = types[original_input.output(0)] != SignalType.ALGORITHM
+        if not scalar and split_io and original_input.graph_id in selected:
             real_input = Input(name=f"{original_input.name}_real", real_valued=True)
             imag_input = Input(name=f"{original_input.name}_imag", real_valued=True)
             inputs.extend((real_input, imag_input))
@@ -292,7 +393,10 @@ def complex_to_real(
             input_replacement = cast(Input, original_input.copy())
             preserved.add(input_replacement)
             inputs.append(input_replacement)
-            if original_input.graph_id in selected and original_input.real_valued:
+            if scalar:
+                input_replacement.signal_type = types[original_input.output(0)]
+                sources[original_input.output(0)] = input_replacement.output(0)
+            elif original_input.graph_id in selected and original_input.real_valued:
                 splitter = ComplexToReal(input_replacement)
                 sinks.append(Sink(splitter.output(1)))
                 sources[original_input.output(0)] = _ComplexPair(
@@ -305,11 +409,31 @@ def complex_to_real(
             continue
         # Keep observations in their original domain, joining converted parts
         # only on the probe branch. Scheduling removes this instrumentation.
-        convert = operation.graph_id in selected and not isinstance(operation, Probe)
+        # Integer and Boolean operations, including feedback and storage, stay
+        # single-width. Mixed operations split only their algorithm ports.
+        convert = (
+            operation.graph_id in selected
+            and not isinstance(operation, Probe)
+            and any(
+                types[p] == SignalType.ALGORITHM
+                for p in (*operation.inputs, *operation.outputs)
+            )
+        )
+        if isinstance(operation, Comparison) and not operation.is_swappable:
+            # Keep the runtime guard against ordering genuinely complex values.
+            convert = convert and all(
+                p.connected_source in real for p in operation.inputs
+            )
         if isinstance(operation, Output):
             convert = convert and (split_io or bool(operation.real_valued))
         if convert:
-            local_pairs = [_ComplexPair(Input(), Input()) for _ in operation.inputs]
+            local_pairs = [
+                _ComplexPair(
+                    Input(),
+                    Input() if types[p] == SignalType.ALGORITHM else Constant(0),
+                )
+                for p in operation.inputs
+            ]
             placeholders[operation] = local_pairs
             if isinstance(operation, Output):
                 pair = local_pairs[0]
@@ -327,8 +451,36 @@ def complex_to_real(
                     output_replacement.input(0).connect(RealToComplex(*pair))
                     output_by_operation[operation] = [output_replacement]
             else:
-                pairs = operation._complex_to_real(local_pairs, sinks, **kwargs)
-                sources.update(zip(operation.outputs, pairs, strict=True))
+                if isinstance(
+                    operation,
+                    (
+                        Min,
+                        Max,
+                        Comparator,
+                        Comparison,
+                        GivensRotation,
+                        ConstantGivensRotation,
+                    ),
+                ) and all(p.connected_source in real for p in operation.inputs):
+                    pairs = _real_valued(operation, local_pairs, sinks)
+                elif isinstance(operation, GivensRotation):
+                    pairs = operation._complex_to_real(
+                        local_pairs,
+                        sinks,
+                        _real_data=all(
+                            p.connected_source in real for p in operation.inputs[:2]
+                        ),
+                        _real_coefficients=all(
+                            p.connected_source in real for p in operation.inputs[2:]
+                        ),
+                        **kwargs,
+                    )
+                else:
+                    pairs = operation._complex_to_real(local_pairs, sinks, **kwargs)
+                for port, pair in zip(operation.outputs, pairs, strict=True):
+                    sources[port] = (
+                        pair if types[port] == SignalType.ALGORITHM else pair.re.source
+                    )
         else:
             replacement = cast(Operation, operation.copy())
             preserved.add(replacement)
@@ -337,6 +489,8 @@ def complex_to_real(
             for port, value in zip(replacement.inputs, local_inputs, strict=True):
                 port.connect(value)
             if isinstance(operation, Output):
+                if types[operation.input(0)] != SignalType.ALGORITHM:
+                    replacement.signal_type = types[operation.input(0)]
                 output_by_operation[operation] = [cast(Output, replacement)]
             else:
                 sources.update(zip(operation.outputs, replacement.outputs, strict=True))
@@ -353,6 +507,10 @@ def complex_to_real(
                 raise ValueError("Missing source in signal.")
             value = sources[source]
             if isinstance(placeholder, _ComplexPair):
+                if types[port] != SignalType.ALGORITHM:
+                    assert isinstance(value, OutputPort)
+                    aliases[placeholder.re.source] = value
+                    continue
                 if not isinstance(value, _ComplexPair):
                     if value not in splitters:
                         splitter = ComplexToReal(value)
@@ -362,6 +520,11 @@ def complex_to_real(
                     value = splitters[value]
                 for part, source_part in zip(placeholder, value, strict=True):
                     aliases[part.source] = source_part.source
+            elif isinstance(value, _ComplexPair) and isinstance(
+                source.operation, Absolute
+            ):
+                # Magnitudes feed real consumers (e.g. Hypot) without a complex join.
+                aliases[placeholder.output(0)] = value.re.source
             else:
                 if isinstance(value, _ComplexPair):
                     if value not in joiners:

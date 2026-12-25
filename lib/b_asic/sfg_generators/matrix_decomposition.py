@@ -3,8 +3,8 @@ Signal flow graph generators for matrix decompositions.
 
 Cholesky, LDLT and dense eigenvalue decomposition accept packed lower-triangular
 inputs for symmetric (real) or Hermitian (complex/split) matrices. QR and SVD
-accept general matrices in row-major order. Both Jacobi decompositions use
-real arithmetic for real and split-complex inputs.
+accept general matrices in row-major order. Complex matrices can use native
+complex signals or pairs of real signals.
 
 With memory interfaces, each output factor uses its own named memory, starting
 at address zero. Split components occupy consecutive real/imaginary addresses.
@@ -299,7 +299,7 @@ def eigenvalue_decomposition(
     check_pivot_threshold: bool = True,
     pe: Literal["addsub", "mads", "givens"] | None = None,
     mem: bool = False,
-    data_type: Literal["real", "split"] = "real",
+    data_type: Literal["real", "complex", "split"] = "real",
     multiplication_method: Literal["four", "three", "threealt"] = "four",
 ) -> SFG:
     r"""
@@ -360,7 +360,7 @@ def eigenvalue_decomposition(
         Combine the pivot test, rotation parameters and real sign correction
         in :class:`~b_asic.special_arithmetic_operations.JacobiPivotParams`
         instead of separate pivot and parameter operations. Unused outputs
-        go to sinks. Split-complex phase correction remains external.
+        go to sinks. Complex phase correction remains external.
     retain_small_pivots : bool, default: True
         If False, clear even skipped two-sided pivots, with or without
         ``use_jacobi_pivot``. This can introduce a truncation error.
@@ -376,10 +376,10 @@ def eigenvalue_decomposition(
     mem : bool, default: False
         Use the unnamed input memory and separate "D" and "V" output
         memories. Addresses start at zero in each memory.
-    data_type : {"real", "split"}, default: "real"
-        Read the lower triangle in packed row order. Split mode interleaves
-        real and imaginary parts of each entry, ignoring imaginary diagonal
-        inputs. All operations and interface signals are real.
+    data_type : {"real", "complex", "split"}, default: "real"
+        Read the lower triangle in packed row order. Complex mode uses
+        one signal per entry, split mode interleaves real and imaginary
+        parts. Both ignore imaginary diagonal inputs.
     multiplication_method : {"four", "three", "threealt"}, default: "four"
         Split complex product implementation for the sine terms in matrix
         and eigenvector updates. Scaling by the real cosine is unaffected.
@@ -418,7 +418,7 @@ def eigenvalue_decomposition(
 
     a = _MatrixArithmetic(data_type, multiplication_method, pe)
     real = _MatrixArithmetic("real", multiplication_method, pe)
-    matrix = [[a.input(i, j, mem) for j in range(i + 1)] for i in range(N)]
+    matrix = _hermitian_input(N, mem, a)
     kernel = _JacobiKernel(
         fused=use_jacobi_parameters,
         double_with_addition=double_with_addition,
@@ -458,7 +458,7 @@ def eigenvalue_decomposition(
         )
         vectors = [] if values_only else columns
     else:
-        diagonal = [a.components(matrix[i][i])[0] for i in range(N)]
+        diagonal = [a.real_signal(matrix[i][i]) for i in range(N)]
         vectors = [] if values_only else _jacobi_identity(N, a)
         # With no other pair to rotate, the pivot stays zero or below threshold.
         if N == 2 and (values_only or not kernel.keep_skipped):
@@ -489,6 +489,15 @@ def eigenvalue_decomposition(
         }.get(method, "Jacobi")
         name = f"{prefix} eigenvalue decomposition"
     return _eigenvalue_graph(diagonal, vectors, name, mem, a, real)
+
+
+def _hermitian_input(n, mem, a):
+    """Read the packed triangle, projecting the diagonal onto the real axis."""
+    matrix = [[a.input(i, j, mem) for j in range(i + 1)] for i in range(n)]
+    if a.data_type == "complex":
+        for i, row in enumerate(matrix):
+            row[i] = a.real_part(row[i])
+    return matrix
 
 
 def _validate_iterations(iterations):
@@ -536,7 +545,7 @@ def tridiagonal_eigenvalue_decomposition(
     retain_small_pivots: bool = True,
     pe: Literal["addsub", "mads"] | None = None,
     mem: bool = False,
-    data_type: Literal["real", "split"] = "real",
+    data_type: Literal["real", "complex", "split"] = "real",
     multiplication_method: Literal["four", "three", "threealt"] = "four",
 ) -> SFG:
     r"""
@@ -574,9 +583,9 @@ def tridiagonal_eigenvalue_decomposition(
     mem : bool, default: False
         Read consecutive addresses in unnamed memory; write D and V in
         separate memories starting at address zero.
-    data_type : {"real", "split"}, default: "real"
-        Split mode accepts Hermitian tridiagonals, interleaving real and
-        imaginary inputs (ignoring imaginary diagonals) and eigenvector outputs.
+    data_type : {"real", "complex", "split"}, default: "real"
+        Hermitian tridiagonals use native complex entries or interleaved
+        real and imaginary parts in split mode. Imaginary diagonals are ignored.
     multiplication_method : {"four", "three", "threealt"}, default: "four"
         Complex product implementation for split arithmetic.
 
@@ -600,6 +609,8 @@ def tridiagonal_eigenvalue_decomposition(
     a = _MatrixArithmetic(data_type, multiplication_method, pe)
     real = _MatrixArithmetic("real", multiplication_method, pe)
     d = [a.input(i, i, mem, name=f"d[{i}]", address=i) for i in range(N)]
+    if data_type == "complex":
+        d = [a.real_part(value) for value in d]
     lower = [
         a.input(i + 1, i, mem, name=f"l[{i}]", address=N + i) for i in range(N - 1)
     ]
@@ -631,7 +642,7 @@ def tridiagonalization(
     form_q: bool = True,
     pe: Literal["addsub", "mads"] | None = None,
     mem: bool = False,
-    data_type: Literal["real", "split"] = "real",
+    data_type: Literal["real", "complex", "split"] = "real",
     multiplication_method: Literal["four", "three", "threealt"] = "four",
 ) -> SFG:
     r"""
@@ -651,9 +662,9 @@ def tridiagonalization(
         Select AddSub, multiply-add/subtract, or separate arithmetic operations.
     mem : bool, default: False
         Read unnamed memory and write T and Q separately, starting at zero.
-    data_type : {"real", "split"}, default: "real"
-        Split mode interleaves real and imaginary components, ignores imaginary
-        diagonal inputs and supplies zero imaginary diagonal outputs.
+    data_type : {"real", "complex", "split"}, default: "real"
+        Complex mode uses native complex entries. Split mode interleaves
+        real and imaginary components. Both modes use real diagonals.
     multiplication_method : {"four", "three", "threealt"}, default: "four"
         Complex product implementation for split arithmetic.
 
@@ -668,10 +679,8 @@ def tridiagonalization(
     _validate_decomposition_arguments(N, pe)
     if method not in ("householder", "givens"):
         raise ValueError('method must be "householder" or "givens"')
-    if data_type not in ("real", "split"):
-        raise ValueError('data_type must be "real" or "split"')
     a = _MatrixArithmetic(data_type, multiplication_method, pe)
-    matrix = [[a.input(i, j, mem) for j in range(i + 1)] for i in range(N)]
+    matrix = _hermitian_input(N, mem, a)
     Q = (
         [[a.constant(int(i == j)) for j in range(N)] for i in range(N)]
         if form_q
@@ -740,7 +749,9 @@ def _householder_tridiagonalize(matrix, Q, a):
                 product = _qr_mac(a, product, a.matrix_entry(matrix, i, j), vj)
             w.append(_qr_mac(a, None, beta, product))
             inner = _qr_mac(a, inner, a.conjugate(vi), w[-1], real_valued=True)
-        scale = _qr_mac(a, None, a.constant(0.5), _qr_mac(a, None, beta, inner))
+        scale = _qr_mac(
+            a, None, a.constant(0.5), _qr_mac(a, None, beta, a.real_part(inner))
+        )
         w = [_qr_mac(a, wi, scale, vi, False) for wi, vi in zip(w, v, strict=True)]
 
         # B <- B - v w^H - w v^H. Store only the lower triangle.
@@ -753,6 +764,7 @@ def _householder_tridiagonalize(matrix, Q, a):
                 row[k + j] = _qr_mac(
                     a, entry, w[i], a.conjugate(v[j]), False, real_valued=i == j
                 )
+            row[k + i] = a.real_part(row[k + i])
 
     for k, v, beta in reversed(reflectors):
         _apply_reflector(Q, k, range(k, n), v, beta, a)
@@ -789,30 +801,28 @@ def _givens_tridiagonalize(matrix, a):
                 )
             x, y = _qr_rotate(a, matrix[p][p], matrix[q][p], c, s)
             u, v = _qr_rotate(a, a.conjugate(matrix[q][p]), matrix[q][q], c, s)
-            matrix[p][p] = a.real(_qr_mac(a, _qr_mac(a, None, ch, x), sh, u))
+            matrix[p][p] = a.real_part(_qr_mac(a, _qr_mac(a, None, ch, x), sh, u))
             matrix[q][p], diagonal = _qr_rotate(a, y, v, ch, sh)
-            matrix[q][q] = a.real(diagonal)
+            matrix[q][q] = a.real_part(diagonal)
     return rotations
 
 
 def _solve_tridiagonal(d, lower, iterations, threshold, values_only, a, real, kernel):
     """Remove subdiagonal phases, solve in real arithmetic, then restore phases."""
-    phases = [a.constant(1)] if a.data_type == "split" and not values_only else []
+    phases = [a.constant(1)] if a.data_type != "real" and not values_only else []
     edges = []
     for entry in lower:
-        re, im = a.components(entry)
-        if im is None:
-            edges.append(re)
-            if phases:
-                phases.append(phases[-1])
+        edges.append(_real_or_magnitude(entry, a))
+        if not phases:
+            continue
+        if a.has_imaginary(entry):
+            norm, zero = _qr_safe_norm(a, a.from_components(edges[-1]))
+            unit = _qr_mac(a, zero, entry, a.reciprocal(norm, real_valued=True))
+            phases.append(_qr_mac(a, None, phases[-1], unit))
         else:
-            edges.append(Hypot(re, im))
-            if phases:
-                norm, zero = _qr_safe_norm(a, a.from_components(edges[-1]))
-                unit = _qr_mac(a, zero, entry, a.reciprocal(norm, real_valued=True))
-                phases.append(_qr_mac(a, None, phases[-1], unit))
+            phases.append(phases[-1])
     diagonal, basis = _divide_tridiagonal(
-        [a.components(value)[0] for value in d],
+        [a.real_signal(value) for value in d],
         edges,
         iterations,
         threshold,
@@ -834,7 +844,7 @@ def _divide_tridiagonal(d, edges, iterations, threshold, real, kernel, *, rows):
     if n == 2:
         delta = _qr_addsub(real, d[1], d[0], False)
         c, s, shift, _, _ = _jacobi_parameters(
-            edges[0], None, delta, None, real, kernel, need_rotation=bool(rows)
+            edges[0], real, delta, None, real, kernel, need_rotation=bool(rows)
         )
         _jacobi_shift(d, 0, 1, shift, real)
         if not rows:
@@ -1054,7 +1064,7 @@ def _block_power(packed, iterations, shift, a, real):
             quotient = _qr_mac(
                 a, quotient, a.conjugate(V[i][j]), Z[i][j], real_valued=True
             )
-        value = a.components(quotient)[0]
+        value = a.real_signal(a.real_part(quotient))
         if shift:
             value = _qr_addsub(real, value, Constant(shift), False)
         diagonal.append(value)
@@ -1081,7 +1091,7 @@ def singular_value_decomposition(
     check_pivot_threshold: bool = True,
     pe: Literal["addsub", "mads", "givens"] | None = None,
     mem: bool = False,
-    data_type: Literal["real", "split"] = "real",
+    data_type: Literal["real", "complex", "split"] = "real",
     multiplication_method: Literal["four", "three", "threealt"] = "four",
 ) -> SFG:
     r"""
@@ -1127,7 +1137,7 @@ def singular_value_decomposition(
     use_jacobi_pivot_params : bool, default: False
         Use :class:`~b_asic.special_arithmetic_operations.JacobiPivotParams`
         for Gram pivots or both real half angles. The two-sided block test
-        and split-complex phase correction remain external.
+        and complex phase correction remain external.
     retain_small_pivots : bool, default: True
         If False, clear both off-diagonal entries even for skipped two-sided
         blocks. This approximation is independent of ``use_jacobi_pivot``.
@@ -1143,8 +1153,9 @@ def singular_value_decomposition(
         one required output.
     mem : bool, default: False
         Use separate memories "A", "sigma", "U" and "V" starting at zero.
-    data_type : {"real", "split"}, default: "real"
-        Use real signals or interleaved real/imaginary signals for A, U and V.
+    data_type : {"real", "complex", "split"}, default: "real"
+        Use real signals, native complex signals, or interleaved real and
+        imaginary signals for A, U and V. Singular values are always real.
         Split entries occupy consecutive addresses, including on the diagonal.
     multiplication_method : {"four", "three", "threealt"}, default: "four"
         Split complex product implementation.
@@ -1378,7 +1389,7 @@ def _one_sided_jacobi(
 
 
 def _svd_squared_norm(rows, j, a):
-    return a.components(_qr_squared_norm(a, (row[j] for row in rows)))[0]
+    return a.real_signal(_qr_squared_norm(a, (row[j] for row in rows)))
 
 
 def _svd_gram_rotation(
@@ -1406,7 +1417,8 @@ def _svd_gram_rotation(
         pivot = _qr_mac(a, pivot, a.conjugate(row[q]), row[p])
     delta = _qr_addsub(real, beta, alpha, False)
     c, s, shift, safe_r, _ = _jacobi_parameters(
-        *a.components(pivot),
+        pivot,
+        a,
         delta,
         threshold,
         real,
@@ -1423,18 +1435,24 @@ def _svd_gram_rotation(
 
 
 def _magnitude(value, a):
-    re, im = a.components(value)
-    return Absolute(re, real_valued=True) if im is None else Hypot(re, im)
+    """Keep native complex magnitudes intact until conversion to real arithmetic."""
+    if a.data_type == "complex":
+        return Absolute(value)
+    if a.has_imaginary(value):
+        return Hypot(*a.components(value))
+    return Absolute(a.real_signal(value), real_valued=True)
+
+
+def _real_or_magnitude(value, a):
+    """Preserve signed real inputs to real kernels, removing only complex phases."""
+    return _magnitude(value, a) if a.has_imaginary(value) else a.real_signal(value)
 
 
 def _column_norm(arithmetic, leading, tail):
     """Accumulate a real column length without forming any unscaled squares."""
     length = leading
     for value in tail:
-        re, im = arithmetic.components(value)
-        length = Hypot(length, re)
-        if im is not None:
-            length = Hypot(length, im)
+        length = Hypot(length, _real_or_magnitude(value, arithmetic))
     return length
 
 
@@ -1502,18 +1520,20 @@ def _svd_real_rotations(x, y, z, w, active, real, kernel):
     if real.pe == "givens":
         cl, sl = _qr_rotate(real, cp, sp, cm, sm)
         sr, cr = _qr_rotate(real, sp, cp, cm, sm)
-        return (cl, sl, sl), (cr, sr, sr)
+        return (cl, cl, sl, sl), (cr, cr, sr, sr)
     cc = _qr_mac(real, None, cm, cp)
     ss = _qr_mac(real, None, sm, sp)
     cs = _qr_mac(real, None, cm, sp)
     sc = _qr_mac(real, None, sm, cp)
     cl, sl = _qr_addsub(real, cc, ss), _qr_addsub(real, cs, sc, False)
     cr, sr = _qr_addsub(real, cc, ss, False), _qr_addsub(real, cs, sc)
-    return (cl, sl, sl), (cr, sr, sr)
+    return (cl, cl, sl, sl), (cr, cr, sr, sr)
 
 
-def _svd_select(active, yes, no, a):
-    """Select a scalar without introducing complex operations."""
+def _select_scalar(active, yes, no, a):
+    """Select a scalar, operating componentwise only in split mode."""
+    if a.data_type != "split":
+        return Select(active, yes, no)
     yr, yi = a.components(yes)
     nr, ni = a.components(no)
     re = Select(active, yr, nr)
@@ -1529,7 +1549,7 @@ def _svd_select(active, yes, no, a):
     )
 
 
-def _svd_split_left(x, y, z, w, active, a, real):
+def _svd_complex_left(x, y, z, w, active, a, real):
     """Complete an orthogonalized complex block to a unitary left rotation."""
     # Normalize the longer column so a rank-one block never needs its null vector.
     first = Hypot(_magnitude(x, a), _magnitude(z, a))
@@ -1537,11 +1557,11 @@ def _svd_split_left(x, y, z, w, active, a, real):
     use_first = GreaterThanOrEqual(first, second)
     length = Select(use_first, first, second)
     inv = a.from_components(Reciprocal(real.replace_zero(length), real_valued=True))
-    c = _svd_select(use_first, x, a.conjugate(w), a)
-    s = _svd_select(use_first, -a.conjugate(z), y, a)
-    c = _svd_select(active, _qr_mac(a, None, c, inv), a.constant(1), a)
-    s = _svd_select(active, _qr_mac(a, None, s, inv), a.constant(0), a)
-    return c, a.conjugate(s), s
+    c = _select_scalar(use_first, x, a.conjugate(w), a)
+    s = _select_scalar(use_first, -a.conjugate(z), y, a)
+    c = _select_scalar(active, _qr_mac(a, None, c, inv), a.constant(1), a)
+    s = _select_scalar(active, _qr_mac(a, None, s, inv), a.constant(0), a)
+    return c, a.conjugate(c, lazy=True), a.conjugate(s), s
 
 
 def _two_sided_step(matrix, U, V, p, q, threshold, a, real, keep_p, keep_q, kernel):
@@ -1551,8 +1571,8 @@ def _two_sided_step(matrix, U, V, p, q, threshold, a, real, keep_p, keep_q, kern
     if kernel.use_jacobi_pivot:
         # Test both entries but keep the block decision shared: even a
         # subthreshold entry participates if the opposite entry is active.
-        ry, _, _ = _jacobi_pivot(*a.components(y), threshold, kernel, False)
-        rz, _, _ = _jacobi_pivot(*a.components(z), threshold, kernel, False)
+        ry, _, _ = _jacobi_pivot(y, a, threshold, kernel, False)
+        rz, _, _ = _jacobi_pivot(z, a, threshold, kernel, False)
         active = GreaterThan(Max(ry, rz), Constant(0))
     else:
         size = Max(_magnitude(y, a), _magnitude(z, a))
@@ -1584,12 +1604,11 @@ def _two_sided_step(matrix, U, V, p, q, threshold, a, real, keep_p, keep_q, kern
             _jacobi_rotate_columns(
                 (row,), p, q, right, a, keep_p=k in keep_p, keep_q=k in keep_q
             )
-    if a.data_type == "split":
-        left = _svd_split_left(
+    if a.data_type != "real":
+        left = _svd_complex_left(
             matrix[p][p], matrix[p][q], matrix[q][p], matrix[q][q], active, a, real
         )
-    c, lower, upper = left
-    c_conj = a.conjugate(c)
+    c, c_conj, lower, upper = left
     for k in range(len(matrix)):
         matrix[p][k], matrix[q][k] = _jacobi_rotate_pair(
             a,
@@ -1606,8 +1625,8 @@ def _two_sided_step(matrix, U, V, p, q, threshold, a, real, keep_p, keep_q, kern
     # None denotes a structural zero, not a signal that happens to be zero.
     if q in keep_p:
         if kernel.keep_skipped:
-            matrix[p][q] = _svd_select(active, a.constant(0), y, a)
-            matrix[q][p] = _svd_select(active, a.constant(0), z, a)
+            matrix[p][q] = _select_scalar(active, a.constant(0), y, a)
+            matrix[q][p] = _select_scalar(active, a.constant(0), z, a)
         else:
             matrix[p][q] = matrix[q][p] = None
     _jacobi_rotate_columns(U, p, q, left, a)
@@ -1628,7 +1647,7 @@ def _svd_diagonal(matrix, U, a, real):
                 u_row[j] = ConditionalNegation(u_row[j], value, zero_at_zero=False)
             continue
         inv = Reciprocal(real.replace_zero(length), real_valued=True)
-        phase = _svd_select(
+        phase = _select_scalar(
             GreaterThan(length, Constant(0)),
             _qr_mac(a, None, value, a.from_components(inv)),
             a.constant(1),
@@ -1650,8 +1669,8 @@ def _validate_jacobi_arguments(data_type, sweeps, eps_safe, ordering):
 
 
 def _validate_spectral_arguments(data_type, eps_safe):
-    if data_type not in ("real", "split"):
-        raise ValueError('data_type must be "real" or "split"')
+    if data_type not in ("real", "complex", "split"):
+        raise ValueError('data_type must be "real", "complex", or "split"')
     if (
         isinstance(eps_safe, bool)
         or not isinstance(eps_safe, Real)
@@ -1661,46 +1680,39 @@ def _validate_spectral_arguments(data_type, eps_safe):
         raise ValueError("eps_safe must be a positive finite real number")
 
 
-def _jacobi_pivot(re, im, threshold, kernel, keep_pivot):
-    """Return magnitude, optional enable and retained pivot components."""
+def _jacobi_pivot(pivot, a, threshold, kernel, keep_pivot):
+    """Return magnitude, optional enable and retained pivot."""
     if not kernel.check_pivot_threshold:
         threshold = None
     retained = None
     if kernel.use_jacobi_pivot:
-        # A split pivot has one threshold decision, not one per component.
-        value = re if im is None else Hypot(re, im)
+        # A complex pivot has one threshold decision, not one per component.
         residual, r = JacobiPivot(
-            value,
+            _real_or_magnitude(pivot, a),
             threshold=threshold.value if threshold is not None else 0,
             retain_small_pivots=kernel.retain_small_pivots,
         ).outputs
-        if keep_pivot and im is None:
-            retained = (residual, None)
-        else:
+        if not keep_pivot:
             Sink(residual)
-        # The magnitude is already masked. Only split storage still needs
-        # an explicit decision to retain the original phase of a small pivot.
-        if keep_pivot and im is not None:
+        elif a.has_imaginary(pivot):
+            # Retain the original phase, not just the masked magnitude.
+            Sink(residual)
             active = GreaterThan(r, Constant(0))
-            retained = (
-                Select(active, Constant(0), re),
-                Select(active, Constant(0), im),
-            )
+            retained = _select_scalar(active, a.constant(0), pivot, a)
+        else:
+            retained = a.from_components(residual)
         return r, None, retained
 
-    r = Absolute(re, real_valued=True) if im is None else Hypot(re, im)
+    r = _magnitude(pivot, a)
     active = GreaterThanOrEqual(r, threshold) if threshold is not None else None
     if keep_pivot:
-        retained = (
-            Select(active, Constant(0), re),
-            None if im is None else Select(active, Constant(0), im),
-        )
+        retained = _select_scalar(active, a.constant(0), pivot, a)
     return r, active, retained
 
 
 def _jacobi_parameters(
-    re,
-    im,
+    pivot,
+    a,
     delta,
     threshold,
     real,
@@ -1712,47 +1724,42 @@ def _jacobi_parameters(
     keep_pivot=False,
 ):
     """Return c, signed sine, shift, phase divisor and retained pivot."""
+    complex_pivot = a.has_imaginary(pivot)
+    need_phase = complex_pivot and need_rotation
     if kernel.use_jacobi_pivot_params:
-        # The real kernel consumes the signed pivot. A split pivot instead
+        # The real kernel consumes the signed pivot. A complex pivot instead
         # supplies its magnitude and keeps its complex phase outside the PE.
-        pivot = re if im is None else Hypot(re, im)
+        value = _real_or_magnitude(pivot, a)
         if gate is not None:
-            pivot = Select(gate, pivot, Constant(0))
+            value = Select(gate, value, Constant(0))
         cutoff = threshold if kernel.check_pivot_threshold else None
         params = JacobiPivotParams(
-            delta, pivot, threshold=cutoff.value if cutoff is not None else 0
+            delta, value, threshold=cutoff.value if cutoff is not None else 0
         )
         c, s, shift, residual = params.outputs
         retained = None
         if not keep_pivot:
             Sink(residual)
-        elif im is None:
-            retained = (residual, None)
-        else:
+        elif complex_pivot:
             skipped = GreaterThan(residual, Constant(0))
-            retained = (
-                Select(skipped, re, Constant(0)),
-                Select(skipped, im, Constant(0)),
-            )
+            retained = _select_scalar(skipped, pivot, a.constant(0), a)
+        else:
+            retained = a.from_components(residual)
         safe_r = None
-        if im is not None and need_rotation:
+        if need_phase:
             # The sine is zero on skipped pivots. Avoid dividing by their
             # potentially tiny magnitudes during phase normalization.
             safe_r = (
-                Max(pivot, cutoff) if cutoff is not None else real.replace_zero(pivot)
+                Max(value, cutoff) if cutoff is not None else real.replace_zero(value)
             )
     else:
-        r, active, retained = _jacobi_pivot(re, im, threshold, kernel, keep_pivot)
+        r, active, retained = _jacobi_pivot(pivot, a, threshold, kernel, keep_pivot)
         if kernel.fused:
             # Two-sided complex SVD gates on the block, not the Gram pivot.
             enabled = active if active is not None else gate
             magnitude = Select(enabled, r, Constant(0)) if enabled is not None else r
             c, s, shift = JacobiParameters(delta, magnitude).outputs
-            safe_r = (
-                real.replace_zero(magnitude)
-                if im is not None and need_rotation
-                else None
-            )
+            safe_r = real.replace_zero(magnitude) if need_phase else None
         else:
             t, safe_r = _jacobi_tangent(
                 delta,
@@ -1761,12 +1768,12 @@ def _jacobi_parameters(
                 gate,
                 real,
                 kernel,
-                need_phase=im is not None and need_rotation,
+                need_phase=need_phase,
             )
             shift = _qr_mac(real, None, t, r) if need_shift else None
             c, s = _jacobi_cos_sin(t, real) if need_rotation else (None, None)
-        if im is None and need_rotation:
-            s = ConditionalNegation(s, re, zero_at_zero=False)
+        if not complex_pivot and need_rotation:
+            s = ConditionalNegation(s, a.real_signal(pivot), zero_at_zero=False)
     if kernel.use_jacobi_pivot_params or kernel.fused:
         if not need_rotation:
             Sink(c)
@@ -1815,22 +1822,24 @@ def _jacobi_cos_sin(t, real):
 
 
 def _jacobi_rotation(pivot, c, s_mag, safe_r, a, kernel):
-    """Return cosine and conjugate sine pair from a lower-triangle pivot."""
-    re, im = a.components(pivot)
-    if im is None:
+    """Return both diagonal and sine coefficients of the Jacobi rotation."""
+    if not a.has_imaginary(pivot):
         lower = upper = s_mag
     else:
         if kernel.check_pivot_threshold:
             inv_r = a.from_components(Reciprocal(safe_r, real_valued=True))
             phase = _qr_mac(a, None, pivot, inv_r)
         else:
+            re, im = a.components(pivot)
             phase = a.from_components(
                 Division(re, safe_r, real_valued=True),
                 Division(im, safe_r, real_valued=True),
             )
         lower = _qr_mac(a, None, a.from_components(s_mag), phase)
-        upper = lower.negate_imaginary()
-    return a.from_components(c), lower, upper
+        upper = a.conjugate(lower, lazy=True)
+    # Only the left factor of a complex two-sided SVD has a complex cosine.
+    cosine = a.from_components(c)
+    return cosine, cosine, lower, upper
 
 
 def _jacobi_update(a, cosine, x, sine, y, add=True, *, conjugate=False):
@@ -1866,16 +1875,19 @@ def _jacobi_rotate_pair(
     if conjugate and keep_p:
         g = a.conjugate(g)
     if not (keep_p and keep_q):
-        for component in a.components(h if keep_p else g):
-            if component is not None:
-                Sink(component)
+        unused = h if keep_p else g
+        if a.data_type == "split":
+            for component in a.components(unused):
+                if component is not None:
+                    Sink(component)
+        else:
+            Sink(unused)
     return g if keep_p else None, h if keep_q else None
 
 
 def _jacobi_rotate_columns(rows, p, q, rotation, a, *, keep_p=True, keep_q=True):
     """Right multiply by [[c, upper], [-lower, conj(c)]]."""
-    cosine, lower, upper = rotation
-    cosine_conj = a.conjugate(cosine)
+    cosine, cosine_conj, lower, upper = rotation
     # With an implicit identity, an untouched row contributes the rotation
     # coefficients directly. Givens PEs always receive explicit signals.
     for k, row in enumerate(rows):
@@ -1890,10 +1902,7 @@ def _jacobi_rotate_columns(rows, p, q, rotation, a, *, keep_p=True, keep_q=True)
                 a,
                 g,
                 h,
-                cosine,
-                cosine_conj,
-                lower,
-                upper,
+                *rotation,
                 keep_p=keep_p,
                 keep_q=keep_q,
             )
@@ -1915,12 +1924,11 @@ def _jacobi_step(
     """Apply one plane rotation, storing only the lower triangle of A."""
     # The stored pivot is A[q,p], so its phase gives the lower sine.
     pivot = matrix[q][p]
-    re, im = a.components(pivot)
     delta = _qr_addsub(real, diagonal[q], diagonal[p], False)
     need_rotation = bool(vectors or keep_p or keep_q)
     c, s, shift, safe_r, retained = _jacobi_parameters(
-        re,
-        im,
+        pivot,
+        a,
         delta,
         threshold,
         real,
@@ -1931,7 +1939,7 @@ def _jacobi_step(
     _jacobi_shift(diagonal, p, q, shift, real)
     # Retain skipped pivots whenever another rotation may still read them.
     if q in keep_p:
-        matrix[q][p] = a.from_components(*retained) if retained is not None else None
+        matrix[q][p] = retained
 
     # Every pair in the final round may need only the diagonal shift.
     if not need_rotation:
@@ -1939,7 +1947,7 @@ def _jacobi_step(
 
     rotation = _jacobi_rotation(pivot, c, s, safe_r, a, kernel)
     _jacobi_rotate_columns(vectors, p, q, rotation, a)
-    cosine, lower, upper = rotation
+    cosine, _, lower, upper = rotation
     for k in range(len(matrix)):
         if k in (p, q) or (k not in keep_p and k not in keep_q):
             continue
@@ -1962,6 +1970,9 @@ def _jacobi_step(
             keep_q=k in keep_q,
             conjugate=p < k < q,
         )
+    # A cleared pivot can leave only a cosine product in a values-only sweep.
+    if a.data_type == "complex" and not lower.source.signals:
+        Sink(lower)
 
 
 def _ldlt_decomposition(A, arithmetic, *, hermitian=True):
@@ -2232,7 +2243,7 @@ def _qr_rotate(arithmetic, x, y, c, s):
 
 def _givens_coefficients(arithmetic, a, b):
     """Return the norm and a rotation that eliminates b (identity for 0, 0)."""
-    leading = a if arithmetic.data_type == "real" else _magnitude(a, arithmetic)
+    leading = _real_or_magnitude(a, arithmetic)
     norm = arithmetic.from_components(_column_norm(arithmetic, leading, [b]))
     safe_norm, is_zero = _qr_safe_norm(arithmetic, norm)
     norm_inverse = arithmetic.reciprocal(safe_norm, real_valued=True)

@@ -7,6 +7,7 @@ import pytest
 
 from b_asic.comparison_operations import Select
 from b_asic.core_operations import (
+    Absolute,
     Constant,
     ConstantMultiplication,
     CopySign,
@@ -127,6 +128,26 @@ def test_ldlt_indefinite(pe, data_type):
         result = result[::2] + 1j * result[1::2]
     np.testing.assert_allclose(result[:6], lower[np.tril_indices(3)], atol=1e-12)
     np.testing.assert_allclose(result[6:], diagonal, atol=1e-12)
+
+
+@pytest.mark.parametrize("method", ["householder", "givens"])
+def test_complex_qr_magnitudes(method):
+    graph = qr_decomposition(2, method=method, data_type="complex")
+    counts = graph.operation_counter()
+    assert counts["abs"] == 2
+    assert counts["hypot"] == 1
+    assert not counts["c2r"]
+
+    converted = graph.complex_to_real(Absolute)
+    counts = converted.operation_counter()
+    assert counts["c2r"] == 2
+    assert counts["hypot"] == 3
+    assert not counts["abs"]
+    assert not counts["r2c"]
+    values = [3 + 4j, 1j, -2j, 5]
+    np.testing.assert_allclose(
+        converted.evaluate_outputs(values), graph.evaluate_outputs(values), atol=1e-14
+    )
 
 
 @pytest.mark.parametrize("method", ["householder", "givens"])
@@ -327,7 +348,7 @@ def test_jacobi_givens_keeps_identity_inputs_and_unused_outputs():
 @pytest.mark.parametrize(
     "method", ["jacobi_one_sided", "jacobi_one_sided_tracked", "jacobi_two_sided"]
 )
-@pytest.mark.parametrize("data_type", ["real", "split"])
+@pytest.mark.parametrize("data_type", ["real", "complex", "split"])
 @pytest.mark.parametrize("values_only", [False, True])
 def test_jacobi_givens(generator, method, data_type, values_only):
     kwargs = {
@@ -345,7 +366,10 @@ def test_jacobi_givens(generator, method, data_type, values_only):
     assert not reference.find_by_type(GivensRotation)
     assert all(port.signals for op in graph.operations for port in op.outputs)
     rng = np.random.default_rng(42)
-    for data in (np.zeros(graph.input_count), rng.normal(size=graph.input_count)):
+    inputs = rng.normal(size=graph.input_count)
+    if data_type == "complex":
+        inputs = inputs + 1j * rng.normal(size=graph.input_count)
+    for data in (np.zeros_like(inputs), inputs):
         np.testing.assert_allclose(
             graph.evaluate_outputs(data), reference.evaluate_outputs(data), atol=1e-12
         )
@@ -374,7 +398,7 @@ def test_conditional_negation_in_decompositions(fused, pe):
         )
 
 
-@pytest.mark.parametrize("data_type", ["real", "split"])
+@pytest.mark.parametrize("data_type", ["real", "complex", "split"])
 @pytest.mark.parametrize(
     ("first_pivot", "imag"), [(-2, 0), (0.125, 0), (-0.125, 0.125)]
 )
@@ -390,7 +414,9 @@ def test_jacobi_single_sweep(data_type, first_pivot, imag, use_pivot):
     }
     graph = eigenvalue_decomposition(3, **kwargs)
     matrix = np.array([[1, first_pivot, -3], [first_pivot, 4, 2], [-3, 2, 5]], float)
-    if data_type == "split":
+    if data_type == "complex":
+        assert sum(not op.real_valued for op in graph.find_by_type(Absolute)) == 3
+    if data_type != "real":
         matrix = matrix + 1j * np.array([[0, imag, 2], [-imag, 0, -1], [-2, 1, 0]])
     inputs = matrix[np.tril_indices(3)]
     if data_type == "split":
@@ -559,20 +585,52 @@ def test_jacobi_invalid_threshold(eps_safe):
         eigenvalue_decomposition(2, eps_safe=eps_safe)
 
 
-def test_jacobi_rejects_native_complex():
-    with pytest.raises(ValueError, match="data_type"):
-        eigenvalue_decomposition(2, data_type="complex")
+@pytest.mark.parametrize(
+    "generator", [eigenvalue_decomposition, singular_value_decomposition]
+)
+@pytest.mark.parametrize(
+    "method", ["jacobi_one_sided", "jacobi_one_sided_tracked", "jacobi_two_sided"]
+)
+def test_native_and_split_jacobi_agree(generator, method):
+    kwargs = {
+        "method": method,
+        "ordering": "systolic",
+        "sweeps": 1,
+        "eps_safe": 0.25,
+        "use_jacobi_pivot": True,
+        "use_jacobi_parameters": True,
+        "pe": "addsub",
+    }
+    matrix = np.array([[3, 0.1j, 1 + 2j], [-0.1j, 2, 1j], [1 - 2j, -1j, 5]])
+    inputs = (
+        matrix[np.tril_indices(3)]
+        if generator is eigenvalue_decomposition
+        else matrix.ravel()
+    )
+    native = generator(3, data_type="complex", **kwargs)
+    split = generator(3, data_type="split", **kwargs)
+    result = native.evaluate_outputs(inputs)
+    converted = native.complex_to_real(Absolute)
+    np.testing.assert_allclose(converted.evaluate_outputs(inputs), result, atol=1e-12)
+    expected = np.asarray(split.evaluate_outputs(inputs.view(float)))
+    np.testing.assert_allclose(result[:3], expected[:3], atol=1e-12)
+    np.testing.assert_allclose(result[3:], expected[3:].view(complex), atol=1e-12)
+    only = generator(3, data_type="complex", values_only=True, **kwargs)
+    np.testing.assert_allclose(only.evaluate_outputs(inputs), result[:3], atol=1e-12)
+    assert all(port.signals for op in only.operations for port in op.outputs)
 
 
 def _evaluate_svd(graph, matrix):
     m, n = matrix.shape
     inputs = matrix.ravel()
-    if np.iscomplexobj(matrix):
+    split = graph.input_count == 2 * m * n
+    if split:
         inputs = np.column_stack((inputs.real, inputs.imag)).ravel()
-    result = np.asarray(graph.evaluate_outputs(inputs))
-    assert np.isrealobj(result)
-    sigma, factors = result[:n], result[n:]
-    if np.iscomplexobj(matrix):
+    result = graph.evaluate_outputs(inputs)
+    sigma, factors = np.asarray(result[:n]), np.asarray(result[n:])
+    assert np.isrealobj(sigma)
+    if split:
+        assert np.isrealobj(factors)
         factors = factors[::2] + 1j * factors[1::2]
     return sigma, factors[: m * n].reshape(m, n), factors[m * n :].reshape(n, n)
 
@@ -586,6 +644,8 @@ def _evaluate_svd(graph, matrix):
         ("real", None, "four"),
         ("real", "addsub", "four"),
         ("real", "mads", "four"),
+        ("complex", None, "four"),
+        ("complex", "mads", "four"),
         ("split", None, "four"),
         ("split", "addsub", "three"),
         ("split", "mads", "threealt"),
@@ -604,7 +664,7 @@ def test_jacobi_svd(method, data_type, pe, multiplication):
     )
     rng = np.random.default_rng(42)
     matrix = rng.normal(size=(m, n))
-    if data_type == "split":
+    if data_type != "real":
         matrix = matrix + 1j * rng.normal(size=(m, n))
     sigma, u, v = _evaluate_svd(graph, matrix)
     np.testing.assert_allclose(
@@ -615,7 +675,15 @@ def test_jacobi_svd(method, data_type, pe, multiplication):
     np.testing.assert_allclose(v.conj().T @ v, np.eye(n), atol=1e-12)
     counts = graph.operation_counter()
     assert counts["sqrt"] == (n if method == "jacobi_one_sided_tracked" else 0)
-    assert not {"div", "conj", "r2c", "c2r", "imul", "cmul"} & counts.keys()
+    assert not {"div", "imul", "cmul"} & counts.keys()
+    if data_type == "complex":
+        assert counts["conj"]
+        assert graph.input_count == m * n
+        assert graph.output_count == n + m * n + n * n
+        assert not any(op.real_valued for op in graph.input_operations)
+        assert not any(op.real_valued for op in graph.output_operations[n:])
+    else:
+        assert not {"conj", "r2c", "c2r"} & counts.keys()
     assert all(port.signals for op in graph.operations for port in op.outputs)
     if pe == "mads":
         assert "mul" not in counts
@@ -675,7 +743,7 @@ def test_svd_values_only(method, data_type, n, mem, pe):
 @pytest.mark.parametrize(
     "method", ["jacobi_one_sided", "jacobi_one_sided_tracked", "jacobi_two_sided"]
 )
-@pytest.mark.parametrize("data_type", ["real", "split"])
+@pytest.mark.parametrize("data_type", ["real", "complex", "split"])
 def test_svd_memory_and_zero_guard(method, data_type):
     graph = singular_value_decomposition(
         2, method=method, data_type=data_type, mem=True, name="SVD", eps_safe=0.5
@@ -697,11 +765,11 @@ def test_svd_memory_and_zero_guard(method, data_type):
         [*graph.input_operations, *graph.output_operations], ports, strict=True
     ):
         assert isinstance(op, MemoryRead if entry[1] == "A" else MemoryWrite)
-        assert op.real_valued
+        assert op.real_valued == (data_type != "complex" or entry[1] == "sigma")
         assert (op.name, op.memory_name, op.address) == entry
 
     for magnitude in (0, 0.25, 0.5):
-        matrix = np.diag([magnitude * (1j if split else -1), 2])
+        matrix = np.diag([magnitude * (1j if data_type != "real" else -1), 2])
         sigma, u, v = _evaluate_svd(graph, matrix)
         np.testing.assert_array_equal(sigma, [magnitude, 2])
         np.testing.assert_array_equal(v, np.eye(2))
@@ -713,12 +781,12 @@ def test_svd_memory_and_zero_guard(method, data_type):
 
 
 @pytest.mark.parametrize("method", ["jacobi_one_sided", "jacobi_one_sided_tracked"])
-@pytest.mark.parametrize("data_type", ["real", "split"])
+@pytest.mark.parametrize("data_type", ["real", "complex", "split"])
 def test_one_sided_pivot_guard_and_rank_deficiency(method, data_type):
     graph = singular_value_decomposition(
         3, 2, method=method, data_type=data_type, sweeps=1, eps_safe=0.5
     )
-    phase = 1j if data_type == "split" else -1
+    phase = 1j if data_type != "real" else -1
     for magnitude in (0.25, 0.5, 1):
         matrix = np.array([[1.0, phase * magnitude], [0, 0], [0, 0]])
         sigma, u, v = _evaluate_svd(graph, matrix)
@@ -732,7 +800,7 @@ def test_one_sided_pivot_guard_and_rank_deficiency(method, data_type):
             np.testing.assert_allclose((u * sigma) @ v.conj().T, matrix, atol=1e-12)
 
 
-@pytest.mark.parametrize("data_type", ["real", "split"])
+@pytest.mark.parametrize("data_type", ["real", "complex", "split"])
 def test_two_sided_svd_degenerate_blocks(data_type):
     graph = singular_value_decomposition(
         2, method="jacobi_two_sided", data_type=data_type, sweeps=1, eps_safe=0.5
@@ -744,7 +812,7 @@ def test_two_sided_svd_degenerate_blocks(data_type):
         np.array([[1.0, 2], [-2, 1]]),
         np.array([[-3.0, 1], [4, -5]]),
     ):
-        if data_type == "split":
+        if data_type != "real":
             matrix = matrix * np.array([1j, -1])
         sigma, u, v = _evaluate_svd(graph, matrix)
         np.testing.assert_allclose((u * sigma) @ v.conj().T, matrix, atol=1e-12)
@@ -752,7 +820,7 @@ def test_two_sided_svd_degenerate_blocks(data_type):
         np.testing.assert_allclose(v.conj().T @ v, np.eye(2), atol=1e-12)
 
 
-@pytest.mark.parametrize("data_type", ["real", "split"])
+@pytest.mark.parametrize("data_type", ["real", "complex", "split"])
 @pytest.mark.parametrize(
     "method",
     [
@@ -767,7 +835,7 @@ def test_evd_methods(data_type, method):
     n = 3
     rng = np.random.default_rng(84)
     basis = rng.normal(size=(n, n))
-    if data_type == "split":
+    if data_type != "real":
         basis = basis + 1j * rng.normal(size=(n, n))
     q, _ = np.linalg.qr(basis)
     matrix = (q * [16, 4, 1]) @ q.conj().T
@@ -776,6 +844,8 @@ def test_evd_methods(data_type, method):
     if data_type == "split":
         inputs = np.column_stack((inputs.real, inputs.imag)).ravel()
         inputs[[1, 5, 11]] = 17
+    elif data_type == "complex":
+        inputs[[0, 2, 5]] += 17j
     kwargs = {
         "method": method,
         "data_type": data_type,
@@ -784,8 +854,9 @@ def test_evd_methods(data_type, method):
         "pe": "mads",
     }
     graph = eigenvalue_decomposition(n, **kwargs)
-    result = np.asarray(graph.evaluate_outputs(inputs))
-    d, v = result[:n], result[n:]
+    result = graph.evaluate_outputs(inputs)
+    d, v = np.asarray(result[:n]), np.asarray(result[n:])
+    assert np.isrealobj(d)
     if data_type == "split":
         v = v[::2] + 1j * v[1::2]
     v = v.reshape(n, n)
@@ -797,11 +868,14 @@ def test_evd_methods(data_type, method):
     assert [op.memory_name for op in only.output_operations] == ["D"] * n
     for g in (only, graph):
         assert all(port.signals for op in g.operations for port in op.outputs)
-        assert not {"mul", "div", "conj", "r2c", "c2r"} & g.operation_counter().keys()
+        assert not {"mul", "div"} & g.operation_counter().keys()
+        if data_type != "complex":
+            assert not {"conj", "r2c", "c2r"} & g.operation_counter().keys()
 
 
 @pytest.mark.parametrize(
-    ("n", "data_type"), [(1, "real"), (2, "split"), (5, "real"), (4, "split")]
+    ("n", "data_type"),
+    [(1, "real"), (2, "split"), (5, "real"), (4, "split"), (4, "complex")],
 )
 def test_tridiagonal_eigenpairs(n, data_type):
     split = data_type == "split"
@@ -810,17 +884,18 @@ def test_tridiagonal_eigenpairs(n, data_type):
     only = tridiagonal_eigenvalue_decomposition(n, values_only=True, **kwargs)
     diagonal = np.arange(n) - 2.0
     lower = np.arange(1, n) * (-1.0) ** np.arange(n - 1)
-    if split:
+    if data_type != "real":
         lower = lower + 1j * lower[::-1]
     matrix = np.diag(diagonal) + np.diag(lower, -1) + np.diag(lower.conj(), 1)
-    inputs = np.r_[diagonal, lower].view(float)
+    inputs = np.r_[diagonal, lower]
     if split:
+        inputs = inputs.view(float)
         inputs[1 : 2 * n : 2] = 17
     assert graph.input_count == (2 * n - 1) * (2 if split else 1)
     assert [op.address for op in graph.input_operations] == list(range(len(inputs)))
     result = np.asarray(graph.evaluate_outputs(inputs))
     d = result[:n]
-    v = result[n:].view(complex if split else float).reshape(n, n)
+    v = (result[n:].view(complex) if split else result[n:]).reshape(n, n)
     np.testing.assert_allclose(np.sort(d), np.linalg.eigvalsh(matrix), atol=1e-12)
     np.testing.assert_allclose(matrix @ v, v * d, atol=1e-12)
     np.testing.assert_allclose(v.conj().T @ v, np.eye(n), atol=1e-12)
@@ -829,7 +904,9 @@ def test_tridiagonal_eigenpairs(n, data_type):
     assert len(only.operations) < len(graph.operations)
     for g in (graph, only):
         counts = g.operation_counter()
-        assert not {"div", "add", "sub", "conj", "r2c", "c2r"} & counts.keys()
+        assert not {"div", "add", "sub", "conj", "r2c"} & counts.keys()
+        if data_type != "complex":
+            assert "c2r" not in counts
         assert all(port.signals for op in g.operations for port in op.outputs)
 
 
@@ -922,7 +999,8 @@ def test_parallel_jacobi(ordering, method, n, data_type):
 
 @pytest.mark.parametrize("method", ["householder", "givens"])
 @pytest.mark.parametrize(
-    ("data_type", "pe"), [("real", None), ("split", "mads"), ("split", "addsub")]
+    ("data_type", "pe"),
+    [("real", None), ("complex", "mads"), ("split", "mads"), ("split", "addsub")],
 )
 @pytest.mark.parametrize("n", [1, 2, 5])
 def test_tridiagonalization(method, data_type, pe, n):
@@ -939,15 +1017,18 @@ def test_tridiagonalization(method, data_type, pe, n):
     ]
     rng = np.random.default_rng(42)
     a = rng.normal(size=(n, n))
-    if split:
+    if data_type != "real":
         a = a + 1j * rng.normal(size=(n, n))
     for matrix in (a + a.conj().T, np.eye(n, dtype=a.dtype)):
-        inputs = matrix[np.tril_indices(n)].view(float)
+        inputs = matrix[np.tril_indices(n)]
+        if split:
+            inputs = inputs.view(float)
         result = np.asarray(graph.evaluate_outputs(inputs))
         np.testing.assert_array_equal(
             only.evaluate_outputs(inputs), result[: only.output_count]
         )
-        result = result.view(complex if split else float)
+        if split:
+            result = result.view(complex)
         d, lower = result[:n], result[n : 2 * n - 1]
         q = result[2 * n - 1 :].reshape(n, n)
         t = np.diag(d) + np.diag(lower, -1) + np.diag(lower.conj(), 1)
@@ -1227,7 +1308,9 @@ def test_block_power_one_iteration(data_type):
         (singular_value_decomposition, {"method": "invalid"}, "method"),
         (singular_value_decomposition, {"sweeps": 0}, "sweeps"),
         (singular_value_decomposition, {"eps_safe": np.inf}, "eps_safe"),
-        (singular_value_decomposition, {"data_type": "complex"}, "data_type"),
+        (singular_value_decomposition, {"data_type": "invalid"}, "data_type"),
+        (eigenvalue_decomposition, {"data_type": "invalid"}, "data_type"),
+        (tridiagonal_eigenvalue_decomposition, {"data_type": "invalid"}, "data_type"),
         (eigenvalue_decomposition, {"method": "invalid"}, "method"),
         (
             eigenvalue_decomposition,
@@ -1252,7 +1335,7 @@ def test_block_power_one_iteration(data_type):
             "ordering",
         ),
         (tridiagonalization, {"method": "invalid"}, "method"),
-        (tridiagonalization, {"data_type": "complex"}, "data_type"),
+        (tridiagonalization, {"data_type": "invalid"}, "data_type"),
         (tridiagonal_eigenvalue_decomposition, {"iterations": True}, "iterations"),
         (tridiagonal_eigenvalue_decomposition, {"eps_safe": 0}, "eps_safe"),
         (

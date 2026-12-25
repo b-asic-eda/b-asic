@@ -59,10 +59,32 @@ Choosing an SVD or EVD method
 
 Use :func:`~b_asic.sfg_generators.singular_value_decomposition` (SVD) for
 a general matrix, or :func:`~b_asic.sfg_generators.eigenvalue_decomposition`
-(EVD) for a symmetric or Hermitian matrix. Both generators use
-``data_type="real"`` for real entries or ``data_type="split"`` for complex
-entries represented by consecutive real and imaginary signals. The methods
-below use only real operations. All dimensions must be positive integers.
+(EVD) for a symmetric or Hermitian matrix. All dimensions must be positive
+integers. Both generators, tridiagonalization and the tridiagonal eigensolver
+support three representations:
+
+* ``data_type="real"`` (default) uses one real signal per matrix entry.
+* ``data_type="complex"`` uses one native complex signal per entry, with
+  real Hermitian diagonals. Vector updates use complex arithmetic.
+* ``data_type="split"`` represents each complex entry with consecutive real
+  and imaginary signals and uses only real operations.
+
+Native complex graphs use :class:`~b_asic.core_operations.Absolute` for scalar
+magnitudes. To lower just these operations, use ``graph.complex_to_real(Absolute)``.
+Each complex magnitude then uses :class:`~b_asic.utility_operations.ComplexToReal`
+followed by :class:`~b_asic.core_operations.Hypot`. Split graphs apply
+``Hypot`` directly to the two components.
+
+Eigenvalues and singular values always use one real signal each. For example,
+a native complex Hermitian EVD reads the packed lower triangle and returns
+the eigenvalues followed by the eigenvector matrix in row-major order:
+
+.. code-block:: python
+
+   from b_asic.sfg_generators import eigenvalue_decomposition
+
+   graph = eigenvalue_decomposition(2, data_type="complex")
+   d0, d1, v00, v01, v10, v11 = graph.evaluate_outputs([4, 1 + 2j, 3])
 
 .. list-table:: Singular value decomposition
    :header-rows: 1
@@ -189,9 +211,10 @@ Givens rotation processing elements
 Set ``pe="givens"`` in any Jacobi EVD or SVD method to use
 :class:`~b_asic.core_operations.GivensRotation` for paired updates.
 For a real pair, feeding :math:`(h, g, c, s)` to the operation gives
-:math:`(h', g') = (ch + sg, cg - sh)`. Split-complex updates combine
-real rotations. Real two-sided SVD also uses rotations to combine its
-two half angles.
+:math:`(h', g') = (ch + sg, cg - sh)`. Native complex updates use
+complex data inputs with real coefficient pairs, whereas split-complex
+updates combine all-real rotations. Real two-sided SVD also uses rotations
+to combine its two half angles.
 
 Identity entries and cleared pivots remain explicit constants, and unused
 rotation outputs go to sinks. This leaves simplification to constant or
@@ -228,7 +251,7 @@ Its threshold is an operation parameter, not a second signal input.
 By default, when :math:`|x|` is below ``eps_safe`` the outputs are
 :math:`(x, 0)`, so a later rotation can still read the original pivot. Otherwise they are
 :math:`(0, |x|)`. The operation is used even when only its magnitude is needed.
-Split-complex pivots are tested on their combined magnitude. Two-sided SVD
+Complex pivots are tested on their combined magnitude. Two-sided SVD
 activates a block if either off-diagonal entry meets the threshold.
 
 Set ``retain_small_pivots=False`` to discard skipped pivots instead. The
@@ -244,7 +267,7 @@ to the rotation, regardless of ``eps_safe``. This is not truncation: even
 a tiny nonzero pivot can trigger a 45-degree rotation at equal diagonals.
 The pivot outputs are then :math:`(0, |x|)` regardless of
 ``retain_small_pivots``. Exact-zero guards and the one-sided normalization
-threshold remain in place. The unfused tangent and split pivot phase use
+threshold remain in place. The unfused tangent and complex pivot phase use
 direct division in this mode: a tiny divisor can overflow a separate
 reciprocal even when the quotient is bounded.
 
@@ -296,7 +319,7 @@ changes sign when the pivot changes sign.
 
 The port layout stays fixed. The generator connects unused outputs to
 :class:`~b_asic.utility_operations.Sink`, including the retained pivot
-when no later rotation reads it. Split-complex pivots supply their
+when no later rotation reads it. Complex pivots supply their
 magnitude and apply the phase externally. Two-sided SVD still tests both
 off-diagonal entries together before computing its rotations.
 

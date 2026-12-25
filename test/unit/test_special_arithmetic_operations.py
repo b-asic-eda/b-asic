@@ -182,7 +182,10 @@ def test_jacobi_parameters_graph():
     graph = SFG([delta, r], [Output(port) for port in op.outputs])
     expanded = graph.expand(JacobiParameters)
     assert not expanded.find_by_type(JacobiParameters)
-    for g in (graph, expanded):
+    flat = graph.flatten(expand=True)
+    assert not flat.find_by_type(JacobiParameters)
+    assert flat.find_by_type(Select)
+    for g in (graph, expanded, flat):
         assert g.evaluate(0, 0) == [1, 0, 0]
         assert g.evaluate(-1, 0.125) == [1, 0, 0]
         assert g.evaluate(0, 0.25) == pytest.approx([2**-0.5, 2**-0.5, 0.25])

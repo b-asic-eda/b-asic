@@ -8,6 +8,8 @@ import pytest
 
 from b_asic import (
     MAD,
+    AbsNeg,
+    Absolute,
     Addition,
     Constant,
     ConstantMultiplication,
@@ -16,6 +18,7 @@ from b_asic import (
     Multiplication,
     R2Butterfly,
     Reciprocal,
+    ReplaceZero,
     RightShift,
     Shift,
     SquareRoot,
@@ -165,6 +168,22 @@ class TestTraverse:
 
 
 class TestToSfg:
+    @pytest.mark.parametrize(
+        ("operation", "inputs", "expected"),
+        [
+            (Reciprocal(real_valued=True), (2 + 3j,), 0.5),
+            (Division(real_valued=True), (6 + 1j, 2 - 1j), 3),
+            (Absolute(real_valued=True), (-3 + 4j,), 3),
+            (AbsNeg("negabs", real_valued=True), (-3 + 4j,), -3),
+            (ReplaceZero(7, real_valued=True), (1j,), 7),
+            (ReplaceZero(7), (0,), 7),
+        ],
+    )
+    def test_numeric_primitive_to_sfg(self, operation, inputs, expected):
+        graph = operation.to_sfg()
+        assert len(graph.find_by_type(type(operation))) == 1
+        assert graph.evaluate(*inputs) == expected
+
     def test_convert_mad_to_sfg(self):
         mad1 = MAD()
         mad1_sfg = mad1.to_sfg()

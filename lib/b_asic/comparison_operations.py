@@ -4,7 +4,7 @@ import math
 import operator
 from collections.abc import Sequence
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Self, cast
 
 from b_asic.core_operations import (
     Absolute,
@@ -151,13 +151,34 @@ class Comparison(AbstractOperation):
             (tuple(self.outputs), {SignalType.BOOLEAN, SignalType.INTEGER}),
         ]
 
-    def evaluate(self, a, b, data_type=None) -> bool:
+    def evaluate(self, a, b, data_type=None) -> bool | Self:
+        if isinstance(a, SignalSourceProvider):
+            return cast(Self, self.copy(in0=a, in1=b))
         if not self.is_swappable:
             # Native simulation represents even real inputs as complex doubles.
             if a.imag != 0 or b.imag != 0:
                 raise ValueError("Ordered comparisons do not support complex values")
             a, b = a.real, b.real
         return bool(_PREDICATES[self.comparison_type](a, b))
+
+    def _complex_to_real(
+        self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
+    ) -> Sequence[_ComplexPair]:
+        """Compare both components for equality, producing a single predicate."""
+        from b_asic.complex_conversion import _real_valued  # noqa: PLC0415
+
+        if not self.is_swappable:
+            # Ordered comparisons are defined only on real operands.
+            return _real_valued(self, inputs, sinks)
+        a, b = inputs
+        real = cast(Comparison, self.copy(in0=a.re, in1=b.re))
+        imag = cast(Comparison, self.copy(in0=a.im, in1=b.im))
+        # Equality is AND; inequality is OR. Reuse the known branch value.
+        if self.comparison_type == ComparisonType.EQUAL:
+            result = Select(real, imag, real)
+        else:
+            result = Select(real, real, imag)
+        return [_ComplexPair(result, Constant(0))]
 
 
 class _FixedComparison(Comparison):
@@ -286,8 +307,22 @@ class Select(AbstractOperation):
             ((self.input(1), self.input(2), self.output(0)), set(SignalType)),
         ]
 
-    def evaluate(self, condition, a, b, data_type=None) -> Num:
+    def evaluate(self, condition, a, b, data_type=None) -> Num | Self:
+        if isinstance(condition, SignalSourceProvider):
+            return cast(Self, self.copy(condition=condition, in0=a, in1=b))
         return a if condition else b
+
+    def _complex_to_real(
+        self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
+    ) -> Sequence[_ComplexPair]:
+        """Use the same scalar condition for both components of the data."""
+        condition, a, b = inputs
+        return [
+            _ComplexPair(
+                Select(condition.re, a.re, b.re, name=self.name),
+                Select(condition.re, a.im, b.im, name=self.name),
+            )
+        ]
 
 
 class ReplaceZero(_RealValuedOperation):
@@ -372,7 +407,9 @@ class ReplaceZero(_RealValuedOperation):
             raise ValueError("real_valued ReplaceZero requires a real replacement")
         self.set_param("value", value)
 
-    def evaluate(self, a, data_type=None) -> Num:
+    def evaluate(self, a, data_type=None) -> Num | Self:
+        if isinstance(a, SignalSourceProvider):
+            return self.copy(in0=a)
         if self.real_valued:
             a = a.real
         value = self.value.real if self.real_valued else self.value

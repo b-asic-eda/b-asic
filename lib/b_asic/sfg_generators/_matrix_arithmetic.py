@@ -21,11 +21,22 @@ from b_asic.core_operations import (
     ReciprocalSquareRoot,
     Subtraction,
 )
-from b_asic.port import SignalSourceProvider
+from b_asic.port import OutputPort, SignalSourceProvider
 from b_asic.sfg import SFG
 from b_asic.special_operations import Input, MemoryRead, MemoryWrite, Output
 from b_asic.types import Name
 from b_asic.utility_operations import ComplexToReal, DontCare, RealToComplex, Sink
+
+
+@dataclass(eq=False)
+class _Conjugate(SignalSourceProvider):
+    """Share a native conjugation without emitting it for a pruned update."""
+
+    value: SignalSourceProvider
+
+    @cached_property
+    def source(self) -> OutputPort:
+        return ComplexConjugate(self.value).output(0)
 
 
 @dataclass(eq=False)
@@ -261,11 +272,11 @@ class _MatrixArithmetic:
             return ReciprocalSquareRoot(in0, **kwargs)
         return _SplitValue(self, _node(ReciprocalSquareRoot, in0.re, **kwargs))
 
-    def conjugate(self, value):
+    def conjugate(self, value, *, lazy=False):
         if self.data_type == "real":
             return value
         if self.data_type == "complex":
-            return ComplexConjugate(value)
+            return _Conjugate(value) if lazy else ComplexConjugate(value)
         return value.negate_imaginary()
 
     def real(self, value):
@@ -283,8 +294,20 @@ class _MatrixArithmetic:
     def real_part(self, value):
         """Extract a real signal, including for native complex expressions."""
         if self.data_type == "complex":
-            return ComplexToReal(value).output(0)
+            real, imag = ComplexToReal(value).outputs
+            Sink(imag)
+            return real
         return self.real(value)
+
+    def real_signal(self, value):
+        """Unwrap an already real matrix value for use in scalar arithmetic."""
+        return value.re.source if self.data_type == "split" else value
+
+    def has_imaginary(self, value):
+        """Whether a scalar can have an imaginary component, without splitting it."""
+        return self.data_type == "complex" or (
+            self.data_type == "split" and value.im is not None
+        )
 
     def components(self, value):
         """Materialize real and optional imaginary signals for scalar operations."""
