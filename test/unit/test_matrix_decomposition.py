@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from b_asic.comparison_operations import Select
-from b_asic.core_operations import Constant, ConstantMultiplication
+from b_asic.core_operations import Constant, ConstantMultiplication, CopySign
 from b_asic.sfg_generators import (
     cholesky_decomposition,
     eigenvalue_decomposition,
@@ -17,8 +17,14 @@ from b_asic.sfg_generators import (
     tridiagonalization,
 )
 from b_asic.sfg_generators.matrix_decomposition import _jacobi_rounds
-from b_asic.special_arithmetic_operations import JacobiParameters, JacobiPivot
+from b_asic.special_arithmetic_operations import (
+    ConditionalNegation,
+    JacobiParameters,
+    JacobiPivot,
+    JacobiPivotParams,
+)
 from b_asic.special_operations import Input, MemoryRead, MemoryWrite, Output
+from b_asic.utility_operations import Sink
 
 
 @pytest.mark.parametrize("generator", [cholesky_decomposition, ldlt_decomposition])
@@ -264,7 +270,7 @@ def test_jacobi_pivot_doubling(data_type, pe):
     )
 
 
-@pytest.mark.parametrize(("data_type", "products"), [("real", 4), ("split", 7)])
+@pytest.mark.parametrize(("data_type", "products"), [("real", 3), ("split", 7)])
 @pytest.mark.parametrize("pe", [None, "addsub", "mads"])
 def test_jacobi_first_rotation_uses_coefficients_directly(data_type, products, pe):
     graph = eigenvalue_decomposition(2, sweeps=1, data_type=data_type, pe=pe)
@@ -272,6 +278,30 @@ def test_jacobi_first_rotation_uses_coefficients_directly(data_type, products, p
     # Only the rotation setup and diagonal shift require products. Rotating
     # the identity just wires the coefficients (with one sign change).
     assert counts["mul"] + counts["mads"] == products
+    assert counts["condneg"] == (1 if data_type == "real" else 0)
+
+
+@pytest.mark.parametrize("fused", [False, True])
+@pytest.mark.parametrize("pe", [None, "addsub", "mads"])
+def test_conditional_negation_in_decompositions(fused, pe):
+    kwargs = {"use_jacobi_parameters": fused, "pe": pe}
+    for graph, expected in (
+        (eigenvalue_decomposition(3, sweeps=1, **kwargs), 3),
+        (singular_value_decomposition(3, sweeps=1, **kwargs), 3),
+        (singular_value_decomposition(2, method="jacobi_two_sided", **kwargs), 6),
+        (tridiagonal_eigenvalue_decomposition(4, iterations=2, **kwargs), 4),
+    ):
+        assert len(graph.find_by_type(ConditionalNegation)) == expected
+        assert all(
+            not isinstance(op.input(0).connected_source.operation, Constant)
+            for op in graph.find_by_type(CopySign)
+        )
+        expanded = graph.expand(ConditionalNegation)
+        assert not expanded.find_by_type(ConditionalNegation)
+        data = np.random.default_rng(42).normal(size=graph.input_count)
+        np.testing.assert_array_equal(
+            expanded.evaluate_outputs(data), graph.evaluate_outputs(data)
+        )
 
 
 @pytest.mark.parametrize("data_type", ["real", "split"])
@@ -920,6 +950,83 @@ def test_jacobi_pivot_graph(generator, method, data_type, fused):
         np.testing.assert_allclose(
             graph.evaluate_outputs(data), original.evaluate_outputs(data), atol=1e-12
         )
+
+
+@pytest.mark.parametrize(
+    "generator", [eigenvalue_decomposition, singular_value_decomposition]
+)
+@pytest.mark.parametrize(
+    "method", ["jacobi_one_sided", "jacobi_one_sided_tracked", "jacobi_two_sided"]
+)
+@pytest.mark.parametrize("data_type", ["real", "split"])
+def test_combined_jacobi_pivot_params(generator, method, data_type):
+    kwargs = {
+        "method": method,
+        "data_type": data_type,
+        "sweeps": 1,
+        "eps_safe": 0.5,
+        "pe": "mads",
+        "ordering": "round_robin",
+    }
+    graph = generator(3, use_jacobi_pivot_params=True, **kwargs)
+    separate = generator(3, use_jacobi_pivot=True, use_jacobi_parameters=True, **kwargs)
+    assert not separate.find_by_type(JacobiPivotParams)
+    assert not graph.find_by_type(JacobiParameters)
+    assert not graph.find_by_type(JacobiPivot)
+    assert all(port.signals for op in graph.operations for port in op.outputs)
+    pivots = graph.find_by_type(JacobiPivotParams)
+    two_sided_svd = (
+        generator is singular_value_decomposition and method == "jacobi_two_sided"
+    )
+    assert len(pivots) == (6 if two_sided_svd and data_type == "real" else 3)
+    assert all(op.threshold == (0 if two_sided_svd else 0.5) for op in pivots)
+    retained_used = [
+        not isinstance(op.output(3).signals[0].destination.operation, Sink)
+        for op in pivots
+    ]
+    assert any(retained_used) == (
+        generator is eigenvalue_decomposition and method == "jacobi_two_sided"
+    )
+    assert not all(retained_used)
+    if not two_sided_svd:
+        assert not graph.find_by_type(ConditionalNegation)
+    expanded = graph.expand(JacobiPivotParams)
+    rng = np.random.default_rng(42)
+    for data in (np.zeros(graph.input_count), rng.normal(size=graph.input_count)):
+        result = graph.evaluate_outputs(data)
+        np.testing.assert_allclose(result, separate.evaluate_outputs(data), atol=1e-12)
+        np.testing.assert_allclose(result, expanded.evaluate_outputs(data), atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "options", [{"check_pivot_threshold": False}, {"retain_small_pivots": False}]
+)
+def test_combined_jacobi_unused_retained_output(options):
+    kwargs = {"sweeps": 1, "eps_safe": 0.25, "values_only": True, **options}
+    graph = eigenvalue_decomposition(3, use_jacobi_pivot_params=True, **kwargs)
+    for op in graph.find_by_type(JacobiPivotParams):
+        assert isinstance(op.output(3).signals[0].destination.operation, Sink)
+    data = [1, -0.125, 4, -3, 2, 5]
+    expected = eigenvalue_decomposition(3, **kwargs).evaluate_outputs(data)
+    np.testing.assert_allclose(graph.evaluate_outputs(data), expected, atol=1e-12)
+
+
+@pytest.mark.parametrize("values_only", [False, True])
+def test_combined_jacobi_tridiagonal_leaf(values_only):
+    graph = tridiagonal_eigenvalue_decomposition(
+        2, values_only=values_only, use_jacobi_pivot_params=True
+    )
+    (op,) = graph.find_by_type(JacobiPivotParams)
+    assert op.threshold == 0
+    assert not graph.find_by_type(ConditionalNegation)
+    assert [
+        isinstance(port.signals[0].destination.operation, Sink) for port in op.outputs
+    ] == [values_only, values_only, False, True]
+    inputs = [1, 4, -2]
+    expected = tridiagonal_eigenvalue_decomposition(2, values_only=values_only)
+    np.testing.assert_allclose(
+        graph.evaluate_outputs(inputs), expected.evaluate_outputs(inputs), atol=1e-15
+    )
 
 
 @pytest.mark.parametrize("data_type", ["real", "split"])

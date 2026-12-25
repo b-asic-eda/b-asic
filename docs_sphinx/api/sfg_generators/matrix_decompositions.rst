@@ -186,7 +186,19 @@ sweep count and the order of the output values.
 Jacobi pivot and parameter operations
 -------------------------------------
 
-By default the generators expose the arithmetic that computes each rotation.
+The generators always use
+:class:`~b_asic.special_arithmetic_operations.ConditionalNegation` to multiply
+a real value by the sign of a control signal. A negative control reverses
+the value's sign rather than forcing the value to be negative. To restore
+the separate sign copy and multiplication, use:
+
+.. code-block:: python
+
+   from b_asic import ConditionalNegation
+
+   expanded = evd.expand(ConditionalNegation)
+
+By default the generators expose the rest of the rotation arithmetic.
 Set ``use_jacobi_pivot=True`` to combine the magnitude, threshold comparison
 and output selection in :class:`~b_asic.special_arithmetic_operations.JacobiPivot`.
 Its threshold is an operation parameter, not a second signal input.
@@ -238,7 +250,31 @@ unfused path.
 Real two-sided SVD uses one parameter operation for each of its two half angles.
 The divide-and-conquer eigensolvers use these options only in their 2-by-2
 leaves, with a zero pivot threshold independent of the merge tolerance.
-Block power does not use Jacobi rotations and rejects both operation flags.
+Block power does not use Jacobi rotations and rejects the operation flags.
+
+Combined pivot and rotation
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Set ``use_jacobi_pivot_params=True`` to schedule the pivot test, parameter
+calculation and real sign correction together. This takes precedence over
+the individual operation flags at each rotation. The two inputs of
+:class:`~b_asic.special_arithmetic_operations.JacobiPivotParams` are the
+diagonal difference and the **signed** lower pivot. The four outputs are
+cosine, signed sine, diagonal shift and retained pivot. Only the sine
+changes sign when the pivot changes sign.
+
+.. code-block:: python
+
+   from b_asic import JacobiPivotParams, eigenvalue_decomposition
+
+   graph = eigenvalue_decomposition(4, use_jacobi_pivot_params=True)
+   separate = graph.expand(JacobiPivotParams)
+
+The port layout stays fixed. The generator connects unused outputs to
+:class:`~b_asic.utility_operations.Sink`, including the retained pivot
+when no later rotation reads it. Split-complex pivots supply their
+magnitude and apply the phase externally. Two-sided SVD still tests both
+off-diagonal entries together before computing its rotations.
 
 Tridiagonal divide and conquer
 ------------------------------

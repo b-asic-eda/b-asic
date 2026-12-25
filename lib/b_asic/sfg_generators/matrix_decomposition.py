@@ -31,7 +31,12 @@ from b_asic.core_operations import (
 )
 from b_asic.sfg import SFG
 from b_asic.sfg_generators._matrix_arithmetic import _MatrixArithmetic
-from b_asic.special_arithmetic_operations import JacobiParameters, JacobiPivot
+from b_asic.special_arithmetic_operations import (
+    ConditionalNegation,
+    JacobiParameters,
+    JacobiPivot,
+    JacobiPivotParams,
+)
 from b_asic.utility_operations import Sink
 
 
@@ -42,6 +47,7 @@ class _JacobiKernel:
     fused: bool
     double_with_addition: bool = False
     use_jacobi_pivot: bool = False
+    use_jacobi_pivot_params: bool = False
     retain_small_pivots: bool = True
     check_pivot_threshold: bool = True
 
@@ -286,6 +292,7 @@ def eigenvalue_decomposition(
     double_with_addition: bool = False,
     use_jacobi_parameters: bool = False,
     use_jacobi_pivot: bool = False,
+    use_jacobi_pivot_params: bool = False,
     retain_small_pivots: bool = True,
     check_pivot_threshold: bool = True,
     pe: Literal["addsub", "mads"] | None = None,
@@ -347,6 +354,11 @@ def eigenvalue_decomposition(
         Use :class:`~b_asic.special_arithmetic_operations.JacobiPivot` with
         ``eps_safe`` for Jacobi pivots or zero for divide-and-conquer leaves.
         Independent of ``use_jacobi_parameters``.
+    use_jacobi_pivot_params : bool, default: False
+        Combine the pivot test, rotation parameters and real sign correction
+        in :class:`~b_asic.special_arithmetic_operations.JacobiPivotParams`
+        instead of separate pivot and parameter operations. Unused outputs
+        go to sinks. Split-complex phase correction remains external.
     retain_small_pivots : bool, default: True
         If False, clear even skipped two-sided pivots and omit subsequent
         arithmetic on those zeros, with or without ``use_jacobi_pivot``.
@@ -388,6 +400,8 @@ def eigenvalue_decomposition(
     if method in ("block_power", "divide_and_conquer"):
         _validate_iterations(iterations)
     if method == "block_power":
+        if use_jacobi_pivot_params:
+            raise ValueError("use_jacobi_pivot_params is not supported for block_power")
         if use_jacobi_pivot:
             raise ValueError("use_jacobi_pivot is not supported for block_power")
         if use_jacobi_parameters:
@@ -411,6 +425,7 @@ def eigenvalue_decomposition(
         fused=use_jacobi_parameters,
         double_with_addition=double_with_addition,
         use_jacobi_pivot=use_jacobi_pivot,
+        use_jacobi_pivot_params=use_jacobi_pivot_params,
         retain_small_pivots=retain_small_pivots,
         check_pivot_threshold=check_pivot_threshold,
     )
@@ -519,6 +534,7 @@ def tridiagonal_eigenvalue_decomposition(
     values_only: bool = False,
     use_jacobi_parameters: bool = False,
     use_jacobi_pivot: bool = False,
+    use_jacobi_pivot_params: bool = False,
     retain_small_pivots: bool = True,
     pe: Literal["addsub", "mads"] | None = None,
     mem: bool = False,
@@ -549,6 +565,9 @@ def tridiagonal_eigenvalue_decomposition(
     use_jacobi_pivot : bool, default: False
         Use :class:`~b_asic.special_arithmetic_operations.JacobiPivot` with
         zero threshold in 2-by-2 leaves. The merge tolerance is unchanged.
+    use_jacobi_pivot_params : bool, default: False
+        Use :class:`~b_asic.special_arithmetic_operations.JacobiPivotParams`
+        in 2-by-2 leaves instead of separate pivot and parameter operations.
     retain_small_pivots : bool, default: True
         Set the retention parameter of the optional pivot operations.
         The leaves only consume the magnitude, so results are unchanged.
@@ -597,6 +616,7 @@ def tridiagonal_eigenvalue_decomposition(
         _JacobiKernel(
             use_jacobi_parameters,
             use_jacobi_pivot=use_jacobi_pivot,
+            use_jacobi_pivot_params=use_jacobi_pivot_params,
             retain_small_pivots=retain_small_pivots,
         ),
     )
@@ -821,7 +841,6 @@ def _divide_tridiagonal(d, edges, iterations, threshold, real, kernel, *, rows):
         _jacobi_shift(d, 0, 1, shift, real)
         if not rows:
             return d, {}
-        s = _qr_mac(real, None, s, CopySign(Constant(1), edges[0]))
         return d, {i: [c, s] if i == 0 else [-s, c] for i in rows}
 
     # T = diag(T1, T2) + rho * u u^T, u = [e_last; sign(beta) e_first].
@@ -848,8 +867,7 @@ def _divide_tridiagonal(d, edges, iterations, threshold, real, kernel, *, rows):
         kernel,
         rows=sorted({i - k for i in rows if i >= k} | {0}),
     )
-    sign = CopySign(Constant(1), beta)
-    z = q1[k - 1] + [_qr_mac(real, None, sign, v) for v in q2[0]]
+    z = q1[k - 1] + [ConditionalNegation(v, beta) for v in q2[0]]
     basis = {
         i: q1[i] + [Constant(0)] * (n - k) if i < k else [Constant(0)] * k + q2[i - k]
         for i in rows
@@ -1060,6 +1078,7 @@ def singular_value_decomposition(
     double_with_addition: bool = False,
     use_jacobi_parameters: bool = False,
     use_jacobi_pivot: bool = False,
+    use_jacobi_pivot_params: bool = False,
     retain_small_pivots: bool = True,
     check_pivot_threshold: bool = True,
     pe: Literal["addsub", "mads"] | None = None,
@@ -1107,6 +1126,10 @@ def singular_value_decomposition(
         Use :class:`~b_asic.special_arithmetic_operations.JacobiPivot` with
         ``eps_safe`` for one-sided Gram pivots or for both off-diagonal
         entries of a two-sided block. Either entry can activate the block.
+    use_jacobi_pivot_params : bool, default: False
+        Use :class:`~b_asic.special_arithmetic_operations.JacobiPivotParams`
+        for Gram pivots or both real half angles. The two-sided block test
+        and split-complex phase correction remain external.
     retain_small_pivots : bool, default: True
         If False, clear both off-diagonal entries even for skipped two-sided
         blocks and omit arithmetic on those zeros. This approximation is
@@ -1168,6 +1191,7 @@ def singular_value_decomposition(
         fused=use_jacobi_parameters,
         double_with_addition=double_with_addition,
         use_jacobi_pivot=use_jacobi_pivot,
+        use_jacobi_pivot_params=use_jacobi_pivot_params,
         retain_small_pivots=retain_small_pivots,
         check_pivot_threshold=check_pivot_threshold,
     )
@@ -1396,7 +1420,7 @@ def _svd_gram_rotation(
         _jacobi_shift(norms, p, q, shift, real)
         if tangent_only:
             return None
-    return _jacobi_rotation(pivot, c, s, safe_r, a, real, kernel)
+    return _jacobi_rotation(pivot, c, s, safe_r, a, kernel)
 
 
 def _magnitude(value, a):
@@ -1446,15 +1470,23 @@ def _jacobi_ratio(numerator, denominator, real, kernel):
 
 def _svd_half_angle(num, den, active, real, kernel):
     """Return cosine and sine of half atan(num / den), including the 0/0 case."""
+    if kernel.use_jacobi_pivot_params:
+        # The block test already gated both angles. Pass the signed half
+        # numerator so the operation can apply its sign to the sine.
+        pivot = Select(active, 0.5 * num, Constant(0))
+        c, s, shift, residual = JacobiPivotParams(den, pivot).outputs
+        Sink(shift)
+        Sink(residual)
+        return c, s
     if kernel.fused:
         # Use 2r = |num| and restore the numerator sign on the sine.
         r = Select(active, 0.5 * Absolute(num, real_valued=True), Constant(0))
         c, s, shift = JacobiParameters(den, r).outputs
         Sink(shift)
-        return c, _qr_mac(real, None, s, CopySign(Constant(1), num))
+        return c, ConditionalNegation(s, num)
     divisor = _qr_addsub(real, Absolute(den, real_valued=True), Hypot(den, num))
     # Copy the denominator sign without multiplying two potentially tiny values.
-    signed = _qr_mac(real, None, num, CopySign(Constant(1), den))
+    signed = ConditionalNegation(num, den)
     ratio = _jacobi_ratio(signed, real.replace_zero(divisor), real, kernel)
     t = Select(active, ratio, Constant(0))
     return _jacobi_cos_sin(t, real)
@@ -1583,15 +1615,16 @@ def _svd_diagonal(matrix, U, a, real):
         if not U:
             continue
         if a.data_type == "real":
-            phase = CopySign(Constant(1), value)
-        else:
-            inv = Reciprocal(real.replace_zero(length), real_valued=True)
-            phase = _svd_select(
-                GreaterThan(length, Constant(0)),
-                _qr_mac(a, None, value, a.from_components(inv)),
-                a.constant(1),
-                a,
-            )
+            for u_row in U:
+                u_row[j] = ConditionalNegation(u_row[j], value)
+            continue
+        inv = Reciprocal(real.replace_zero(length), real_valued=True)
+        phase = _svd_select(
+            GreaterThan(length, Constant(0)),
+            _qr_mac(a, None, value, a.from_components(inv)),
+            a.constant(1),
+            a,
+        )
         for u_row in U:
             u_row[j] = _qr_mac(a, None, u_row[j], phase)
     return sigma
@@ -1670,28 +1703,77 @@ def _jacobi_parameters(
     keep_pivot=False,
 ):
     """Return c, signed sine, shift, phase divisor and retained pivot."""
-    r, active, retained = _jacobi_pivot(re, im, threshold, kernel, keep_pivot)
-    if kernel.fused:
-        # Reuse the pivot mask for the matrix update. Two-sided complex
-        # SVD gates on block entries instead of the magnitude of the Gram pivot.
-        enabled = active if active is not None else gate
-        magnitude = Select(enabled, r, Constant(0)) if enabled is not None else r
-        c, s, shift = JacobiParameters(delta, magnitude).outputs
+    if kernel.use_jacobi_pivot_params:
+        # The real kernel consumes the signed pivot. A split pivot instead
+        # supplies its magnitude and keeps its complex phase outside the PE.
+        pivot = re if im is None else Hypot(re, im)
+        if gate is not None:
+            pivot = Select(gate, pivot, Constant(0))
+        cutoff = threshold if kernel.check_pivot_threshold else None
+        params = JacobiPivotParams(
+            delta, pivot, threshold=cutoff.value if cutoff is not None else 0
+        )
+        c, s, shift, residual = params.outputs
+        retained = None
+        if not keep_pivot:
+            Sink(residual)
+        elif im is None:
+            retained = (residual, None)
+        else:
+            skipped = GreaterThan(residual, Constant(0))
+            retained = (
+                Select(skipped, re, Constant(0)),
+                Select(skipped, im, Constant(0)),
+            )
+        safe_r = None
+        if im is not None and need_rotation:
+            # The sine is zero on skipped pivots. Avoid dividing by their
+            # potentially tiny magnitudes during phase normalization.
+            safe_r = (
+                Max(pivot, cutoff) if cutoff is not None else real.replace_zero(pivot)
+            )
+    else:
+        r, active, retained = _jacobi_pivot(re, im, threshold, kernel, keep_pivot)
+        if kernel.fused:
+            # Two-sided complex SVD gates on the block, not the Gram pivot.
+            enabled = active if active is not None else gate
+            magnitude = Select(enabled, r, Constant(0)) if enabled is not None else r
+            c, s, shift = JacobiParameters(delta, magnitude).outputs
+            safe_r = (
+                real.replace_zero(magnitude)
+                if im is not None and need_rotation
+                else None
+            )
+        else:
+            t, safe_r = _jacobi_tangent(
+                delta,
+                r,
+                active,
+                gate,
+                real,
+                kernel,
+                need_phase=im is not None and need_rotation,
+            )
+            shift = _qr_mac(real, None, t, r) if need_shift else None
+            c, s = _jacobi_cos_sin(t, real) if need_rotation else (None, None)
+        if im is None and need_rotation:
+            s = ConditionalNegation(s, re)
+    if kernel.use_jacobi_pivot_params or kernel.fused:
         if not need_rotation:
             Sink(c)
             Sink(s)
         if not need_shift:
             Sink(shift)
-        safe_r = (
-            real.replace_zero(magnitude) if im is not None and need_rotation else None
-        )
-        return c, s, shift, safe_r, retained
+    return c, s, shift, safe_r, retained
 
+
+def _jacobi_tangent(delta, r, active, gate, real, kernel, *, need_phase):
+    """Build the unfused tangent and optional divisor for the complex phase."""
     if kernel.use_jacobi_pivot or not kernel.check_pivot_threshold:
         # A skipped pivot already has a zero numerator. Guard only the
         # divisors, without repeating the comparison and tangent selection.
         radius = r
-        safe_r = real.replace_zero(r) if im is not None and need_rotation else None
+        safe_r = real.replace_zero(r) if need_phase else None
     else:
         if active is None:
             active = GreaterThan(r, Constant(0))
@@ -1709,9 +1791,7 @@ def _jacobi_parameters(
         t = Select(active, t, Constant(0))
     if gate is not None:
         t = Select(gate, t, Constant(0))
-    shift = _qr_mac(real, None, t, r) if need_shift else None
-    c, s = _jacobi_cos_sin(t, real) if need_rotation else (None, None)
-    return c, s, shift, safe_r, retained
+    return t, safe_r
 
 
 def _jacobi_shift(diagonal, p, q, shift, real):
@@ -1725,12 +1805,11 @@ def _jacobi_cos_sin(t, real):
     return c, _qr_mac(real, None, t, c)
 
 
-def _jacobi_rotation(pivot, c, s_mag, safe_r, a, real, kernel):
+def _jacobi_rotation(pivot, c, s_mag, safe_r, a, kernel):
     """Return cosine and conjugate sine pair from a lower-triangle pivot."""
     re, im = a.components(pivot)
-    # Keep the sign of a real pivot in the phase, not in the diagonal shift.
     if im is None:
-        lower = upper = _qr_mac(real, None, s_mag, CopySign(Constant(1), re))
+        lower = upper = s_mag
     else:
         if kernel.check_pivot_threshold:
             inv_r = a.from_components(Reciprocal(safe_r, real_valued=True))
@@ -1811,7 +1890,7 @@ def _jacobi_step(
     if not need_rotation:
         return
 
-    rotation = _jacobi_rotation(pivot, c, s, safe_r, a, real, kernel)
+    rotation = _jacobi_rotation(pivot, c, s, safe_r, a, kernel)
     _jacobi_rotate_columns(vectors, p, q, rotation, a)
     cosine, lower, upper = rotation
     for k in range(len(matrix)):

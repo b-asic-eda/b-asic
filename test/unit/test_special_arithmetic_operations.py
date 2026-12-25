@@ -15,13 +15,17 @@ from b_asic import (
     AddSub,
     AddSubMinMax,
     AddSubMinMaxMode,
+    ConditionalNegation,
     Constant,
+    CopySign,
     FastSimulation,
     Input,
     JacobiParameters,
     JacobiPivot,
+    JacobiPivotParams,
     Max,
     Min,
+    Multiplication,
     Negation,
     OperatorProcess,
     Output,
@@ -32,6 +36,34 @@ from b_asic import (
     Subtraction,
 )
 from b_asic.data_type import DataType
+
+
+def test_conditional_negation():
+    value, control = Input(), Input()
+    op = ConditionalNegation(value, control, latency=3, execution_time=1)
+    assert not op.is_linear
+    assert not op.is_swappable
+    graph = SFG([value, control], [Output(op)])
+    expanded = graph.expand(ConditionalNegation)
+    assert not expanded.find_by_type(ConditionalNegation)
+    assert len(expanded.find_by_type(Multiplication)) == 1
+    (sign,) = expanded.find_by_type(CopySign)
+    assert sign.input(0).connected_source.operation.value == 1
+    for x in (-3.0, 3.0, -0.0, 0.0):
+        for y in (-2.0, 2.0, -0.0, 0.0):
+            expected = x * math.copysign(1, y)
+            for g in (graph, expanded):
+                result = g.evaluate(x, y)
+                assert result == expected
+                assert math.copysign(1, result) == math.copysign(1, expected)
+    for simulator in (Simulation, FastSimulation):
+        sim = simulator(graph, [[-3.0, -3.0], [0.0, -0.0]])
+        assert sim.step() == [-3.0]
+        assert sim.step() == [3.0]
+    assert graph.complex_to_real().evaluate(-3, 0, -2, 0) == [3, 0]
+    for inputs in ((1j, 2), (1, 2j)):
+        with pytest.raises(ValueError, match="complex"):
+            op.evaluate(*inputs)
 
 
 @pytest.mark.parametrize("retain", [True, False])
@@ -130,6 +162,54 @@ def test_jacobi_parameters_range(scale):
         assert c * c + s * s == pytest.approx(1)
         assert s / c == pytest.approx((math.sqrt(5) - 1) / 2)
         assert shift / scale == pytest.approx(s / c)
+
+
+def test_jacobi_pivot_params():
+    delta, pivot = Input(), Input()
+    op = JacobiPivotParams(
+        delta, pivot, threshold=0.25, latency=8, latency_offsets={"out3": 2}
+    )
+    assert (op.input_count, op.output_count) == (2, 4)
+    assert not op.is_linear
+    assert not op.is_swappable
+    copied = op.copy()
+    assert copied.threshold == 0.25
+    assert [port.latency_offset for port in copied.outputs] == [8, 8, 8, 2]
+    graph = SFG([delta, pivot], [Output(port) for port in op.outputs])
+    expanded = graph.expand(JacobiPivotParams)
+    assert not expanded.find_by_type(JacobiPivotParams)
+    for kind in (JacobiPivot, JacobiParameters, ConditionalNegation):
+        assert len(expanded.find_by_type(kind)) == 1
+    for d in (3.0, -3.0, 0.0, -0.0):
+        for x in (0.0, -0.0, -0.125, 0.25, -0.25, 2.0, -2.0):
+            result = graph.evaluate(d, x)
+            assert expanded.evaluate(d, x) == pytest.approx(result)
+            c, s, shift, retained = result
+            assert retained == (x if abs(x) < op.threshold else 0)
+            rotation = np.array([[c, s], [-s, c]])
+            np.testing.assert_allclose(
+                rotation.T @ [[0, x], [x, d]] @ rotation,
+                [[-shift, retained], [retained, d + shift]],
+                atol=1e-15,
+            )
+    for simulator in (Simulation, FastSimulation):
+        sim = simulator(graph, [[3, 3], [-2, -0.125]])
+        assert sim.step() == pytest.approx([2 / math.sqrt(5), -1 / math.sqrt(5), 1, 0])
+        assert sim.step() == pytest.approx([1, 0, 0, -0.125])
+    assert graph.complex_to_real().evaluate(3, 0, -0.125, 0) == [
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        -0.125,
+        0,
+    ]
+    with pytest.raises(ValueError, match="threshold"):
+        JacobiPivotParams(threshold=-1)
+    with pytest.raises(ValueError, match="complex"):
+        op.evaluate(1, 1j)
 
 
 def test_jacobi_parameters_invalid():
