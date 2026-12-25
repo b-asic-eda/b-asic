@@ -34,14 +34,17 @@ from qtpy.QtCore import (
     Qt,
     Slot,
 )
-from qtpy.QtGui import QCloseEvent, QColor, QKeySequence, QTransform, QWheelEvent
+from qtpy.QtGui import QCloseEvent, QColor, QKeySequence, QPen, QTransform, QWheelEvent
 from qtpy.QtWidgets import (
     QAbstractButton,
     QAction,
     QApplication,
     QCheckBox,
     QFileDialog,
+    QGraphicsEllipseItem,
     QGraphicsItemGroup,
+    QGraphicsLineItem,
+    QGraphicsPathItem,
     QGraphicsScene,
     QInputDialog,
     QMainWindow,
@@ -59,6 +62,7 @@ from b_asic.gui_utils.about_window import AboutWindow
 from b_asic.gui_utils.icons import get_icon
 from b_asic.gui_utils.mpl_window import MPLWidget
 from b_asic.gui_utils.recent_files import update_recent_file_list
+from b_asic.gui_utils.svg import export_scene_svg
 from b_asic.gui_utils.theme import (
     apply_theme,
     install_theme_menu,
@@ -192,6 +196,7 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
         self.menu_save.setIcon(get_icon("save"))
         self.menu_save_as.triggered.connect(self.save_as)
         self.menu_save_as.setIcon(get_icon("save-as"))
+        self.menu_export_svg.triggered.connect(self.export_svg)
         self.actionPreferences.triggered.connect(self.open_preferences_dialog)
         self.menu_quit.triggered.connect(self.close)
         self.menu_quit.setIcon(get_icon("quit"))
@@ -728,6 +733,77 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
         self.update_statusbar(self.tr("Schedule saved successfully"))
 
     @Slot()
+    def export_svg(self) -> None:
+        """Export the entire schedule at its default scale, regardless of zoom."""
+        if self._graph is None:
+            return
+        suggested = Path(self._file_name or "schedule").with_suffix(".svg")
+        filename, _ = QFileDialog.getSaveFileName(
+            self,
+            self.tr("Export as SVG"),
+            str(suggested),
+            self.tr("Scalable Vector Graphics (*.svg)"),
+        )
+        if not filename:
+            return
+        if not filename.lower().endswith(".svg"):
+            filename += ".svg"
+
+        try:
+            self._render_schedule_svg(filename)
+        except OSError as error:
+            log.error("Failed to export SVG to %s: %s", filename, error)
+            self.update_statusbar(self.tr("Failed to export SVG: {}").format(error))
+            return
+        self.update_statusbar(self.tr("Exported SVG to path: {}").format(filename))
+
+    def _render_schedule_svg(self, filename: str) -> None:
+        """Render visible schedule items with strokes in SVG scene units."""
+        assert self._graph is not None
+        assert self._graph.axes is not None
+        original_pens = []
+        self._graph.axes.set_tick_label_density(self._scale)
+        try:
+            # Group bounds can be stale after packing, and the time label
+            # extends beyond the scene's scrollable schedule period.
+            bounds = QRectF()
+            for item in self._scene.items():
+                if (
+                    not item.isVisible()
+                    or isinstance(item, QGraphicsItemGroup)
+                    or not self._graph.isAncestorOf(item)
+                ):
+                    continue
+                bounds = bounds.united(item.sceneBoundingRect())
+                if not isinstance(
+                    item, (QGraphicsLineItem, QGraphicsPathItem, QGraphicsEllipseItem)
+                ):
+                    continue
+                pen = item.pen()
+                dashes = pen.dashPattern()
+                if not pen.isCosmetic() and not dashes:
+                    continue
+                original_pens.append((item, QPen(pen)))
+                # Make one-pixel strokes scalable. Qt's SVG writer uses
+                # a minimum width of 1 when sizing dashes.
+                if pen.isCosmetic():
+                    pen.setWidthF(1 / self._scale)
+                if dashes and pen.widthF() < 1:
+                    pen.setDashPattern([length * pen.widthF() for length in dashes])
+                item.setPen(pen)
+            export_scene_svg(
+                self._scene,
+                filename,
+                bounds.adjusted(-0.2, -0.2, 0.2, 0.2),
+                self.logicalDpiX(),
+                scale=self._scale,
+            )
+        finally:
+            for item, pen in original_pens:
+                item.setPen(pen)
+            self._update_tick_label_density()
+
+    @Slot()
     def open_schedule(self) -> None:
         """
         Open a schedule.
@@ -781,6 +857,7 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
     def _set_schedule_actions_enabled(self, enable: bool) -> None:
         self.menuReorder.setEnabled(enable)
         for action in (
+            self.menu_export_svg,
             self.actionReorder,
             self.actionShorterConnections,
             self.actionPackLeftEdge,
