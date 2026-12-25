@@ -321,26 +321,8 @@ std::vector<LayoutUpdate> Engine::layout() {
 		edges.push_back({indices.at(ports_.at(w.source).node), indices.at(ports_.at(w.target).node)});
 	}
 	Graph graph(count, edges);
-	auto heads = vertical_feedback(graph, delays);
-	std::vector<bool> stacked(count);
-	for (std::size_t head = 0; head < count; ++head)
-		if (heads[head]) {
-			auto reachable = [&](const auto& links) {
-				std::vector<bool> seen(count);
-				std::vector<std::size_t> pending{head};
-				seen[head] = true;
-				for (std::size_t i = 0; i < pending.size(); ++i)
-					for (auto m : links[pending[i]])
-						if (!seen[m]) {
-							seen[m] = true;
-							pending.push_back(m);
-						}
-				return seen;
-			};
-			auto next = reachable(graph.next), previous = reachable(graph.previous);
-			for (std::size_t n = 0; n < count; ++n)
-				stacked[n] = stacked[n] || (next[n] && previous[n]);
-		}
+	std::vector<std::size_t> sections;
+	auto heads = vertical_feedback(graph, delays, &sections);
 	// Terminal leaves should not create fork bands or pull the main flow down.
 	// Place the operation graph first, then attach terminals to actual pin axes.
 	std::vector<std::size_t> core, mapping(count, count);
@@ -360,25 +342,73 @@ std::vector<LayoutUpdate> Engine::layout() {
 			core_edges.push_back({mapping[edge[0]], mapping[edge[1]]});
 	Graph core_graph(core.size(), core_edges);
 	core_delays = feedback(core_graph, core_delays);
-	auto initial = place(core_graph, core_sizes, core_delays, spacing_, grid_, core_heads);
-	auto angles = orient(core_graph, initial, core_sizes, core_delays, spacing_);
 	std::vector<std::pair<int, bool>> orientations(count, {0, false});
+	for (auto n : core)
+		orientations[n].first = nodes_.at(node_order_[n]).default_rotation;
+	// Recover centered pin geometry independently of the current scene transform.
+	auto rotate = [](Point p, int angle) {
+		for (int turn = 0; turn < ((angle % 360 + 360) % 360) / 90; ++turn)
+			p = {-p[1], p[0]};
+		return p;
+	};
+	auto centered_pin = [&](Id id) {
+		const auto& port = ports_.at(id);
+		const auto& node = nodes_.at(port.node);
+		auto n = indices.at(port.node);
+		Point p{port.position[0] - (node.box[0] + node.box[2]) / 2, port.position[1] - (node.box[1] + node.box[3]) / 2};
+		p = rotate(p, -node.rotation);
+		if (node.flipped != orientations[n].second)
+			p[0] = -p[0];
+		return rotate(p, orientations[n].first);
+	};
+	// Two-port adaptors have a vertical default and a paired lower output.
+	// Use its actual horizontal offset, not a particular widget width.
+	std::vector<double> offsets(core.size());
+	std::vector<double> return_bias(count);
+	for (auto id : wire_order_) {
+		const auto& w = wires_.at(id);
+		auto n = indices.at(ports_.at(w.source).node);
+		auto m = indices.at(ports_.at(w.target).node);
+		if (mapping[n] == count || mapping[m] == count || sections[n] != sections[m])
+			continue;
+		if (orientations[n].first == 90 && core_delays[mapping[m]]) {
+			auto pin = centered_pin(w.source);
+			if (pin[1] > 0)
+				offsets[mapping[n]] = pin[0];
+		}
+		// Put the feedback input below the forward input on a horizontal
+		// operation. A half turn plus a flip preserves left-to-right flow.
+		if (!orientations[m].first && !delays[m] && (core_delays[mapping[n]] || heads[m]))
+			return_bias[m] += centered_pin(w.target)[1];
+	}
+	FeedbackStacks stacks;
+	if (std::any_of(offsets.begin(), offsets.end(), [](double x) { return x > 0; }))
+		stacks = nested_feedback(core_graph, core_heads, core_delays, offsets);
+	auto initial = place(core_graph, core_sizes, core_delays, spacing_, grid_, core_heads, stacks);
+	// For ordinary feedback sections, also orient the operations carrying
+	// the return signal toward the head rather than forcing them all down.
+	auto movable = core_delays;
+	for (std::size_t i = 0; i < core.size(); ++i)
+		movable[i] = movable[i] || (heads[sections[core[i]]] && !core_heads[i]);
+	auto angles = orient(core_graph, initial, core_sizes, movable, spacing_);
+	for (std::size_t i = 0; i < core.size(); ++i) {
+		auto n = core[i];
+		if (!orientations[n].first)
+			orientations[n] = !movable[i] && return_bias[n] < 0 ? std::pair{180, true} : angles[i];
+	}
+	for (const auto& [head, rows] : stacks)
+		for (const auto& row : rows)
+			orientations[core[row.node]] = row.orientation;
 	bool sizes_changed = false;
 	for (std::size_t i = 0; i < core.size(); ++i) {
 		auto n = core[i];
-		auto angle = nodes_.at(node_order_[n]).default_rotation;
-		if (stacked[n] && !delays[n])
-			angles[i] = {angle ? angle : 90, false};
-		else if (angle)
-			angles[i] = {angle, false};
-		orientations[n] = angles[i];
-		if (angles[i].first % 180) {
+		if (orientations[n].first % 180) {
 			sizes_changed |= core_sizes[i][0] != core_sizes[i][1];
 			std::swap(core_sizes[i][0], core_sizes[i][1]);
 		}
 		sizes[n] = core_sizes[i];
 	}
-	auto placed_core = sizes_changed ? place(core_graph, core_sizes, core_delays, spacing_, grid_, core_heads) : std::move(initial);
+	auto placed_core = sizes_changed ? place(core_graph, core_sizes, core_delays, spacing_, grid_, core_heads, stacks) : std::move(initial);
 	std::vector<bool> placed(count);
 	double bottom = 3 * spacing_;
 	for (std::size_t i = 0; i < core.size(); ++i) {
@@ -410,22 +440,9 @@ std::vector<LayoutUpdate> Engine::layout() {
 		positions[n][0] += shifts[n];
 	if (core.empty())
 		positions = place(graph, sizes, std::vector<bool>(count), spacing_, grid_);
-	// Recover each pin's centered local coordinate from retained scene geometry,
-	// then apply the proposed flip/rotation. No Qt queries or callbacks are needed.
-	auto rotate = [](Point p, int angle) {
-		for (int turn = 0; turn < ((angle % 360 + 360) % 360) / 90; ++turn)
-			p = {-p[1], p[0]};
-		return p;
-	};
 	auto pin_offset = [&](Id id) {
-		const auto& port = ports_.at(id);
-		const auto& node = nodes_.at(port.node);
-		auto n = indices.at(port.node);
-		Point p{port.position[0] - (node.box[0] + node.box[2]) / 2, port.position[1] - (node.box[1] + node.box[3]) / 2};
-		p = rotate(p, -node.rotation);
-		if (node.flipped != orientations[n].second)
-			p[0] = -p[0];
-		p = rotate(p, orientations[n].first);
+		auto n = indices.at(ports_.at(id).node);
+		auto p = centered_pin(id);
 		return Point{p[0] + sizes[n][0] / 2, p[1] + sizes[n][1] / 2};
 	};
 	auto snap = [&](double x) {

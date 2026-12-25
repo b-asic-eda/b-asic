@@ -1728,7 +1728,6 @@ def test_lattice_allpass_branches_stay_separate(qtbot, coefficients):
         regions.append((min(r.top() for r in rects), max(r.bottom() for r in rects)))
     regions.sort()
     assert regions[0][1] + 38 <= regions[1][0]
-    from b_asic.special_operations import Delay
     from b_asic.wdf_operations import SymmetricTwoportAdaptor
 
     for component in nx.strongly_connected_components(graph):
@@ -1738,17 +1737,9 @@ def test_lattice_allpass_branches_stay_separate(qtbot, coefficients):
                 for op in component
                 if isinstance(op, SymmetricTwoportAdaptor)
             ]
-            delays = [
-                window._drag_buttons[op].graphicsProxyWidget().sceneBoundingRect()
-                for op in component
-                if isinstance(op, Delay)
-            ]
             assert len({rect.center().x() for rect in adaptors}) == 1
             assert len({rect.center().y() for rect in adaptors}) > 1
-            assert all(
-                delay.left() > max(rect.right() for rect in adaptors)
-                for delay in delays
-            )
+    assert all(not a._crossings and not a.toolTip() for a in window._arrow_ports)
     rects = [
         proxy.sceneBoundingRect() for proxy in window._drag_operation_scenes.values()
     ]
@@ -1796,15 +1787,17 @@ def test_placement_separates_disconnected_graphs_and_orients_forward(qtbot):
     assert regions[0][1] < regions[1][0]
 
 
-def test_feedback_delays_are_parallel_and_flipped(qtbot):
+@pytest.mark.parametrize("feedback_input", [0, 1])
+def test_feedback_delays_are_parallel_and_flipped(qtbot, feedback_input):
     from b_asic.core_operations import Addition
     from b_asic.sfg import SFG
     from b_asic.special_operations import Delay
 
     source = Input()
-    add = Addition(source)
+    add = Addition()
+    add.input(1 - feedback_input).connect(source)
     delay = Delay(add)
-    add.input(1).connect(delay)
+    add.input(feedback_input).connect(delay)
     window = SFGMainWindow()
     qtbot.addWidget(window)
     window._load_sfg(SFG(inputs=[source], outputs=[Output(add)]))
@@ -1821,10 +1814,29 @@ def test_feedback_delays_are_parallel_and_flipped(qtbot):
     add_rect = add_button.graphicsProxyWidget().sceneBoundingRect()
     assert delay_rect.center().x() == add_rect.center().x()
     assert delay_rect.top() > add_rect.bottom()
+    pins = add_button.port_list
+    assert pins[feedback_input].anchor().y() > pins[1 - feedback_input].anchor().y()
+    assert all(not a._crossings and not a.toolTip() for a in window._arrow_ports)
     for op, button in window._drag_buttons.items():
-        if not isinstance(op, Delay):
+        if isinstance(op, Input | Output) or (button is add_button and feedback_input):
             assert button.rotation_angle() == 0
             assert not button.is_flipped()
+
+
+def test_recursive_gain_faces_back_toward_the_adder(qtbot):
+    from b_asic.core_operations import ConstantMultiplication
+    from b_asic.sfg_generators.digital_filters import direct_form_1_iir
+
+    window = SFGMainWindow()
+    qtbot.addWidget(window)
+    window._load_sfg(direct_form_1_iir([1, 0.5], [1, 0.2]))
+    gain = next(
+        button
+        for op, button in window._drag_buttons.items()
+        if isinstance(op, ConstantMultiplication) and op.name == "-a[1]"
+    )
+    assert gain.port_list[1].scene_direction() == (-1, 0)
+    assert all(not a._crossings and not a.toolTip() for a in window._arrow_ports)
 
 
 def test_orientation_can_rotate_vertical_feedback_delay():
@@ -2312,7 +2324,14 @@ def test_saved_explicit_twoport_rotation_overrides_default(qtbot):
     assert adaptors
     assert all(button.rotation_angle() == 0 for button in adaptors)
     window.auto_layout()
-    assert all(button.rotation_angle() == 90 for button in adaptors)
+    # Each branch now has an upright head and a mirrored inner adaptor.
+    assert sorted((b.rotation_angle(), b.is_flipped()) for b in adaptors) == [
+        (90, False),
+        (90, False),
+        (270, True),
+        (270, True),
+    ]
+    assert all(not a._crossings for a in window._arrow_ports)
 
 
 @pytest.mark.parametrize(
@@ -2558,12 +2577,11 @@ def test_middle_pan_keeps_grabbed_point_when_view_adjusts(qtbot, zoom):
     assert view.mapFromScene(grabbed) == before
 
 
-@pytest.mark.parametrize("order", [2, 3, 5])
+@pytest.mark.parametrize("order", [1, 2, 3, 5, 8])
 def test_return_to_entry_loop_stacks_with_terminals_at_head(qtbot, order):
     from itertools import pairwise
 
     from b_asic.sfg_generators.wave_digital_filters import richards
-    from b_asic.special_operations import Delay
     from b_asic.wdf_operations import SymmetricTwoportAdaptor
 
     window = SFGMainWindow()
@@ -2584,12 +2602,16 @@ def test_return_to_entry_loop_stacks_with_terminals_at_head(qtbot, order):
     assert (
         source.graphicsProxyWidget().sceneBoundingRect().center().y() < rects[0].top()
     )
-    for op, button in window._drag_buttons.items():
-        if isinstance(op, Delay):
-            assert (
-                button.graphicsProxyWidget().sceneBoundingRect().left()
-                > rects[0].right()
-            )
+    # Each delayed wave and its direct return have their own straight lane.
+    assert len(window._arrow_ports) == 3 * order + 1
+    for arrow in window._arrow_ports:
+        assert not arrow._crossings
+        assert not arrow.toolTip()
+        assert arrow.path().elementCount() == 2
+    bodies = [
+        proxy.sceneBoundingRect() for proxy in window._drag_operation_scenes.values()
+    ]
+    assert all(not a.intersects(b) for i, a in enumerate(bodies) for b in bodies[:i])
     original = {
         op: (
             b.graphicsProxyWidget().sceneBoundingRect(),
@@ -2607,6 +2629,19 @@ def test_return_to_entry_loop_stacks_with_terminals_at_head(qtbot, order):
         )
         for op, b in window._drag_buttons.items()
     }
+
+
+@pytest.mark.parametrize("coefficients", [[0.2, 0, 0.4], [0.2, 0.3, 0], [0.2, 0, 0]])
+def test_simplified_richards_keeps_consecutive_delays_inline(qtbot, coefficients):
+    from b_asic.sfg_generators.wave_digital_filters import richards
+
+    window = SFGMainWindow()
+    qtbot.addWidget(window)
+    window._load_sfg(richards(coefficients))
+    for arrow in window._arrow_ports:
+        assert not arrow._crossings
+        assert not arrow.toolTip()
+        assert arrow.path().elementCount() == 2
 
 
 def test_local_sources_and_terminals_follow_actual_pin_heights(qtbot):
