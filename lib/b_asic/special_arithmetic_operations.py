@@ -22,6 +22,7 @@ from b_asic.core_operations import (
     Hypot,
     Max,
     Min,
+    Multiplication,
     Negation,
     Reciprocal,
     Subtraction,
@@ -44,9 +45,93 @@ __all__ = [
     "AbsNegMode",
     "AddSubMinMax",
     "AddSubMinMaxMode",
+    "ConditionalNegation",
     "JacobiParameters",
     "JacobiPivot",
+    "JacobiPivotParams",
 ]
+
+
+class ConditionalNegation(AbstractOperation):
+    r"""
+    Negate a real value when the sign bit of the control input is set.
+
+    .. math::
+
+        y = x_0 \operatorname{copysign}(1, x_1)
+
+    Unlike :class:`~b_asic.core_operations.CopySign`, this operation preserves
+    the sign of the first input for a positive control and reverses it for
+    a negative control. Numerical evaluation treats negative zero as negative.
+    SymPy and Lean model real numbers and do not distinguish signed zeros.
+
+    Use ``graph.expand(ConditionalNegation)`` to replace the operation with
+    a multiplication by ``CopySign(Constant(1), control)``.
+
+    Parameters
+    ----------
+    in0, in1 : SignalSourceProvider, optional
+        Value and sign control, respectively.
+    name : Name, optional
+        Operation name.
+    latency : int, optional
+        Operation latency.
+    latency_offsets : dict[str, int], optional
+        Input and output latency offsets.
+    execution_time : int, optional
+        Time before the operation can be reused.
+    """
+
+    def __init__(
+        self,
+        in0: SignalSourceProvider | None = None,
+        in1: SignalSourceProvider | None = None,
+        name: Name = Name(""),
+        latency: int | None = None,
+        latency_offsets: dict[str, int] | None = None,
+        execution_time: int | None = None,
+    ) -> None:
+        """Construct a conditional negation operation."""
+        super().__init__(
+            input_count=2,
+            output_count=1,
+            name=name,
+            input_sources=[in0, in1],
+            latency=latency,
+            latency_offsets=latency_offsets,
+            execution_time=execution_time,
+        )
+
+    @classmethod
+    def type_name(cls) -> TypeName:
+        return TypeName("condneg")
+
+    @property
+    def is_linear(self) -> bool:
+        return False
+
+    def evaluate(self, value, control, data_type=None) -> Num:
+        if isinstance(value, SignalSourceProvider):
+            return Multiplication(value, CopySign(Constant(1), control))
+        if value.imag != 0 or control.imag != 0:
+            raise ValueError("ConditionalNegation does not support complex inputs")
+        # FastSimulation passes real samples through its complex callback ABI.
+        return -value.real if math.copysign(1, control.real) < 0 else value.real
+
+    def _sympy(self, inputs, output_index, context):
+        value, control = inputs
+        return context.sp.Piecewise((-value, context.sp.Lt(control, 0)), (value, True))
+
+    def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
+        value, control = inputs
+        return f"(if {control} < (0 : Real) then -({value}) else {value})"
+
+    def _complex_to_real(
+        self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
+    ) -> Sequence[_ComplexPair]:
+        from b_asic.complex_conversion import _real_valued  # noqa: PLC0415
+
+        return _real_valued(self, inputs, sinks)
 
 
 def _validate_threshold(value: float, name: str) -> float:
@@ -187,6 +272,18 @@ class JacobiPivot(AbstractOperation):
         return _real_valued(self, inputs, sinks)
 
 
+def _jacobi_coefficients(delta: float, r: float) -> tuple[float, float, float]:
+    """Compute a stable Jacobi rotation for a nonnegative, gated magnitude."""
+    if r == 0:
+        return 1.0, 0.0, 0.0
+    # Normalize before doubling or adding so even near-limit inputs fit.
+    scale = max(abs(delta), r)
+    d, twice_r = abs(delta) / scale, 2 * (r / scale)
+    t = math.copysign(twice_r, delta) / (d + math.hypot(d, twice_r))
+    c = 1 / math.hypot(1, t)
+    return c, t * c, t * r
+
+
 class JacobiParameters(AbstractOperation):
     r"""
     Compute a real Jacobi rotation and diagonal shift from two real inputs.
@@ -272,14 +369,7 @@ class JacobiParameters(AbstractOperation):
         delta, r = float(delta.real), float(r.real)
         if r < 0:
             raise ValueError("JacobiParameters requires a nonnegative magnitude")
-        if r == 0 or r < self.eps_safe:
-            return 1.0, 0.0, 0.0
-        # Normalize before doubling or adding so even near-limit inputs fit.
-        scale = max(abs(delta), r)
-        d, twice_r = abs(delta) / scale, 2 * (r / scale)
-        t = math.copysign(twice_r, delta) / (d + math.hypot(d, twice_r))
-        c = 1 / math.hypot(1, t)
-        return c, t * c, t * r
+        return _jacobi_coefficients(delta, 0.0 if r < self.eps_safe else r)
 
     def _expand_parameters(self, delta, r):
         """Expose the arithmetic for to_sfg() and selective graph expansion."""
@@ -308,6 +398,109 @@ class JacobiParameters(AbstractOperation):
         t = f"(if {r} < {_lean_literal(self.eps_safe)} then 0 else {signed} / {denom})"
         c = f"(1 / Real.sqrt (1 + {t} ^ 2))"
         return (c, f"({t} * {c})", f"({t} * {r})")[output_index]
+
+    def _complex_to_real(
+        self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
+    ) -> Sequence[_ComplexPair]:
+        from b_asic.complex_conversion import _real_valued  # noqa: PLC0415
+
+        return _real_valued(self, inputs, sinks)
+
+
+class JacobiPivotParams(AbstractOperation):
+    r"""
+    Compute a real Jacobi rotation directly from a signed pivot.
+
+    Inputs are the diagonal difference :math:`\delta = a_{qq} - a_{pp}`
+    and the signed lower pivot :math:`x = a_{qp}`. Outputs are cosine,
+    signed sine, diagonal shift and retained pivot, in that order. The
+    sign of :math:`x` affects the sine, not the diagonal shift.
+
+    For :math:`|x| < \mathrm{threshold}`, return :math:`(1, 0, 0, x)`.
+    Otherwise the retained pivot is zero. Connect unused outputs to
+    :class:`~b_asic.utility_operations.Sink`. Expanding this operation gives
+    :class:`JacobiPivot`, :class:`JacobiParameters` and :class:`ConditionalNegation`.
+
+    Parameters
+    ----------
+    in0, in1 : SignalSourceProvider, optional
+        Diagonal difference and signed pivot.
+    name : Name, optional
+        Operation name.
+    latency : int, optional
+        Operation latency.
+    latency_offsets : dict[str, int], optional
+        Independent port offsets, for example an earlier retained pivot on
+        ``out3``.
+    execution_time : int, optional
+        Time before the operation can be reused.
+    threshold : float, default: 0
+        Nonnegative pivot magnitude cutoff. Zero skips only zero pivots.
+    """
+
+    def __init__(
+        self,
+        in0: SignalSourceProvider | None = None,
+        in1: SignalSourceProvider | None = None,
+        name: Name = Name(""),
+        latency: int | None = None,
+        latency_offsets: dict[str, int] | None = None,
+        execution_time: int | None = None,
+        *,
+        threshold: float = 0.0,
+    ) -> None:
+        """Construct a two-input, four-output Jacobi pivot operation."""
+        super().__init__(
+            input_count=2,
+            output_count=4,
+            name=name,
+            input_sources=[in0, in1],
+            latency=latency,
+            latency_offsets=latency_offsets,
+            execution_time=execution_time,
+        )
+        self.threshold = threshold
+
+    @classmethod
+    def type_name(cls) -> TypeName:
+        return TypeName("jacobipivotparams")
+
+    @property
+    def threshold(self) -> float:
+        """Minimum pivot magnitude for a rotation."""
+        return self.param("threshold")
+
+    @threshold.setter
+    def threshold(self, value: float) -> None:
+        self.set_param("threshold", _validate_threshold(value, "threshold"))
+
+    @property
+    def is_linear(self) -> bool:
+        return False
+
+    def evaluate(self, delta, pivot, data_type=None):
+        if isinstance(delta, SignalSourceProvider):
+            retained, r = JacobiPivot(pivot, threshold=self.threshold).outputs
+            c, s, shift = JacobiParameters(delta, r).outputs
+            return c, ConditionalNegation(s, pivot), shift, retained
+        if delta.imag != 0 or pivot.imag != 0:
+            raise ValueError("JacobiPivotParams does not support complex inputs")
+        x = pivot.real
+        magnitude = abs(x)
+        skipped = magnitude < self.threshold
+        c, s, shift = _jacobi_coefficients(
+            float(delta.real), 0.0 if skipped else float(magnitude)
+        )
+        return c, -s if math.copysign(1, x) < 0 else s, shift, x if skipped else 0
+
+    def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
+        delta, pivot = inputs
+        if output_index == 3:
+            return JacobiPivot(threshold=self.threshold)._lean([pivot], 0)
+        term = JacobiParameters(eps_safe=self.threshold)._lean(
+            [delta, f"(abs {pivot})"], output_index
+        )
+        return ConditionalNegation()._lean([term, pivot]) if output_index == 1 else term
 
     def _complex_to_real(
         self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
