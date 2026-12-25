@@ -39,6 +39,8 @@ from b_asic.special_arithmetic_operations import (
 )
 from b_asic.utility_operations import Sink
 
+_JACOBI_METHODS = ("jacobi_two_sided", "jacobi_one_sided", "jacobi_one_sided_tracked")
+
 
 @dataclass(frozen=True)
 class _JacobiKernel:
@@ -295,7 +297,7 @@ def eigenvalue_decomposition(
     use_jacobi_pivot_params: bool = False,
     retain_small_pivots: bool = True,
     check_pivot_threshold: bool = True,
-    pe: Literal["addsub", "mads"] | None = None,
+    pe: Literal["addsub", "mads", "givens"] | None = None,
     mem: bool = False,
     data_type: Literal["real", "split"] = "real",
     multiplication_method: Literal["four", "three", "threealt"] = "four",
@@ -360,15 +362,17 @@ def eigenvalue_decomposition(
         instead of separate pivot and parameter operations. Unused outputs
         go to sinks. Split-complex phase correction remains external.
     retain_small_pivots : bool, default: True
-        If False, clear even skipped two-sided pivots and omit subsequent
-        arithmetic on those zeros, with or without ``use_jacobi_pivot``.
-        This can introduce a truncation error. One-sided methods do not
-        store Gram pivots.
+        If False, clear even skipped two-sided pivots, with or without
+        ``use_jacobi_pivot``. This can introduce a truncation error.
+        One-sided methods do not store Gram pivots.
     check_pivot_threshold : bool, default: True
         If False, rotate every nonzero Jacobi pivot regardless of ``eps_safe``.
         Exact zeros are still safe. No skipped nonzero entries need retaining.
-    pe : {"addsub", "mads", None}, optional
+    pe : {"addsub", "mads", "givens", None}, optional
         Select AddSub, multiply-add/subtract, or separate arithmetic operations.
+        For Jacobi methods, ``"givens"`` uses
+        :class:`~b_asic.core_operations.GivensRotation` for paired updates,
+        including constant inputs and updates with only one required output.
     mem : bool, default: False
         Use the unnamed input memory and separate "D" and "V" output
         memories. Addresses start at zero in each memory.
@@ -388,14 +392,8 @@ def eigenvalue_decomposition(
         corresponds to ``D[j]``. Only V is interleaved into ``_real`` and
         ``_imag`` outputs in split mode, including its diagonal.
     """
-    _validate_decomposition_arguments(N, pe)
-    if method not in (
-        "jacobi_two_sided",
-        "jacobi_one_sided",
-        "jacobi_one_sided_tracked",
-        "block_power",
-        "divide_and_conquer",
-    ):
+    _validate_decomposition_arguments(N, pe, allow_givens=method in _JACOBI_METHODS)
+    if method not in (*_JACOBI_METHODS, "block_power", "divide_and_conquer"):
         raise ValueError(f"Unknown eigenvalue decomposition method: {method!r}")
     if method in ("block_power", "divide_and_conquer"):
         _validate_iterations(iterations)
@@ -1081,7 +1079,7 @@ def singular_value_decomposition(
     use_jacobi_pivot_params: bool = False,
     retain_small_pivots: bool = True,
     check_pivot_threshold: bool = True,
-    pe: Literal["addsub", "mads"] | None = None,
+    pe: Literal["addsub", "mads", "givens"] | None = None,
     mem: bool = False,
     data_type: Literal["real", "split"] = "real",
     multiplication_method: Literal["four", "three", "threealt"] = "four",
@@ -1132,14 +1130,17 @@ def singular_value_decomposition(
         and split-complex phase correction remain external.
     retain_small_pivots : bool, default: True
         If False, clear both off-diagonal entries even for skipped two-sided
-        blocks and omit arithmetic on those zeros. This approximation is
-        independent of ``use_jacobi_pivot``. One-sided Gram pivots are not stored.
+        blocks. This approximation is independent of ``use_jacobi_pivot``.
+        One-sided Gram pivots are not stored.
     check_pivot_threshold : bool, default: True
         If False, rotate every nonzero Gram pivot or off-diagonal block,
         without applying ``eps_safe`` to the pivot. Column normalization
         still uses ``eps_safe``.
-    pe : {"addsub", "mads", None}, optional
+    pe : {"addsub", "mads", "givens", None}, optional
         Select AddSub, multiply-add/subtract, or separate arithmetic operations.
+        With ``"givens"``, use :class:`~b_asic.core_operations.GivensRotation`
+        for paired updates, including constant inputs and updates with only
+        one required output.
     mem : bool, default: False
         Use separate memories "A", "sigma", "U" and "V" starting at zero.
     data_type : {"real", "split"}, default: "real"
@@ -1163,13 +1164,9 @@ def singular_value_decomposition(
     if isinstance(m, bool) or not isinstance(m, int) or m < 1:
         raise ValueError("m must be a positive integer")
     n = m if n is None else n
-    _validate_decomposition_arguments(n, pe)
+    _validate_decomposition_arguments(n, pe, allow_givens=True)
     _validate_jacobi_arguments(data_type, sweeps, eps_safe, ordering)
-    if method not in (
-        "jacobi_one_sided",
-        "jacobi_one_sided_tracked",
-        "jacobi_two_sided",
-    ):
+    if method not in _JACOBI_METHODS:
         raise ValueError(
             'method must be "jacobi_one_sided", "jacobi_one_sided_tracked", or "jacobi_two_sided"'
         )
@@ -1318,7 +1315,9 @@ def _two_sided_sweep(n, ordering, *, last):
 
 
 def _jacobi_identity(n, a):
-    """Leave the identity implicit until each row's first rotation."""
+    """Keep the identity explicit for Givens PEs and implicit otherwise."""
+    if a.pe == "givens":
+        return [[a.constant(int(i == j)) for j in range(n)] for i in range(n)]
     return [[a.constant(1)]] if n == 1 else [[None] * n for _ in range(n)]
 
 
@@ -1500,6 +1499,10 @@ def _svd_real_rotations(x, y, z, w, active, real, kernel):
     cp, sp = _svd_half_angle(
         _qr_addsub(real, z, y), _qr_addsub(real, w, x, False), active, real, kernel
     )
+    if real.pe == "givens":
+        cl, sl = _qr_rotate(real, cp, sp, cm, sm)
+        sr, cr = _qr_rotate(real, sp, cp, cm, sm)
+        return (cl, sl, sl), (cr, sr, sr)
     cc = _qr_mac(real, None, cm, cp)
     ss = _qr_mac(real, None, sm, sp)
     cs = _qr_mac(real, None, cm, sp)
@@ -1588,11 +1591,17 @@ def _two_sided_step(matrix, U, V, p, q, threshold, a, real, keep_p, keep_q, kern
     c, lower, upper = left
     c_conj = a.conjugate(c)
     for k in range(len(matrix)):
-        g, h = matrix[p][k], matrix[q][k]
-        if k == p or (k != q and k in keep_p):
-            matrix[p][k] = _jacobi_update(a, c_conj, g, upper, h, False)
-        if k == q or (k != p and k in keep_q):
-            matrix[q][k] = _jacobi_update(a, c, h, lower, g)
+        matrix[p][k], matrix[q][k] = _jacobi_rotate_pair(
+            a,
+            matrix[p][k],
+            matrix[q][k],
+            c_conj,
+            c,
+            upper,
+            lower,
+            keep_p=k == p or (k != q and k in keep_p),
+            keep_q=k == q or (k != p and k in keep_q),
+        )
 
     # None denotes a structural zero, not a signal that happens to be zero.
     if q in keep_p:
@@ -1832,24 +1841,62 @@ def _jacobi_update(a, cosine, x, sine, y, add=True, *, conjugate=False):
     return _qr_mac(a, result, sine, a.conjugate(y) if conjugate else y, add)
 
 
+def _jacobi_rotate_pair(
+    a, g, h, c, c_conj, lower, upper, *, keep_p, keep_q, conjugate=False
+):
+    """Rotate a pair, optionally reflecting one entry in packed Hermitian storage."""
+    if a.pe != "givens":
+        return (
+            _jacobi_update(a, c, g, lower, h, False, conjugate=conjugate)
+            if keep_p
+            else g,
+            _jacobi_update(a, c_conj, h, upper, g, conjugate=conjugate)
+            if keep_q
+            else h,
+        )
+    if not (keep_p or keep_q):
+        return g, h
+    if g is None:
+        g = a.constant(0)
+    if h is None:
+        h = a.constant(0)
+    # Reverse both pairs to place the minus sign on the first Jacobi output.
+    # For p < k < q, reflect g before and after to conjugate both cross terms.
+    h, g = _qr_rotate(a, h, a.conjugate(g) if conjugate else g, c_conj, upper)
+    if conjugate and keep_p:
+        g = a.conjugate(g)
+    if not (keep_p and keep_q):
+        for component in a.components(h if keep_p else g):
+            if component is not None:
+                Sink(component)
+    return g if keep_p else None, h if keep_q else None
+
+
 def _jacobi_rotate_columns(rows, p, q, rotation, a, *, keep_p=True, keep_q=True):
     """Right multiply by [[c, upper], [-lower, conj(c)]]."""
     cosine, lower, upper = rotation
     cosine_conj = a.conjugate(cosine)
-    # An untouched identity row contributes the rotation coefficients
-    # directly. Elsewhere None denotes a known zero, not a graph node.
+    # With an implicit identity, an untouched row contributes the rotation
+    # coefficients directly. Givens PEs always receive explicit signals.
     for k, row in enumerate(rows):
         g, h = row[p], row[q]
-        if g is None and h is None:
+        if g is None and h is None and a.pe != "givens":
             if k == p:
                 row[p], row[q] = cosine, upper
             elif k == q:
                 row[p], row[q] = -lower, cosine_conj
         else:
-            if keep_p:
-                row[p] = _jacobi_update(a, cosine, g, lower, h, False)
-            if keep_q:
-                row[q] = _jacobi_update(a, cosine_conj, h, upper, g)
+            row[p], row[q] = _jacobi_rotate_pair(
+                a,
+                g,
+                h,
+                cosine,
+                cosine_conj,
+                lower,
+                upper,
+                keep_p=keep_p,
+                keep_q=keep_q,
+            )
 
 
 def _jacobi_step(
@@ -1903,12 +1950,18 @@ def _jacobi_step(
         g, h = matrix[i][j], matrix[u][v]
         sp = upper if k < p else lower
         sq = lower if k < q else upper
-        if k in keep_p:
-            matrix[i][j] = _jacobi_update(
-                a, cosine, g, sp, h, False, conjugate=p < k < q
-            )
-        if k in keep_q:
-            matrix[u][v] = _jacobi_update(a, cosine, h, sq, g, conjugate=p < k < q)
+        matrix[i][j], matrix[u][v] = _jacobi_rotate_pair(
+            a,
+            g,
+            h,
+            cosine,
+            cosine,
+            sp,
+            sq,
+            keep_p=k in keep_p,
+            keep_q=k in keep_q,
+            conjugate=p < k < q,
+        )
 
 
 def _ldlt_decomposition(A, arithmetic, *, hermitian=True):
@@ -2059,10 +2112,13 @@ def _cholesky_decomposition(A, arithmetic, *, diagonal=False):
     return L, L_inv
 
 
-def _validate_decomposition_arguments(N, pe):
+def _validate_decomposition_arguments(N, pe, *, allow_givens=False):
     if isinstance(N, bool) or not isinstance(N, int) or N < 1:
         raise ValueError("N must be a positive integer")
-    if pe not in (None, "addsub", "mads"):
+    if allow_givens:
+        if pe not in (None, "addsub", "mads", "givens"):
+            raise ValueError('pe must be "addsub", "mads", "givens", or None')
+    elif pe not in (None, "addsub", "mads"):
         raise ValueError('pe must be "addsub", "mads", or None')
 
 
@@ -2074,7 +2130,7 @@ def _validate_qr_arguments(N, method, pe):
         raise ValueError('method must be "householder" or "givens"')
     if pe == "givens" and method == "householder":
         raise ValueError('pe must be "addsub", "mads", or None for Householder QR')
-    _validate_decomposition_arguments(N, None if pe == "givens" else pe)
+    _validate_decomposition_arguments(N, pe, allow_givens=True)
     return method
 
 

@@ -183,6 +183,28 @@ sweep count and the order of the output values.
    evd = eigenvalue_decomposition(4, ordering="round_robin")
    svd = singular_value_decomposition(6, 4, ordering="systolic")
 
+Givens rotation processing elements
+-----------------------------------
+
+Set ``pe="givens"`` in any Jacobi EVD or SVD method to use
+:class:`~b_asic.core_operations.GivensRotation` for paired updates.
+For a real pair, feeding :math:`(h, g, c, s)` to the operation gives
+:math:`(h', g') = (ch + sg, cg - sh)`. Split-complex updates combine
+real rotations. Real two-sided SVD also uses rotations to combine its
+two half angles.
+
+Identity entries and cleared pivots remain explicit constants, and unused
+rotation outputs go to sinks. This leaves simplification to constant or
+sink propagation. The choice of rotation PE is independent of the pivot
+and parameter operations.
+
+.. code-block:: python
+
+   from b_asic import GivensRotation, eigenvalue_decomposition
+
+   graph = eigenvalue_decomposition(4, pe="givens", use_jacobi_pivot_params=True)
+   expanded = graph.expand(GivensRotation)
+
 Jacobi pivot and parameter operations
 -------------------------------------
 
@@ -211,10 +233,11 @@ activates a block if either off-diagonal entry meets the threshold.
 
 Set ``retain_small_pivots=False`` to discard skipped pivots instead. The
 first output is then always zero and the magnitude output is unchanged.
-Two-sided EVD and SVD treat the cleared entries as known zeros, omitting
-both the retention logic and products by those zeros, even when
-``use_jacobi_pivot=False``. This can change the result when nonzero pivots
-fall below the threshold. One-sided methods never store their Gram pivots.
+Two-sided EVD and SVD omit the retention logic even when
+``use_jacobi_pivot=False``. They also omit products by the cleared zeros
+unless ``pe="givens"`` keeps the full rotation. Clearing can change the
+result when nonzero pivots fall below the threshold. One-sided methods
+never store their Gram pivots.
 
 Alternatively, set ``check_pivot_threshold=False`` to pass every magnitude
 to the rotation, regardless of ``eps_safe``. This is not truncation: even
