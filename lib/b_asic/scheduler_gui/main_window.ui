@@ -214,6 +214,7 @@
     <addaction name="separator"/>
     <addaction name="menu_save"/>
     <addaction name="menu_save_as"/>
+    <addaction name="menu_export_svg"/>
     <addaction name="separator"/>
     <addaction name="actionPreferences"/>
     <addaction name="separator"/>
@@ -406,6 +407,14 @@
    </property>
    <property name="shortcut">
     <string>Ctrl+Shift+S</string>
+   </property>
+  </action>
+  <action name="menu_export_svg">
+   <property name="enabled">
+    <bool>false</bool>
+   </property>
+   <property name="text">
+    <string>&amp;Export as SVG...</string>
    </property>
   </action>
   <action name="menu_exit_dialog">

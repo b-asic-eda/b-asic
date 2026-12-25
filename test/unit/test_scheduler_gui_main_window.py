@@ -2,6 +2,7 @@
 
 import pickle
 import sys
+import xml.etree.ElementTree as ET
 from collections import deque
 from pathlib import Path
 from types import ModuleType
@@ -11,6 +12,7 @@ import pytest
 pytest.importorskip("qtpy.QtWidgets", exc_type=ImportError)
 
 from qtpy.QtCore import QSettings, Qt
+from qtpy.QtSvg import QSvgRenderer
 from qtpy.QtWidgets import QMessageBox
 
 from b_asic.core_operations import Addition, ConstantMultiplication
@@ -589,7 +591,73 @@ def test_save_as_preserves_original_schedule_file(
         assert pickle.load(saved_file).schedule_time == widget.schedule.schedule_time
 
 
-@pytest.mark.parametrize("action_name", ["menu_save", "menu_save_as"])
+@pytest.mark.parametrize("suffix", ["", ".SVG"])
+def test_export_svg_renders_full_schedule(
+    scheduler_window, monkeypatch, tmp_path, secondorder_iir_schedule, suffix
+):
+    widget = scheduler_window
+    action = widget.menu_export_svg
+    assert action in widget.menuFile.actions()
+    assert not action.isEnabled()
+    widget.open(secondorder_iir_schedule)
+    assert action.isEnabled()
+    widget.view.scale(0.25, 0.25)
+    widget._update_tick_label_density()
+    transform = widget.view.transform()
+    minor_tick = widget._graph.axes._x_scale_labels[1]
+    assert not minor_tick.isVisible()
+    monkeypatch.setattr(
+        main_window.QFileDialog,
+        "getSaveFileName",
+        lambda *_: (str(tmp_path / f"drawing{suffix}"), "*.svg"),
+    )
+    action.trigger()
+
+    path = tmp_path / ("drawing" + (suffix or ".svg"))
+    renderer = QSvgRenderer(str(path))
+    assert renderer.isValid()
+    assert renderer.viewBox().width() > widget.schedule.schedule_time * widget._scale
+    svg = ET.parse(path).getroot()
+    labels = {item.text for item in svg.findall(".//{*}text")}
+    assert set(widget.schedule.start_times) <= labels
+    assert {"time", "1", str(widget.schedule.schedule_time)} <= labels
+    assert svg.find(".//{*}path") is not None
+    assert svg.find(".//{*}image") is None
+    # Timeline dashes must be shorter than a time unit, not several cycles long.
+    dashed = svg.findall(".//*[@stroke-dasharray]")
+    assert dashed
+    for element in dashed:
+        pattern = element.attrib["stroke-dasharray"].replace(",", " ").split()
+        assert max(map(float, pattern)) < 1
+    assert str(path) in widget.statusbar.currentMessage()
+    assert widget.view.transform() == transform
+    assert not minor_tick.isVisible()
+    assert widget._file_name is None
+    assert main_window.QSettings().value("scheduler/recentFiles") is None
+    widget.close_schedule()
+    assert not action.isEnabled()
+
+
+def test_export_svg_write_failure(
+    scheduler_window, monkeypatch, tmp_path, secondorder_iir_schedule
+):
+    widget = scheduler_window
+    widget.open(secondorder_iir_schedule)
+    timeline = widget._graph.axes._x_ledger[-1]
+    original_pen = timeline.pen()
+    path = tmp_path / "missing" / "drawing.svg"
+    monkeypatch.setattr(
+        main_window.QFileDialog, "getSaveFileName", lambda *_: (str(path), "*.svg")
+    )
+    widget.menu_export_svg.trigger()
+    assert not path.exists()
+    assert timeline.pen() == original_pen
+    assert "Failed to export SVG" in widget.statusbar.currentMessage()
+
+
+@pytest.mark.parametrize(
+    "action_name", ["menu_save", "menu_save_as", "menu_export_svg"]
+)
 def test_cancel_save_leaves_schedule_unchanged(
     scheduler_window, monkeypatch, tmp_path, secondorder_iir_schedule, action_name
 ):
@@ -605,6 +673,7 @@ def test_cancel_save_leaves_schedule_unchanged(
     assert widget.schedule is schedule
     assert widget._file_name is None
     assert not list(tmp_path.glob("*.bsc"))
+    assert not list(tmp_path.glob("*.svg"))
     assert main_window.QSettings().value("scheduler/recentFiles") is None
     assert widget.statusbar.currentMessage() == "Schedule loaded successfully"
 
