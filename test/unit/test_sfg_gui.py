@@ -36,7 +36,7 @@ def test_recent_files_use_builtin_settings_values(
     window = SFGMainWindow()
     qtbot.addWidget(window)
     for path in ("third.py", "fourth.py", "fifth.py", "fifth.py"):
-        window._add_recent_file(path)
+        window._update_recent_file_list(path)
     settings.sync()
     restored = QtCore.QSettings(settings.fileName(), QtCore.QSettings.IniFormat)
     expected = [*initial, "third.py", "fourth.py", "fifth.py"][-4:]
@@ -46,7 +46,16 @@ def test_recent_files_use_builtin_settings_values(
     ] == expected
 
 
-def test_recent_files_recover_from_unreadable_history(qtbot, monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("Failed to deserialize Python object from QDataStream"),
+        TypeError("unable to convert a C++ 'QVariantList' instance to a Python object"),
+    ],
+)
+def test_recent_files_recover_from_unreadable_history(
+    qtbot, monkeypatch, tmp_path, error
+):
     from b_asic.sfg_gui import main_window
 
     settings = QtCore.QSettings(
@@ -58,7 +67,7 @@ def test_recent_files_recover_from_unreadable_history(qtbot, monkeypatch, tmp_pa
 
     def read(key, default=None):
         if key == "SFG/recentFiles" and settings.contains(key):
-            raise RuntimeError("Failed to deserialize Python object from QDataStream")
+            raise error
         return read_value(key, default)
 
     monkeypatch.setattr(settings, "value", read)
@@ -69,8 +78,9 @@ def test_recent_files_recover_from_unreadable_history(qtbot, monkeypatch, tmp_pa
     assert settings.value("unrelated") == 42
     assert all(not action.isVisible() for action in window._recent_files_actions)
     monkeypatch.setattr(settings, "value", read_value)
-    window._add_recent_file("new.py")
-    assert settings.value("SFG/recentFiles") == ["new.py"]
+    path = tmp_path / "new.py"
+    window._update_recent_file_list(path)
+    assert settings.value("SFG/recentFiles") == [str(path)]
 
 
 def test_load(qtbot, datadir):

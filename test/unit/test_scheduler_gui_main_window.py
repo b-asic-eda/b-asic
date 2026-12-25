@@ -2,6 +2,8 @@
 
 import pickle
 import sys
+from collections import deque
+from pathlib import Path
 from types import ModuleType
 
 import pytest
@@ -33,6 +35,50 @@ def scheduler_window(qtbot, monkeypatch, tmp_path):
         widget, before_close_func=lambda window: window.hide_exit_dialog(True)
     )
     return widget
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        ("one.bsc", ["one.bsc"]),
+        (deque(["one.bsc", "two.py"]), ["one.bsc", "two.py"]),
+        (["one.bsc", None, 42], []),
+        (["a", "b", "c", "d", "e"], ["b", "c", "d", "e"]),
+        (42, []),
+    ],
+)
+def test_recent_files_normalize_history(scheduler_window, stored, expected):
+    settings = main_window.QSettings()
+    settings.setValue("scheduler/recentFiles", stored)
+    scheduler_window._update_recent_file_list()
+    actions = scheduler_window._recent_files_actions
+    assert [a.data().filePath() for a in actions if a.isVisible()] == expected
+
+    scheduler_window._update_recent_file_list(Path("new.bsc"))
+    scheduler_window._update_recent_file_list("new.bsc")
+    expected = [*expected, "new.bsc"][-4:]
+    assert settings.value("scheduler/recentFiles") == expected
+    assert [a.text() for a in actions if a.isVisible()] == expected
+
+
+def test_recent_files_hide_stale_actions_on_read_error(scheduler_window, monkeypatch):
+    scheduler_window._update_recent_file_list("old.bsc")
+    settings = main_window.QSettings()
+    read_value = settings.value
+
+    def read(key, *args, **kwargs):
+        if key == "scheduler/recentFiles" and settings.contains(key):
+            raise TypeError("unable to convert a C++ 'QVariantList' instance")
+        return read_value(key, *args, **kwargs)
+
+    monkeypatch.setattr(settings, "value", read)
+    monkeypatch.setattr(main_window, "QSettings", lambda: settings)
+    scheduler_window._update_recent_file_list()
+    assert not settings.contains("scheduler/recentFiles")
+    assert all(not a.isVisible() for a in scheduler_window._recent_files_actions)
+    monkeypatch.setattr(settings, "value", read_value)
+    scheduler_window._update_recent_file_list("new.bsc")
+    assert settings.value("scheduler/recentFiles") == ["new.bsc"]
 
 
 def _assert_bar_values(axes, values):

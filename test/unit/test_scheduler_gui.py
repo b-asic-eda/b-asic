@@ -2102,7 +2102,7 @@ def test_open_schedule_file(qtbot, monkeypatch, tmp_path, sfg_simple_filter):
     widget = ScheduleMainWindow()
     qtbot.addWidget(widget)
     monkeypatch.setattr(widget, "open", opened_schedules.append)
-    monkeypatch.setattr(widget, "_add_recent_file", recent_files.append)
+    monkeypatch.setattr(widget, "_update_recent_file_list", recent_files.append)
     monkeypatch.setattr(
         main_window.QSettings,
         "setValue",
