@@ -661,8 +661,10 @@ class AbsNeg(_RealValuedOperation):
     def is_linear(self) -> bool:
         return self.mode == AbsNegMode.NEG
 
-    def evaluate(self, a, data_type=None) -> Num:
+    def evaluate(self, a, data_type=None) -> Num | Self:
         if self.real_valued:
+            if isinstance(a, SignalSourceProvider):
+                return self.copy(in0=a)
             a = a.real
         if self.mode == AbsNegMode.NEG:
             return -a

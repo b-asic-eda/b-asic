@@ -50,6 +50,7 @@ from b_asic.core_operations import (
 from b_asic.fft_operations import R2Butterfly, Rotation
 from b_asic.operation import AbstractOperation, Operation
 from b_asic.sfg import SFG
+from b_asic.signal_type import SignalType
 from b_asic.simulation import Simulation
 from b_asic.special_operations import Delay, Expansion, Input, Output
 from b_asic.symbolic import StatefulSymbolicSFG, SymbolicSFG
@@ -856,6 +857,15 @@ def test_input_symbols_respect_real_valued(real_valued):
         assert model.outputs[0] == sp.conjugate(symbol)
         with pytest.raises(ValueError, match="must be affine"):
             model.to_tf()
+
+
+@pytest.mark.parametrize("kind", [SignalType.BOOLEAN, SignalType.INTEGER])
+def test_scalar_type_implies_real_symbols(kind):
+    source = Input()
+    delay = Delay(source, signal_type=kind)
+    model = SFG(source, Output(delay)).to_sympy()
+    assert model.inputs[0].is_real is True
+    assert model.states[0].is_real is True
 
 
 def test_mixed_input_assumptions_follow_interface_order():

@@ -4,6 +4,7 @@ import apytypes as apy
 import numpy as np
 import pytest
 
+from b_asic.comparison_operations import Equal, GreaterThan, NotEqual, Select
 from b_asic.core_operations import (
     MAD,
     MADS,
@@ -13,8 +14,11 @@ from b_asic.core_operations import (
     Comparator,
     ComplexConjugate,
     Constant,
+    ConstantGivensRotation,
     ConstantMultiplication,
     Division,
+    GivensRotation,
+    Hypot,
     ImaginaryMultiplication,
     Max,
     Min,
@@ -32,8 +36,11 @@ from b_asic.sfg import SFG
 from b_asic.sfg_generators import (
     block_cholesky_matrix_inverse,
     cholesky_matrix_inverse,
+    eigenvalue_decomposition,
     ldlt_matrix_inverse,
+    singular_value_decomposition,
 )
+from b_asic.signal_type import SignalType
 from b_asic.special_operations import Delay, Input, MemoryRead, MemoryWrite, Output
 from b_asic.types import GraphID
 from b_asic.utility_operations import ComplexToReal, RealToComplex, Sink
@@ -41,6 +48,172 @@ from b_asic.utility_operations import ComplexToReal, RealToComplex, Sink
 
 def split(values):
     return [part for value in values for part in (value.real, value.imag)]
+
+
+@pytest.mark.parametrize("split_io", [True, False])
+@pytest.mark.parametrize("kind", [SignalType.BOOLEAN, SignalType.INTEGER])
+def test_scalar_control_and_delay(kind, split_io):
+    a, b = Input(), Input()
+    control = Input(signal_type=kind, real_valued=False)
+    delayed = Delay(control)
+    graph = SFG([a, control, b], [Output(Select(delayed, a, b)), Output(delayed)])
+    converted = graph.complex_to_real(split_io=split_io)
+
+    data = (SignalType.ALGORITHM,) * (2 if split_io else 1)
+    assert converted.port_types == ((*data, kind, *data), (*data, kind))
+    assert converted.input_operations[len(data)].real_valued
+    assert converted.output_operations[-1].real_valued
+    (delay,) = converted.find_by_type(Delay)
+    selectors = converted.find_by_type(Select)
+    assert len(selectors) == 2
+    assert all(op.input(0).connected_source is delay.output(0) for op in selectors)
+    assert delayed.complex_to_real().port_types == ((kind,), (kind,))
+
+
+@pytest.mark.parametrize("kind", [SignalType.BOOLEAN, SignalType.INTEGER])
+def test_nested_scalar_interface_survives_conversion(kind):
+    inner_input = Input(signal_type=kind)
+    inner = SFG([inner_input], [Output(Delay(inner_input))])
+    source = Input()
+    graph = SFG([source], [Output(inner(source))])
+    converted = graph.complex_to_real()
+    assert converted.port_types == graph.port_types
+    assert converted.output_operations[0].real_valued
+    assert len(converted.find_by_type(Delay)) == 1
+    assert graph.input_operations[0].signal_type is None
+
+
+@pytest.mark.parametrize("predicate", [Equal, NotEqual])
+def test_complex_comparison_single_predicate(predicate):
+    a, b = Input(), Input()
+    condition = predicate(a, b)
+    graph = SFG([a, b], [Output(condition), Output(Select(condition, a, b))])
+    converted = graph.complex_to_real()
+    assert converted.port_types[1] == (
+        SignalType.BOOLEAN,
+        SignalType.ALGORITHM,
+        SignalType.ALGORITHM,
+    )
+    assert not converted.find_by_type(RealToComplex)
+    for values in [(1j, 1j), (1j, -1j), (1j, 1 + 1j)]:
+        flag, value = graph.evaluate(*values)
+        assert converted.evaluate(*split(values)) == [flag, value.real, value.imag]
+
+
+def test_real_comparison_controls_both_components():
+    a, b = Input(), Input()
+    condition = GreaterThan(Absolute(a), Absolute(b))
+    graph = SFG([a, b], [Output(Select(condition, a, b)), Output(condition)])
+    converted = graph.complex_to_real()
+    assert len(converted.find_by_type(GreaterThan)) == 1
+    assert not converted.find_by_type(RealToComplex)
+    assert converted.evaluate(1, 2, 0, 3) == [0, 3, False]
+    assert converted.evaluate(1, -4, 0, 3) == [1, -4, True]
+
+
+def test_composite_with_scalar_input_and_output():
+    class ControlledValue(AbstractOperation):
+        def __init__(self):
+            super().__init__(input_count=2, output_count=2)
+
+        @classmethod
+        def type_name(cls):
+            return "controlled_value"
+
+        def _signal_type_constraints(self):
+            return [
+                ((self.input(0), self.output(0)), {SignalType.BOOLEAN}),
+                ((self.input(1), self.output(1)), {SignalType.ALGORITHM}),
+            ]
+
+        def evaluate(self, flag, value, data_type=None):
+            return flag, value if flag else -value
+
+        def to_sfg(self):
+            flag, value = Input(signal_type=SignalType.BOOLEAN), Input()
+            return SFG(
+                [flag, value], [Output(flag), Output(Select(flag, value, -value))]
+            )
+
+    converted = ControlledValue().complex_to_real()
+    assert converted.evaluate(False, 2, 3) == [False, -2, -3]
+    assert converted.evaluate(True, 2, 3) == [True, 2, 3]
+
+
+@pytest.mark.parametrize("split_io", [True, False])
+@pytest.mark.parametrize(
+    ("method", "count"), [("four", 4), ("three", 3), ("threealt", 3)]
+)
+def test_givens_complex_coefficients(method, count, split_io):
+    rotation = GivensRotation()
+    converted = rotation.complex_to_real(
+        multiplication_method=method, split_io=split_io
+    )
+    assert len(converted.find_by_type(GivensRotation)) == count
+    assert not converted.find_by_type(Multiplication)
+    values = [1 + 2j, 3 - 4j, -0.5 + 0.25j, 0.75 - 0.125j]
+    expected = rotation.evaluate(*values)
+    actual = converted.evaluate(*(split(values) if split_io else values))
+    assert actual == pytest.approx(split(expected) if split_io else expected)
+
+
+@pytest.mark.parametrize("split_io", [True, False])
+@pytest.mark.parametrize("fixed", [True, False])
+def test_givens_real_coefficients(fixed, split_io):
+    x, y = Input(), Input()
+    inputs = [x, y]
+    values = [1 + 2j, 3 - 4j]
+    if fixed:
+        rotation = ConstantGivensRotation((0.6, 0.8), x, y)
+    else:
+        inputs.extend([Input(real_valued=True), Input(real_valued=True)])
+        values.extend([0.6, 0.8])
+        rotation = GivensRotation(*inputs)
+    graph = SFG(inputs, [Output(port) for port in rotation.outputs])
+    converted = graph.complex_to_real(split_io=split_io)
+    first, second = converted.find_by_type(type(rotation))
+    if fixed:
+        assert first.value == second.value == (0.6, 0.8)
+    else:
+        for i in (2, 3):
+            assert first.input(i).connected_source is second.input(i).connected_source
+    expected = graph.evaluate(*values)
+    actual = converted.evaluate(*(split(values) if split_io else values))
+    assert actual == pytest.approx(split(expected) if split_io else expected)
+
+
+@pytest.mark.parametrize("real_coefficients", [True, False])
+def test_givens_real_data(real_coefficients):
+    inputs = [
+        Input(real_valued=real)
+        for real in (True, True, real_coefficients, real_coefficients)
+    ]
+    rotation = GivensRotation(*inputs)
+    graph = SFG(inputs, [Output(port) for port in rotation.outputs])
+    converted = graph.complex_to_real()
+    assert len(converted.find_by_type(GivensRotation)) == (
+        1 if real_coefficients else 2
+    )
+    values = [2, -3, 0.6, 0.8 if real_coefficients else 0.8j]
+    assert converted.evaluate(*split(values)) == pytest.approx(
+        split(graph.evaluate(*values))
+    )
+
+
+@pytest.mark.parametrize(
+    "generator", [eigenvalue_decomposition, singular_value_decomposition]
+)
+def test_jacobi_givens_conversion(generator):
+    graph = generator(
+        3, data_type="complex", pe="givens", method="jacobi_two_sided", sweeps=1
+    )
+    converted = graph.complex_to_real()
+    assert converted.find_by_type(GivensRotation)
+    assert not converted.find_by_type(RealToComplex)
+    values = np.random.default_rng(42).normal(size=2 * graph.input_count).view(complex)
+    assert converted.evaluate(*split(values)) == pytest.approx(
+        split(graph.evaluate(*values))
+    )
 
 
 def assert_real_diagonal_interfaces(graph, size, split_io):
@@ -188,6 +361,7 @@ def test_threealt_real_right_operand_collapses_to_two_multipliers():
         (Division(), [2 + 3j, 0j]),
         (Absolute(), [-2 + 3j]),
         (SquareRoot(), [-2 + 3j]),
+        (SquareRoot(), [3e200 + 4e200j]),
         (SquareRoot(), [-2 - 3j]),
         (SquareRoot(), [-4 + 0j]),
         (SquareRoot(), [0j]),
@@ -203,6 +377,25 @@ def test_core_operations(operation, values, method):
     actual = converted.evaluate(*split(values))
     assert actual == pytest.approx(split([expected]))
     assert all(not isinstance(value, complex) for value in actual)
+
+
+@pytest.mark.parametrize("split_io", [False, True])
+def test_complex_absolute_uses_hypot(split_io):
+    graph = Absolute(name="magnitude").complex_to_real(split_io=split_io)
+    (norm,) = graph.find_by_type(Hypot)
+    assert norm.name == "magnitude"
+    assert not graph.find_by_type(RealToComplex)
+    if split_io:
+        assert not graph.find_by_type(ComplexToReal)
+        sources = [op.output(0) for op in graph.input_operations]
+    else:
+        (splitter,) = graph.find_by_type(ComplexToReal)
+        sources = list(splitter.outputs)
+    assert [port.connected_source for port in norm.inputs] == sources
+    for z in (0j, -3 + 4j, 3e200 + 4e200j, 3e-200 + 4e-200j):
+        actual = graph.evaluate(*split([z])) if split_io else graph.evaluate(z)
+        expected = [abs(z), 0] if split_io else abs(z)
+        assert actual == pytest.approx(expected, rel=1e-14, abs=0)
 
 
 @pytest.mark.parametrize(

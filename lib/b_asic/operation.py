@@ -417,7 +417,8 @@ class Operation(GraphComponent, SignalSourceProvider):
         """
         Convert complex arithmetic into an SFG of real operations.
 
-        Each input and output becomes an adjacent pair, real part first.
+        Each algorithm input and output becomes an adjacent pair, real part
+        first. Boolean and integer signals always retain a single real port.
         ``multiplication_method`` selects ``"four"`` (four real products),
         ``"three"``, or ``"threealt"`` (three products with extra additions)
         for complex products, including those in MAD and MADS. The transformation
@@ -429,12 +430,15 @@ class Operation(GraphComponent, SignalSourceProvider):
         from b_asic.special_operations import Input, Output  # noqa: PLC0415
 
         operation = cast(Operation, self.copy())
-        inputs = [Input() for _ in operation.inputs]
+        input_types, output_types = self.port_types
+        inputs = [Input(signal_type=kind) for kind in input_types]
         for port, source in zip(operation.inputs, inputs, strict=True):
             port.connect(source)
-        return SFG(
-            inputs, [Output(port) for port in operation.outputs]
-        ).complex_to_real(**kwargs)
+        outputs = [
+            Output(port, signal_type=kind)
+            for port, kind in zip(operation.outputs, output_types, strict=True)
+        ]
+        return SFG(inputs, outputs).complex_to_real(**kwargs)
 
     @abstractmethod
     def inputs_required_for_output(self, output_index: int) -> Iterable[int]:
@@ -776,15 +780,26 @@ class Operation(GraphComponent, SignalSourceProvider):
                 f"Complex-to-real conversion does not support {type(self).__name__}."
             )
         # Composite interfaces connect real pairs inside the parent graph,
-        # even when its external interface remains complex.
+        # even when its external interface remains complex. Scalar ports
+        # occupy just one slot in the converted subgraph.
+        from b_asic.core_operations import Constant  # noqa: PLC0415
+
+        input_types, output_types = expanded.port_types
         converted = expanded.complex_to_real(**(kwargs | {"split_io": True}))
-        for port, value in zip(
-            converted.inputs, (v for pair in inputs for v in pair), strict=True
-        ):
+        parts = (
+            value
+            for pair, kind in zip(inputs, input_types, strict=True)
+            for value in (pair if kind == SignalType.ALGORITHM else (pair.re,))
+        )
+        for port, value in zip(converted.inputs, parts, strict=True):
             port.connect(value)
+        outputs = iter(converted.outputs)
         return [
-            _ComplexPair(converted.output(i), converted.output(i + 1))
-            for i in range(0, converted.output_count, 2)
+            _ComplexPair(
+                next(outputs),
+                next(outputs) if kind == SignalType.ALGORITHM else Constant(0),
+            )
+            for kind in output_types
         ]
 
 

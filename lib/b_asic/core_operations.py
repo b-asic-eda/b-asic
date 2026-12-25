@@ -142,6 +142,8 @@ class _RealValuedOperation(AbstractOperation):
     @property
     def real_valued(self) -> bool | None:
         """Whether only real input parts are used and the result is real."""
+        if self.signal_type in (SignalType.BOOLEAN, SignalType.INTEGER):
+            return True
         return self._real_valued
 
     @real_valued.setter
@@ -160,7 +162,7 @@ class _RealValuedOperation(AbstractOperation):
 
     def copy(self, *args, **kwargs) -> Self:
         copied = cast(Self, super().copy(*args, **kwargs))
-        copied.real_valued = self.real_valued
+        copied.real_valued = self._real_valued
         return copied
 
 
@@ -1534,7 +1536,9 @@ class Division(_RealValuedOperation):
         inputs = self._get_input_representations(recursive)
         return f"{inputs[0]} / {inputs[1]}"
 
-    def evaluate(self, a, b, data_type=None) -> Num:
+    def evaluate(self, a, b, data_type=None) -> Num | Self:
+        if isinstance(a, SignalSourceProvider):
+            return self.copy(in0=a, in1=b)
         if self.real_valued:
             a, b = a.real, b.real
         return float("inf") if b == 0 else a / b
@@ -2186,6 +2190,11 @@ class GivensRotation(_GivensRotation):
     r"""
     Apply a Givens rotation with two signal inputs and two coefficient inputs.
 
+    Complex-to-real conversion uses one rotation for entirely real inputs.
+    With real coefficients it rotates the real and imaginary data independently,
+    and vice versa for real data. If both pairs may be complex, it combines
+    three or four real rotations without conjugating either coefficient.
+
     .. math::
 
         \begin{bmatrix} y_0 \\ y_1 \end{bmatrix}
@@ -2256,6 +2265,57 @@ class GivensRotation(_GivensRotation):
 
     def _sympy(self, inputs, output_index, context):
         return _givens_rotation(*inputs)[output_index]
+
+    def _complex_to_real(
+        self,
+        inputs: Sequence[_ComplexPair],
+        sinks: list["Sink"],
+        *,
+        _real_data: bool = False,
+        _real_coefficients: bool = False,
+        **kwargs,
+    ) -> Sequence[_ComplexPair]:
+        """Apply the complex product identities to both rows of the rotation."""
+        from b_asic.utility_operations import Sink  # noqa: PLC0415
+
+        x, y, c, s = inputs
+
+        def rotate(a, b, cosine, sine):
+            return GivensRotation(a, b, cosine, sine, name=self.name).outputs
+
+        if _real_coefficients or _real_data:
+            real = rotate(x.re, y.re, c.re, s.re)
+            if _real_coefficients:
+                sinks.extend((Sink(c.im), Sink(s.im)))
+                imag = rotate(x.im, y.im, c.re, s.re)
+            else:
+                sinks.extend((Sink(x.im), Sink(y.im)))
+                imag = rotate(x.re, y.re, c.im, s.im)
+            return [_ComplexPair(*pair) for pair in zip(real, imag, strict=True)]
+
+        # The rotation is bilinear in the data and coefficient vectors.
+        method = kwargs.get("multiplication_method", "four")
+        if method == "threealt":
+            k1 = rotate(x.re + x.im, y.re + y.im, c.im, s.im)
+            k2 = rotate(x.re, y.re, c.re + c.im, s.re + s.im)
+            k3 = rotate(x.im, y.im, c.re - c.im, s.re - s.im)
+            return [
+                _ComplexPair(b - a, a + c_) for a, b, c_ in zip(k1, k2, k3, strict=True)
+            ]
+        rr = rotate(x.re, y.re, c.re, s.re)
+        ii = rotate(x.im, y.im, c.im, s.im)
+        if method == "three":
+            total = rotate(x.re + x.im, y.re + y.im, c.re + c.im, s.re + s.im)
+            return [
+                _ComplexPair(a - b, t - (a + b))
+                for a, b, t in zip(rr, ii, total, strict=True)
+            ]
+        ri = rotate(x.re, y.re, c.im, s.im)
+        ir = rotate(x.im, y.im, c.re, s.re)
+        return [
+            _ComplexPair(a - b, p + q)
+            for a, b, p, q in zip(rr, ii, ri, ir, strict=True)
+        ]
 
 
 class ConstantGivensRotation(_GivensRotation):
@@ -2359,6 +2419,15 @@ class ConstantGivensRotation(_GivensRotation):
     def _sympy(self, inputs, output_index, context):
         c, s = context.coefficient(self, 0), context.coefficient(self, 1)
         return _givens_rotation(*inputs, c, s)[output_index]
+
+    def _complex_to_real(
+        self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
+    ) -> Sequence[_ComplexPair]:
+        """Use the same fixed real coefficients for both data components."""
+        x, y = inputs
+        real = ConstantGivensRotation(self.value, x.re, y.re, name=self.name)
+        imag = ConstantGivensRotation(self.value, x.im, y.im, name=self.name)
+        return [_ComplexPair(real.output(i), imag.output(i)) for i in range(2)]
 
 
 class SquareRoot(_RealValuedOperation):
@@ -2519,7 +2588,8 @@ class Absolute(_RealValuedOperation):
     """
     Absolute value operation.
 
-    Gives the absolute value of its input.
+    Gives the absolute value of its input. For complex inputs, conversion
+    to real arithmetic uses :class:`Hypot` on the real and imaginary parts.
 
     .. math:: y = |x|
 
@@ -2579,7 +2649,9 @@ class Absolute(_RealValuedOperation):
     def _sympy(self, inputs, output_index, context):
         return context.sp.Abs(inputs[0])
 
-    def evaluate(self, a, data_type=None) -> Num:
+    def evaluate(self, a, data_type=None) -> Num | Self:
+        if isinstance(a, SignalSourceProvider):
+            return self.copy(in0=a)
         if self.real_valued:
             a = a.real
         return np_abs(a)
@@ -2616,16 +2688,7 @@ class Absolute(_RealValuedOperation):
 
         if self.real_valued:
             return _real_valued(self, inputs, sinks)
-        a, b = inputs[0].re, inputs[0].im
-        return [
-            _ComplexPair(
-                SquareRoot(
-                    Addition(Multiplication(a, a), Multiplication(b, b)),
-                    real_valued=True,
-                ),
-                Constant(0),
-            )
-        ]
+        return [_ComplexPair(Hypot(*inputs[0], name=self.name), Constant(0))]
 
 
 class ImaginaryMultiplication(AbstractOperation):
@@ -3401,7 +3464,9 @@ class Reciprocal(_RealValuedOperation):
     def _operation_str(self, input_ids: list[str]) -> str:
         return f"{self.graph_id} = 1 / {input_ids[0]}"
 
-    def evaluate(self, a, data_type=None) -> Num:
+    def evaluate(self, a, data_type=None) -> Num | Self:
+        if isinstance(a, SignalSourceProvider):
+            return self.copy(in0=a)
         if self.real_valued:
             a = a.real
         return float("inf") if a == 0 else 1 / a

@@ -672,7 +672,9 @@ class SFG(AbstractOperation):
         """
         Return an independent real-arithmetic version of this complex SFG.
 
-        Inputs and outputs are ordered ``real0, imag0, real1, imag1, ...``.
+        Each algorithm input and output is split in place, real part first.
+        Boolean and integer signals remain single real wires, including at
+        graph interfaces and when controlling both parts of a complex Select.
         Nested graphs and composite operations are expanded. Delay initial
         values are split, preserving feedback. Operations marked
         ``real_valued=True`` use only real inputs; imaginary inputs terminate
@@ -693,12 +695,15 @@ class SFG(AbstractOperation):
             This permits successive calls with different conversion settings.
         multiplication_method : {"four", "three", "threealt"}, default: "four"
             Use four real multiplications, or three with extra additions,
-            for each general complex product, including MAD and MADS.
+            for each general complex product, including MAD and MADS. Givens
+            rotations use the same identities with three or four real rotations,
+            two when the data or coefficients are known real, and one when
+            all four operands are known real.
             For inputs ``a + j*b`` and ``c + j*d``, ``"threealt"`` computes
             ``k1=d*(a+b)``, ``k2=a*(c+d)``, and ``k3=b*(c-d)``, then returns
             ``k2-k1`` and ``k1+k3`` as the real and imaginary parts.
         split_io : bool, default: True
-            Split each external input and output into real/imaginary ports.
+            Split each external algorithm input and output into real/imaginary ports.
             If False, retain complex Input/Output and MemoryRead/MemoryWrite
             operations, including their names and memory metadata, and insert
             ComplexToReal/RealToComplex operations at the graph boundary.
