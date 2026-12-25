@@ -21,6 +21,7 @@ from b_asic.core_operations import (
     Constant,
     ConstantMultiplication,
     Division,
+    Hypot,
     ImaginaryMultiplication,
     Max,
     Min,
@@ -4131,3 +4132,72 @@ class TestFlatten:
         sfg = wdf_allpass(0.5)
         flat = sfg.flatten()
         assert any(isinstance(op, SymmetricTwoportAdaptor) for op in flat.operations)
+
+    @pytest.mark.parametrize("selection", [Hypot, [Hypot]])
+    def test_flatten_rejects_selectors(self, selection):
+        with pytest.raises(TypeError, match="expand must be a bool"):
+            wdf_allpass(0.5).flatten(expand=selection)
+
+
+class TestExpand:
+    @pytest.mark.parametrize("by_id", [False, True])
+    def test_expand_one_instance(self, by_id):
+        x, y = Input(), Input()
+        first = Hypot(x, y, name="first")
+        graph = SFG([x, y], [Output(Hypot(first, y, name="second"))])
+        target = graph.find_by_name("first")[0]
+        result = graph.expand(target.graph_id if by_id else target)
+        assert [op.name for op in result.find_by_type(Hypot)] == ["second"]
+        assert [op.name for op in result.find_by_type(SquareRoot)] == ["first"]
+        assert len(graph.find_by_type(Hypot)) == 2
+        assert result.evaluate(3, 4) == pytest.approx(graph.evaluate(3, 4))
+
+    def test_expand_mixed_selectors(self):
+        x, y = Input(), Input()
+        first = Hypot(x, y)
+        second = Hypot(first, x)
+        butterfly = R2Butterfly(first, second)
+        graph = SFG([x, y], [Output(port) for port in butterfly.outputs])
+        a, b = graph.find_by_type(Hypot)
+        selection = iter([a, a.graph_id, b.graph_id, R2Butterfly, Addition])
+        result = graph.expand(selection)
+        assert not result.find_by_type(Hypot)
+        assert not result.find_by_type(R2Butterfly)
+        assert len(result.find_by_type(SquareRoot)) == 2
+        assert len(result.find_by_type(Addition)) == 3
+        assert result.evaluate(3, 4) == pytest.approx(graph.evaluate(3, 4))
+
+    def test_nested_selection_with_duplicate_local_ids(self):
+        a, b = Input(), Input()
+        inner = SFG([a, b], [Output(Hypot(a, b, name="inner"))])
+        x, y = Input(), Input()
+        graph = SFG([x, y], [Output(Hypot(inner(x, y), y, name="outer"))])
+        (target,) = graph.find_by_type(Hypot)
+        assert target.graph_id == inner.find_by_type(Hypot)[0].graph_id
+        for result in (graph.expand(), graph.expand(Hypot), graph.expand(target)):
+            (nested,) = result.find_by_type(SFG)
+            assert [op.name for op in nested.find_by_type(Hypot)] == ["inner"]
+            assert not result.find_by_type(Hypot)
+            assert [op.name for op in result.find_by_type(SquareRoot)] == ["outer"]
+            assert result.evaluate(3, 4) == pytest.approx(graph.evaluate(3, 4))
+
+        assert graph.expand([]).find_by_type(Hypot)
+        flat = graph.flatten()
+        assert not flat.find_by_type(SFG)
+        assert len(flat.find_by_type(Hypot)) == 2
+        result = flat.expand(Hypot)
+        assert not result.find_by_type(Hypot)
+        assert len(result.find_by_type(SquareRoot)) == 2
+        assert result.evaluate(3, 4) == pytest.approx(graph.evaluate(3, 4))
+
+    def test_invalid_expansion_selectors(self):
+        x, y = Input(), Input()
+        graph = SFG([x, y], [Output(Hypot(x, y))])
+        with pytest.raises(ValueError, match="Unknown operation"):
+            graph.expand("missing")
+        with pytest.raises(ValueError, match="belong"):
+            graph.expand(graph().find_by_type(Hypot)[0])
+        with pytest.raises(TypeError, match="signal"):
+            graph.expand(graph.find_by_type(Signal)[0].graph_id)
+        with pytest.raises(TypeError, match="Operation subclasses"):
+            graph.expand([Hypot, int])

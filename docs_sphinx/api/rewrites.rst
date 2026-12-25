@@ -582,6 +582,29 @@ zero. Repeated passes fold longer chains. These are algebraic transformations;
 in particular, canceling opposite shifts does not preserve intermediate
 fixed-point rounding or overflow.
 
+Expanding only the norms in a QR graph
+--------------------------------------
+
+Use :meth:`~b_asic.sfg.SFG.expand` to expand
+:class:`~b_asic.core_operations.Hypot` without expanding other operations.
+For example, keep the Givens rotations as processing elements:
+
+.. code-block:: python
+
+    from b_asic import Hypot, qr_matrix_inverse
+
+    graph = qr_matrix_inverse(3, pe="givens")
+    expanded = graph.expand(Hypot)
+
+Each norm becomes :math:`\sqrt{a \cdot a + b \cdot b}`: two multiplications,
+one addition and a real square root. Pass an individual operation or graph ID
+instead of ``Hypot`` to expand just one norm, or mix classes, IDs and instances
+in an iterable. Nested SFGs are left untouched. To inline them and expand
+their norms too, use ``graph.flatten().expand(Hypot)``.
+
+The original graph retains the range protection of :func:`math.hypot`; the
+explicit squares can overflow or underflow even when the norm is representable.
+
 Givens rotation propagation
 ---------------------------
 

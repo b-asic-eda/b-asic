@@ -5,12 +5,80 @@ import math
 import numpy as np
 import pytest
 
-from b_asic.core_operations import CopySign
+from b_asic.core_operations import (
+    Addition,
+    CopySign,
+    GivensRotation,
+    Hypot,
+    Multiplication,
+    SquareRoot,
+)
 from b_asic.sfg import SFG
-from b_asic.sfg_generators import qr_matrix_inverse
+from b_asic.sfg_generators import qr_decomposition, qr_matrix_inverse
 from b_asic.sfg_generators._matrix_arithmetic import _MatrixArithmetic
 from b_asic.sfg_generators.matrix_decomposition import _qr_decomposition
 from b_asic.special_operations import Input, MemoryRead, MemoryWrite, Output
+
+
+@pytest.mark.parametrize("mode", ["eqs", "mult", "implicitq", "implicitq_eqs"])
+@pytest.mark.parametrize("data_type", ["real", "complex", "split"])
+@pytest.mark.parametrize(
+    ("method", "pe"), [("householder", None), ("givens", None), ("givens", "givens")]
+)
+def test_qr_norm_range_and_rotation_pe(mode, data_type, method, pe):
+    graph = qr_matrix_inverse(3, mode=mode, method=method, pe=pe, data_type=data_type)
+    assert graph.find_by_type(Hypot)
+    assert bool(graph.find_by_type(GivensRotation)) == (pe == "givens")
+    if data_type == "real":
+        assert len(graph.find_by_type(Hypot)) == 3
+        if pe == "givens":
+            # Five trailing-matrix updates and three rotations of three columns.
+            assert len(graph.find_by_type(GivensRotation)) == 14
+    matrix = np.array([[3.0, 2.0, -1.0], [2.0, 4.0, 0.0], [-1.0, 0.0, 2.0]])
+    if data_type != "real":
+        matrix = matrix + 1j * np.array([[0, 1, -1], [-1, 0, 1], [1, -1, 0]])
+    indices = np.tril_indices(3)
+    expected = np.linalg.inv(matrix)[indices]
+    for scale in (1e-200, 1e200):
+        values = matrix[indices] * scale
+        if data_type == "split":
+            values = np.column_stack((values.real, values.imag)).ravel()
+        result = np.asarray(graph.evaluate_outputs(values))
+        if data_type == "split":
+            result = result[::2] + 1j * result[1::2]
+        np.testing.assert_allclose(result * scale, expected, rtol=1e-10, atol=1e-12)
+
+
+@pytest.mark.parametrize("generator", [qr_decomposition, qr_matrix_inverse])
+def test_givens_pe_selects_method_and_handles_zero_pairs(generator):
+    graph = generator(3, pe="givens", mem=True)
+    assert graph.find_by_type(GivensRotation)
+    assert not graph.find_by_type(CopySign)
+    matrix = np.eye(3)[[1, 0, 2]]
+    values = (
+        matrix.ravel() if generator is qr_decomposition else matrix[np.tril_indices(3)]
+    )
+    reference = generator(3, method="givens", mem=True)
+    np.testing.assert_allclose(
+        graph.evaluate_outputs(values), reference.evaluate_outputs(values)
+    )
+    with pytest.raises(ValueError, match="Householder"):
+        generator(3, method="householder", pe="givens")
+
+
+def test_expand_only_hypot_in_qr_inverse():
+    graph = qr_matrix_inverse(3, pe="givens")
+    expanded = graph.expand(Hypot)
+    assert not expanded.find_by_type(Hypot)
+    assert len(graph.find_by_type(Hypot)) == 3
+    assert len(expanded.find_by_type(GivensRotation)) == 14
+    for kind, count in [(Multiplication, 6), (Addition, 3), (SquareRoot, 3)]:
+        assert len(expanded.find_by_type(kind)) == len(graph.find_by_type(kind)) + count
+    assert all(op.real_valued for op in expanded.find_by_type(SquareRoot))
+    values = [3.0, 2.0, 4.0, -1.0, 0.0, 2.0]
+    np.testing.assert_allclose(
+        expanded.evaluate_outputs(values), graph.evaluate_outputs(values)
+    )
 
 
 @pytest.mark.parametrize("method", ["householder", "givens"])

@@ -13,8 +13,8 @@ The QR generator supports symmetric or Hermitian nonsingular matrices, with
 ``method="householder"`` or ``method="givens"`` selecting the decomposition.
 Scalar inverses use explicit :class:`~b_asic.core_operations.Reciprocal`
 operations marked real-valued: Hermitian LDLT pivots and block determinants
-are real, while other complex pivots use conjugates and reciprocal squared
-magnitudes. Real matrices have real-valued input and output interfaces; Hermitian
+are real, while other complex pivots use conjugates and reciprocal magnitudes.
+Real matrices have real-valued input and output interfaces; Hermitian
 matrices have real-valued diagonal interfaces, including memory interfaces.
 When only the real part of a product is needed, including diagonal inverse
 updates, it is generated directly in split mode regardless of the selected
@@ -58,10 +58,12 @@ from b_asic.sfg_generators._matrix_arithmetic import _MatrixArithmetic
 from b_asic.sfg_generators.matrix_decomposition import (
     _cholesky_decomposition,
     _ldlt_decomposition,
+    _magnitude,
     _qr_addsub,
     _qr_factorization,
     _qr_mac,
     _qr_reciprocal,
+    _qr_rotate,
     _validate_qr_arguments,
 )
 
@@ -1191,8 +1193,8 @@ def qr_matrix_inverse(
     name: str | None = None,
     *,
     mode: Literal["eqs", "mult", "implicitq", "implicitq_eqs"] = "eqs",
-    method: Literal["householder", "givens"] = "householder",
-    pe: Literal["addsub", "mads"] | None = None,
+    method: Literal["householder", "givens"] | None = None,
+    pe: Literal["addsub", "mads", "givens"] | None = None,
     mem: bool = False,
     data_type: Literal["real", "complex", "split"] = "real",
     multiplication_method: Literal["four", "three", "threealt"] = "four",
@@ -1202,7 +1204,8 @@ def qr_matrix_inverse(
 
     Factor the input as :math:`A=QR`, then compute :math:`A^{-1}=R^{-1}Q^H`
     using the selected mode. The matrix must be nonsingular; positive definiteness is
-    unnecessary. Normalization uses reciprocal square roots and reciprocals.
+    unnecessary. Column norms use :class:`~b_asic.core_operations.Hypot` to
+    avoid overflow and underflow from squaring the entries.
 
     Parameters
     ----------
@@ -1224,13 +1227,16 @@ def qr_matrix_inverse(
         implicit updates can also require upper-triangular intermediate entries.
         Computing every right-hand side in an unrolled SFG can yield the same
         arithmetic as "eqs" despite the different construction order.
-    method : {"householder", "givens"}, default: "householder"
-        Use Householder reflections or Givens rotations. Householder uses
+    method : {"householder", "givens"}, optional
+        Default to Householder reflections unless ``pe="givens"`` is selected.
+        Householder uses
         :class:`~b_asic.core_operations.CopySign` to avoid cancellation when
         constructing a reflector.
-    pe : {"addsub", "mads", None}, optional
-        Use AddSub operations, multiply-add/subtract operations, or separate
-        additions, subtractions and multiplications.
+    pe : {"addsub", "mads", "givens", None}, optional
+        Use AddSub, multiply-add/subtract, or separate arithmetic operations.
+        With ``"givens"``, use :class:`~b_asic.core_operations.GivensRotation`
+        for both factorization and implicit Q updates, and separate arithmetic
+        elsewhere. This option requires the Givens method.
     mem : bool, default: False
         Use MemoryRead/MemoryWrite interfaces in the default unnamed memory.
         Inputs and inverse outputs use packed lower-triangular row order:
@@ -1251,7 +1257,7 @@ def qr_matrix_inverse(
     SFG
         Signal flow graph with packed lower-triangular input and inverse output.
     """
-    _validate_qr_arguments(N, method, pe)
+    method = _validate_qr_arguments(N, method, pe)
     if mode not in ("eqs", "mult", "implicitq", "implicitq_eqs"):
         raise ValueError('mode must be "eqs", "mult", "implicitq", or "implicitq_eqs"')
     arithmetic = _MatrixArithmetic(data_type, multiplication_method, pe)
@@ -1282,20 +1288,31 @@ def _qr_inverse(matrix, arithmetic, method, mode, *, lower_only=True):
     R, QH, transformations = _qr_factorization(
         matrix, arithmetic, method, form_q=mode in ("eqs", "mult")
     )
+    pivot_inverses = []
+    for i in range(N):
+        pivot = R[i][i]
+        if arithmetic.data_type == "real" or (method == "givens" and i < N - 1):
+            # Eliminated Givens pivots are real column lengths.
+            inverse_pivot = arithmetic.reciprocal(pivot, real_valued=True)
+        else:
+            # Evaluate (conj(z) / |z|) / |z| without squaring either scale.
+            length = arithmetic.from_components(_magnitude(pivot, arithmetic))
+            inv = arithmetic.reciprocal(length, real_valued=True)
+            phase = _qr_mac(arithmetic, None, arithmetic.conjugate(pivot), inv)
+            inverse_pivot = _qr_mac(arithmetic, None, phase, inv)
+        pivot_inverses.append(inverse_pivot)
 
     if mode == "eqs":
         inverse = [[None] * N for _ in range(N)]
         for i in range(N - 1, -1, -1):
-            pivot_inverse = _qr_reciprocal(arithmetic, R[i][i])
             # Structured inverses need only the lower triangle of each solution.
             for j in range(i + 1 if lower_only else N):
                 value = QH[i][j]
                 for k in range(i + 1, N):
                     value = _qr_mac(arithmetic, value, R[i][k], inverse[k][j], False)
-                inverse[i][j] = _qr_mac(arithmetic, None, value, pivot_inverse)
+                inverse[i][j] = _qr_mac(arithmetic, None, value, pivot_inverses[i])
     elif mode == "implicitq_eqs":
         inverse = [[None] * N for _ in range(N)]
-        pivot_inverses = [_qr_reciprocal(arithmetic, R[i][i]) for i in range(N)]
         for j in range(N):
             right_hand_side = [arithmetic.constant(int(i == j)) for i in range(N)]
             right_hand_side = _qr_apply_left(
@@ -1308,7 +1325,7 @@ def _qr_inverse(matrix, arithmetic, method, mode, *, lower_only=True):
                     value = _qr_mac(arithmetic, value, R[i][k], inverse[k][j], False)
                 inverse[i][j] = _qr_mac(arithmetic, None, value, pivot_inverses[i])
     else:
-        triangular_inverse = _qr_upper_inverse(R, arithmetic)
+        triangular_inverse = _qr_upper_inverse(R, arithmetic, pivot_inverses)
         if mode == "mult":
             inverse = [[None] * N for _ in range(N)]
             for i in range(N):
@@ -1349,26 +1366,18 @@ def _qr_apply_left(vector, transformations, arithmetic, method):
                 )
         else:
             k, i, cosine, sine = transformation
-            top, bottom = result[k], result[i]
-            result[k] = _qr_mac(
-                arithmetic, _qr_mac(arithmetic, None, cosine, top), sine, bottom
-            )
-            result[i] = _qr_mac(
-                arithmetic,
-                _qr_mac(arithmetic, None, arithmetic.conjugate(cosine), bottom),
-                arithmetic.conjugate(sine),
-                top,
-                False,
+            result[k], result[i] = _qr_rotate(
+                arithmetic, result[k], result[i], cosine, sine
             )
     return result
 
 
-def _qr_upper_inverse(R, arithmetic):
+def _qr_upper_inverse(R, arithmetic, pivot_inverses):
     """Invert an upper triangular matrix with one reciprocal per diagonal."""
     N = len(R)
     result = [[arithmetic.constant(0) for _ in range(N)] for _ in range(N)]
     for i in range(N - 1, -1, -1):
-        result[i][i] = _qr_reciprocal(arithmetic, R[i][i])
+        result[i][i] = pivot_inverses[i]
         for j in range(i + 1, N):
             value = None
             for k in range(i + 1, j + 1):
@@ -1398,20 +1407,12 @@ def _qr_apply_right(matrix, transformations, arithmetic, method):
                     )
         else:
             k, i, cosine, sine = transformation
+            # Reversing the pair on both sides transposes the rotation
+            # when the cosine is conjugated, without negating the sine.
+            conjugate_cosine = arithmetic.conjugate(cosine)
             for row in result:
-                left, right = row[k], row[i]
-                row[k] = _qr_mac(
-                    arithmetic,
-                    _qr_mac(arithmetic, None, cosine, left),
-                    arithmetic.conjugate(sine),
-                    right,
-                    False,
-                )
-                row[i] = _qr_mac(
-                    arithmetic,
-                    _qr_mac(arithmetic, None, arithmetic.conjugate(cosine), right),
-                    sine,
-                    left,
+                row[i], row[k] = _qr_rotate(
+                    arithmetic, row[i], row[k], conjugate_cosine, sine
                 )
     return result
 
