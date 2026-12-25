@@ -202,7 +202,43 @@ class SymmetricTwoportAdaptor(_Adaptor):
         return [Addition(b, tmp), Addition(a, tmp)]
 
 
-class SeriesTwoportAdaptor(_Adaptor):
+class _SeriesParallelAdaptor(_Adaptor):
+    """Series or parallel adaptor with a dependent final port."""
+
+    __slots__ = ()
+
+    is_linear = True
+    is_swappable = True
+    _reflection_free = False
+
+    def normalize(self) -> None:
+        """
+        Minimize stored coefficients by swapping port pairs in place.
+
+        Make the largest coefficient implicit, keeping the current dependent
+        port on ties. Reflection-free adaptors keep port 1 fixed, so the two
+        remaining coefficients sum to 1 instead of 2.
+        """
+        value = self.param("value")
+        scalar = self.input_count == 2 or self._reflection_free
+        stored = [value] if scalar else list(value)
+        total = 1 if self._reflection_free else 2
+        stored_sum = sum(stored)
+        index = stored.index(max(stored))
+        # Compare before subtracting to avoid breaking ties through roundoff.
+        if stored_sum + stored[index] <= total:
+            return
+
+        stored[index] = total - stored_sum
+        self.set_param("value", stored[0] if scalar else tuple(stored))
+        last = self.input_count - 1
+        for ports in (self._input_ports, self._output_ports):
+            ports[index], ports[last] = ports[last], ports[index]
+            ports[index]._index = index
+            ports[last]._index = last
+
+
+class SeriesTwoportAdaptor(_SeriesParallelAdaptor):
     r"""
     Wave digital filter series twoport-adaptor operation.
 
@@ -214,9 +250,6 @@ class SeriesTwoportAdaptor(_Adaptor):
 
     Port 1 is the dependent port.
     """
-
-    is_linear = True
-    is_swappable = True
 
     def __init__(
         self,
@@ -301,7 +334,7 @@ class SeriesTwoportAdaptor(_Adaptor):
         self.set_param("value", 2 - self.value)
 
 
-class ParallelTwoportAdaptor(_Adaptor):
+class ParallelTwoportAdaptor(_SeriesParallelAdaptor):
     r"""
     Wave digital filter parallel twoport-adaptor operation.
 
@@ -314,9 +347,6 @@ class ParallelTwoportAdaptor(_Adaptor):
 
     Port 1 is the dependent port.
     """
-
-    is_linear = True
-    is_swappable = True
 
     def __init__(
         self,
@@ -396,7 +426,7 @@ class ParallelTwoportAdaptor(_Adaptor):
         self.set_param("value", 2 - self.value)
 
 
-class SeriesThreeportAdaptor(_Adaptor):
+class SeriesThreeportAdaptor(_SeriesParallelAdaptor):
     r"""
     Wave digital filter series threeport-adaptor operation.
 
@@ -409,9 +439,6 @@ class SeriesThreeportAdaptor(_Adaptor):
 
     Port 2 is the dependent port.
     """
-
-    is_linear = True
-    is_swappable = True
 
     def __init__(
         self,
@@ -484,7 +511,7 @@ class SeriesThreeportAdaptor(_Adaptor):
             raise ValueError("sum of values must be between 0 and 2 (inclusive)")
 
 
-class ReflectionFreeSeriesThreeportAdaptor(_Adaptor):
+class ReflectionFreeSeriesThreeportAdaptor(_SeriesParallelAdaptor):
     r"""
     Wave digital filter reflection free series threeport-adaptor operation.
 
@@ -500,8 +527,7 @@ class ReflectionFreeSeriesThreeportAdaptor(_Adaptor):
     Port 1 is the reflection-free port and port 2 is the dependent port.
     """
 
-    is_linear = True
-    is_swappable = True
+    _reflection_free = True
 
     def __init__(
         self,
@@ -579,7 +605,7 @@ class ReflectionFreeSeriesThreeportAdaptor(_Adaptor):
         return super().inputs_required_for_output(output_index)
 
 
-class ParallelThreePortAdaptor(_Adaptor):
+class ParallelThreePortAdaptor(_SeriesParallelAdaptor):
     r"""
     Wave digital filter parallel threeport-adaptor operation.
 
@@ -594,9 +620,6 @@ class ParallelThreePortAdaptor(_Adaptor):
     Port 2 is the dependent port. Both coefficients must be between 0 and 2
     and their sum must not exceed 2.
     """
-
-    is_linear = True
-    is_swappable = True
 
     def __init__(
         self,
@@ -670,7 +693,7 @@ class ParallelThreePortAdaptor(_Adaptor):
         self.set_param("value", value)
 
 
-class ReflectionFreeParallelThreePortAdaptor(_Adaptor):
+class ReflectionFreeParallelThreePortAdaptor(_SeriesParallelAdaptor):
     r"""
     Wave digital filter reflection free parallel threeport-adaptor operation.
 
@@ -684,8 +707,7 @@ class ReflectionFreeParallelThreePortAdaptor(_Adaptor):
     The coefficient must be between 0 and 1.
     """
 
-    is_linear = True
-    is_swappable = True
+    _reflection_free = True
 
     def __init__(
         self,
@@ -750,11 +772,8 @@ class ReflectionFreeParallelThreePortAdaptor(_Adaptor):
         return super().inputs_required_for_output(output_index)
 
 
-class _FourPortAdaptor(_Adaptor):
+class _FourPortAdaptor(_SeriesParallelAdaptor):
     """Four-port adaptor with three independent coefficients."""
-
-    is_linear = True
-    is_swappable = True
 
     def __init__(
         self,

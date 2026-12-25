@@ -2927,6 +2927,27 @@ class SFG(AbstractOperation):
         Signal(new_operation, input_port)
         signal.set_destination(new_operation)
 
+    def normalize_wdf_adaptors(self) -> "SFG":
+        """
+        Return a copy with minimal stored series and parallel WDF coefficients.
+
+        Each adaptor makes its largest eligible coefficient dependent by
+        moving the corresponding input and output together. This preserves
+        the graph's external port order, including for nested SFGs. Symmetric
+        adaptors and fixed reflection-free ports are unchanged.
+        """
+        from b_asic.wdf_operations import _SeriesParallelAdaptor  # noqa: PLC0415
+
+        result = self()
+        pending = result.operations
+        while pending:
+            operation = pending.pop()
+            if isinstance(operation, _SeriesParallelAdaptor):
+                operation.normalize()
+            elif isinstance(operation, SFG):
+                pending.extend(operation.operations)
+        return result
+
     def swap_io_of_operation(self, operation_id: GraphID) -> None:
         """
         Swap the inputs (and outputs) of operation.
