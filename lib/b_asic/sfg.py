@@ -155,6 +155,7 @@ class SFG(AbstractOperation):
     _original_output_signals_to_indices: dict[Signal, int]
     _precedence_list: list[list[OutputPort]]
     _used_ids: set[GraphID]
+    _folding_types: dict[Port, SignalType] | None = None
 
     def __init__(
         self,
@@ -2040,7 +2041,10 @@ class SFG(AbstractOperation):
                 target_ids.add(graph_id)
 
         sfg_copy = self()
-        operations = sfg_copy.operations
+        operations = sfg_copy._operations_dfs_order
+        # Share type resolution across folds on this private copy, never
+        # across propagation calls or public type queries.
+        sfg_copy._folding_types = {}
         zero_outputs: set[OutputPort] = set()
 
         def replacement_with_zeros(
@@ -2049,8 +2053,8 @@ class SFG(AbstractOperation):
             zeros: set[OutputPort],
         ) -> "SFG | None":
             """Expose proven zeros to existing hooks without changing their API."""
-            from b_asic.core_operations import Constant  # noqa: PLC0415
-
+            if not zeros:
+                return getattr(operation, hook)()
             changed_sources: list[tuple[Signal, OutputPort]] = []
             try:
                 for port in operation.inputs:
@@ -2065,8 +2069,6 @@ class SFG(AbstractOperation):
                     signal.set_source(source)
 
         if assume_zero_initial_state:
-            from b_asic.core_operations import Constant  # noqa: PLC0415
-
             state_ops = list(operations)
             while state_ops:
                 operation = state_ops.pop()
@@ -2076,46 +2078,55 @@ class SFG(AbstractOperation):
                     state_ops.extend(operation.operations)
 
             candidates = {op.output(0) for op in operations if isinstance(op, Delay)}
-            constant_zeros = {
-                op.output(0)
-                for op in operations
-                if isinstance(op, Constant) and op.value == 0
-            }
+            constant_zeros = (
+                {
+                    op.output(0)
+                    for op in operations
+                    if isinstance(op, Constant) and op.value == 0
+                }
+                if candidates
+                else set()
+            )
             # Assume candidate delay outputs are zero, propagate forwards, then
             # reject any delay whose input cannot be proved zero. Repeating
             # this computes a self-consistent invariant for the zero state.
             while candidates:
                 zeros = candidates | constant_zeros
-                growing = True
-                while growing:
-                    growing = False
-                    for operation in operations:
-                        if (
-                            isinstance(operation, Delay)
-                            or not operation.output_count
-                            or all(port in zeros for port in operation.outputs)
-                            or any(
-                                port.connected_source is None
-                                for port in operation.inputs
-                            )
-                        ):
-                            continue
-                        replacement = replacement_with_zeros(
-                            operation, "_constant_propagation", zeros
+                # Visit every hook once (even a nonzero constant can produce
+                # zero), then revisit only consumers of newly proven zeros.
+                work = deque(operations)
+                queued = set(operations)
+                while work:
+                    operation = work.popleft()
+                    queued.remove(operation)
+                    if (
+                        isinstance(operation, Delay)
+                        or all(port in zeros for port in operation.outputs)
+                        or any(
+                            port.connected_source is None for port in operation.inputs
                         )
-                        if replacement is None:
-                            continue
-                        for index, output in enumerate(replacement.output_operations):
-                            source = output.input(0).connected_source
-                            port = operation.output(index)
-                            if (
-                                source is not None
-                                and isinstance(source.operation, Constant)
-                                and source.operation.value == 0
-                                and port not in zeros
-                            ):
-                                zeros.add(port)
-                                growing = True
+                    ):
+                        continue
+                    replacement = replacement_with_zeros(
+                        operation, "_constant_propagation", zeros
+                    )
+                    if replacement is None:
+                        continue
+                    for index, output in enumerate(replacement.output_operations):
+                        source = output.input(0).connected_source
+                        port = operation.output(index)
+                        if (
+                            source is not None
+                            and isinstance(source.operation, Constant)
+                            and source.operation.value == 0
+                            and port not in zeros
+                        ):
+                            zeros.add(port)
+                            for signal in port.signals:
+                                consumer = signal.destination.operation
+                                if consumer not in queued:
+                                    work.append(consumer)
+                                    queued.add(consumer)
                 retained = {
                     port
                     for port in candidates
@@ -2209,6 +2220,7 @@ class SFG(AbstractOperation):
             interface = {*replacement.input_operations, *replacement.output_operations}
             inner = [op for op in replacement.operations if op not in interface]
             for op in inner:
+                op._signal_type_parent = sfg_copy
                 # Fresh IDs prevent generated operators from accidentally
                 # matching graph IDs in a restricted target selection.
                 op.graph_id = sfg_copy._graph_id_generator.next_id(
@@ -2218,6 +2230,7 @@ class SFG(AbstractOperation):
             pending.extend(inner)
             changed = True
 
+        sfg_copy._folding_types = None
         if changed or (sink_mode and target is None):
             # Inputs are explicit SFG interface nodes, so rebuilding alone can
             # retain dead branches reachable from them. Find ancestors of the
@@ -2251,7 +2264,10 @@ class SFG(AbstractOperation):
                     for output in operation.outputs:
                         if not output.signals:
                             Sink().input(0).connect(output)
-            return sfg_copy()
+            # The graph is already a private copy. Reindex its live wiring
+            # rather than copying all surviving operations and signals again.
+            sfg_copy._refresh_components()
+            sfg_copy._finalize_construction()
         return sfg_copy
 
     def noble_transform(self, n: int) -> "SFG":

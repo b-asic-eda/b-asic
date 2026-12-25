@@ -48,7 +48,7 @@ def _simplified_sfg(operation: AbstractOperation, build) -> "SFG":
     from b_asic.special_operations import Input, Output  # noqa: PLC0415
 
     inputs = [Input() for _ in operation.inputs]
-    return SFG(inputs, [Output(build(inputs))])
+    return SFG(inputs, [Output(build(inputs))], _take_ownership=True)
 
 
 def _simplify_add_sub(operation, is_add: bool) -> "SFG | None":
@@ -2115,7 +2115,11 @@ class _GivensRotation(AbstractOperation):
             rotation = ConstantGivensRotation(
                 (constants[2], constants[3]), *inputs[:2], name=self.name
             )
-            return SFG(inputs, [Output(port) for port in rotation.outputs])
+            return SFG(
+                inputs,
+                [Output(port) for port in rotation.outputs],
+                _take_ownership=True,
+            )
         return None
 
     def _sink_propagation(self) -> "SFG | None":
@@ -2175,7 +2179,7 @@ class _GivensRotation(AbstractOperation):
             combine = Addition if i == 0 else Subtraction
             return combine(product(i, 2), product(1 - i, 3), name=self.name)
 
-        return SFG(inputs, [Output(row(0)), Output(row(1))])
+        return SFG(inputs, [Output(row(0)), Output(row(1))], _take_ownership=True)
 
 
 class GivensRotation(_GivensRotation):
