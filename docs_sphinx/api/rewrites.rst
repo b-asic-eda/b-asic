@@ -582,6 +582,60 @@ zero. Repeated passes fold longer chains. These are algebraic transformations;
 in particular, canceling opposite shifts does not preserve intermediate
 fixed-point rounding or overflow.
 
+Givens rotation propagation
+---------------------------
+
+The propagation passes handle :class:`~b_asic.core_operations.GivensRotation`
+and :class:`~b_asic.core_operations.ConstantGivensRotation` directly. They do
+not require a named subgraph rule.
+
+.. code-block:: python
+
+    simplified = sfg.constant_propagation().sink_propagation()
+
+Both operations use the same matrix:
+
+.. math::
+
+    \begin{bmatrix} y_0 \\ y_1 \end{bmatrix}
+    = G(c,s) \begin{bmatrix} x_0 \\ x_1 \end{bmatrix},
+    \qquad G(c,s) = \begin{bmatrix} c & s \\ -s & c \end{bmatrix}.
+
+**Constant propagation** folds fully constant rotations and converts a rotation
+with constant real inputs :math:`c` and :math:`s` to a constant rotation.
+It uses the pair as supplied, without normalization. A zero data input or
+coefficient instead eliminates the corresponding products in both rows:
+
+.. math::
+
+    G(c,0) \begin{bmatrix} x_0 \\ x_1 \end{bmatrix}
+        &= \begin{bmatrix} c x_0 \\ c x_1 \end{bmatrix},
+    \qquad G(0,s) \begin{bmatrix} x_0 \\ x_1 \end{bmatrix}
+        = \begin{bmatrix} s x_1 \\ -s x_0 \end{bmatrix}, \\
+    G(c,s) \begin{bmatrix} 0 \\ x_1 \end{bmatrix}
+        &= \begin{bmatrix} s x_1 \\ c x_1 \end{bmatrix},
+    \qquad G(c,s) \begin{bmatrix} x_0 \\ 0 \end{bmatrix}
+        = \begin{bmatrix} c x_0 \\ -s x_0 \end{bmatrix}.
+
+Factors of one and minus one in the remaining products become wires and
+negations.
+
+**Sink propagation** keeps only the required row. An output is unused if
+it is unconnected or all its consumers are sinks.
+
+.. math::
+
+    y_0 &= \begin{bmatrix} c & s \end{bmatrix}
+           \begin{bmatrix} x_0 \\ x_1 \end{bmatrix}
+         = c x_0 + s x_1 \qquad \text{if output 1 is unused}, \\
+    y_1 &= \begin{bmatrix} -s & c \end{bmatrix}
+           \begin{bmatrix} x_0 \\ x_1 \end{bmatrix}
+         = c x_1 - s x_0 \qquad \text{if output 0 is unused}.
+
+If neither output is needed, the entire rotation is removed. With
+``decompose=False``, both passes still allow constants and direct wiring
+but skip replacements that need arithmetic.
+
 Defining rules
 --------------
 

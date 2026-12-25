@@ -29,9 +29,11 @@ from b_asic.core_operations import (
     Comparator,
     ComplexConjugate,
     Constant,
+    ConstantGivensRotation,
     ConstantMultiplication,
     CopySign,
     Division,
+    GivensRotation,
     Hypot,
     ImaginaryMultiplication,
     LeftShift,
@@ -77,6 +79,23 @@ WDF_ADAPTOR_CASES = [
     (SeriesFourPortAdaptor, (Fraction(1, 4), Fraction(1, 2), Fraction(7, 8))),
     (ParallelFourPortAdaptor, (Fraction(1, 4), Fraction(1, 2), Fraction(7, 8))),
 ]
+
+
+def test_givens_rotation_coefficients():
+    x, y, c, s = Input(), Input(), Input(), Input()
+    rotation = GivensRotation(x, y, c, s)
+    graph = SFG([x, y, c, s], [Output(port) for port in rotation.outputs])
+    model = graph.to_sympy()
+    a, b, cosine, sine = model.inputs
+    assert model.outputs == sp.Matrix([cosine * a + sine * b, cosine * b - sine * a])
+
+    x, y = Input(), Input()
+    fixed = ConstantGivensRotation((3, 4), x, y, name="k")
+    graph = SFG([x, y], [Output(port) for port in fixed.outputs])
+    model = graph.to_sympy(coefficients="name")
+    cosine, sine = sp.symbols("k_0 k_1")
+    assert model.to_tf() == sp.Matrix([[cosine, sine], [-sine, cosine]])
+    assert model.parameter_values == {cosine: 3, sine: 4}
 
 
 @pytest.mark.parametrize(("adaptor_type", "stored_value"), WDF_ADAPTOR_CASES)
