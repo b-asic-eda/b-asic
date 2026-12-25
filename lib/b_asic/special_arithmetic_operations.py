@@ -11,7 +11,12 @@ import apytypes as apy
 from numpy import abs as np_abs
 from numpy import complexfloating
 
-from b_asic.comparison_operations import GreaterThan, GreaterThanOrEqual, Select
+from b_asic.comparison_operations import (
+    GreaterThan,
+    GreaterThanOrEqual,
+    LessThan,
+    Select,
+)
 from b_asic.core_operations import (
     Absolute,
     Addition,
@@ -54,19 +59,21 @@ __all__ = [
 
 class ConditionalNegation(AbstractOperation):
     r"""
-    Negate a real value when the sign bit of the control input is set.
+    Pass, negate or zero a real value according to a real control input.
 
     .. math::
 
-        y = x_0 \operatorname{copysign}(1, x_1)
+        y = \begin{cases}
+            x_0 & x_1 > 0, \\
+            -x_0 & x_1 < 0, \\
+            0 & \text{otherwise}.
+        \end{cases}
 
-    Unlike :class:`~b_asic.core_operations.CopySign`, this operation preserves
-    the sign of the first input for a positive control and reverses it for
-    a negative control. Numerical evaluation treats negative zero as negative.
-    SymPy and Lean model real numbers and do not distinguish signed zeros.
-
-    Use ``graph.expand(ConditionalNegation)`` to replace the operation with
-    a multiplication by ``CopySign(Constant(1), control)``.
+    By default, ``graph.expand(ConditionalNegation)`` uses two comparisons
+    and nested selectors. Both signed zeros give zero. With
+    ``zero_at_zero=False``, expansion instead multiplies the value by
+    ``CopySign(Constant(1), control)``: positive zero passes the value and
+    negative zero negates it. SymPy and Lean do not distinguish signed zeros.
 
     Parameters
     ----------
@@ -80,6 +87,8 @@ class ConditionalNegation(AbstractOperation):
         Input and output latency offsets.
     execution_time : int, optional
         Time before the operation can be reused.
+    zero_at_zero : bool, default: True
+        Return zero for a zero control instead of using its sign bit.
     """
 
     def __init__(
@@ -90,6 +99,8 @@ class ConditionalNegation(AbstractOperation):
         latency: int | None = None,
         latency_offsets: dict[str, int] | None = None,
         execution_time: int | None = None,
+        *,
+        zero_at_zero: bool = True,
     ) -> None:
         """Construct a conditional negation operation."""
         super().__init__(
@@ -101,10 +112,22 @@ class ConditionalNegation(AbstractOperation):
             latency_offsets=latency_offsets,
             execution_time=execution_time,
         )
+        self.zero_at_zero = zero_at_zero
 
     @classmethod
     def type_name(cls) -> TypeName:
         return TypeName("condneg")
+
+    @property
+    def zero_at_zero(self) -> bool:
+        """Whether a zero control forces the output to zero."""
+        return self.param("zero_at_zero")
+
+    @zero_at_zero.setter
+    def zero_at_zero(self, value: bool) -> None:
+        if not isinstance(value, bool):
+            raise TypeError("zero_at_zero must be a bool")
+        self.set_param("zero_at_zero", value)
 
     @property
     def is_linear(self) -> bool:
@@ -112,18 +135,41 @@ class ConditionalNegation(AbstractOperation):
 
     def evaluate(self, value, control, data_type=None) -> Num:
         if isinstance(value, SignalSourceProvider):
+            if self.zero_at_zero:
+                zero = Constant(0)
+                return Select(
+                    GreaterThan(control, zero),
+                    value,
+                    Select(LessThan(control, zero), -value, zero),
+                )
             return Multiplication(value, CopySign(Constant(1), control))
         if value.imag != 0 or control.imag != 0:
             raise ValueError("ConditionalNegation does not support complex inputs")
         # FastSimulation passes real samples through its complex callback ABI.
-        return -value.real if math.copysign(1, control.real) < 0 else value.real
+        value, control = value.real, control.real
+        if self.zero_at_zero:
+            if control > 0:
+                return value
+            return -value if control < 0 else 0
+        return -value if math.copysign(1, control) < 0 else value
 
     def _sympy(self, inputs, output_index, context):
         value, control = inputs
+        if self.zero_at_zero:
+            return context.sp.Piecewise(
+                (value, context.sp.Gt(control, 0)),
+                (-value, context.sp.Lt(control, 0)),
+                (0, True),
+            )
         return context.sp.Piecewise((-value, context.sp.Lt(control, 0)), (value, True))
 
     def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
         value, control = inputs
+        if self.zero_at_zero:
+            return (
+                f"(if {control} > (0 : Real) then {value} "
+                f"else if {control} < (0 : Real) then -({value}) else 0)"
+            )
         return f"(if {control} < (0 : Real) then -({value}) else {value})"
 
     def _complex_to_real(
@@ -482,7 +528,7 @@ class JacobiPivotParams(AbstractOperation):
         if isinstance(delta, SignalSourceProvider):
             retained, r = JacobiPivot(pivot, threshold=self.threshold).outputs
             c, s, shift = JacobiParameters(delta, r).outputs
-            return c, ConditionalNegation(s, pivot), shift, retained
+            return c, ConditionalNegation(s, pivot, zero_at_zero=False), shift, retained
         if delta.imag != 0 or pivot.imag != 0:
             raise ValueError("JacobiPivotParams does not support complex inputs")
         x = pivot.real
@@ -500,7 +546,9 @@ class JacobiPivotParams(AbstractOperation):
         term = JacobiParameters(eps_safe=self.threshold)._lean(
             [delta, f"(abs {pivot})"], output_index
         )
-        return ConditionalNegation()._lean([term, pivot]) if output_index == 1 else term
+        if output_index == 1:
+            return ConditionalNegation(zero_at_zero=False)._lean([term, pivot])
+        return term
 
     def _complex_to_real(
         self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs

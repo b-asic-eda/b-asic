@@ -97,8 +97,11 @@ correction added to weight :math:`w_k` for one sample. Write
        ``update(weights, samples, error, step_size)``. See :func:`lms`
        for a graph-building example.
 
-The three sign-based LMS rules require real data and use
-:math:`\mathrm{sign}(0)=0`. The other built-in rules support complex data.
+The three sign-based LMS rules require real data. They use
+:class:`~b_asic.special_arithmetic_operations.ConditionalNegation` directly,
+with :math:`\mathrm{sign}(0)=0` for both signed zeros. Expanding it produces
+two comparisons and two nested selectors, without a multiplier.
+The other built-in rules support complex data.
 The sign operations apply only to adaptation, not to the FIR prediction.
 
 Choosing a graph

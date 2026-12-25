@@ -187,8 +187,9 @@ Jacobi pivot and parameter operations
 -------------------------------------
 
 The generators always use
-:class:`~b_asic.special_arithmetic_operations.ConditionalNegation` to multiply
-a real value by the sign of a control signal. A negative control reverses
+:class:`~b_asic.special_arithmetic_operations.ConditionalNegation` with
+``zero_at_zero=False`` to multiply a real value by the sign bit of a control
+signal, including for signed zero. A negative control reverses
 the value's sign rather than forcing the value to be negative. To restore
 the separate sign copy and multiplication, use:
 

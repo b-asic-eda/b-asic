@@ -8,7 +8,7 @@ from numbers import Number, Real
 from operator import add
 from typing import Literal, get_args
 
-from b_asic.comparison_operations import GreaterThan, LessThan, ReplaceZero, Select
+from b_asic.comparison_operations import GreaterThan, ReplaceZero, Select
 from b_asic.core_operations import (
     Absolute,
     ComplexConjugate,
@@ -23,6 +23,7 @@ from b_asic.core_operations import (
 from b_asic.port import OutputPort, SignalSourceProvider
 from b_asic.sfg import SFG
 from b_asic.sfg_generators.fft import _fft_ports
+from b_asic.special_arithmetic_operations import ConditionalNegation
 from b_asic.special_operations import Delay, Input, Output
 from b_asic.utility_operations import ComplexToReal
 
@@ -82,16 +83,6 @@ def _dot(
     left: Sequence[SignalSourceProvider], right: Sequence[SignalSourceProvider]
 ) -> SignalSourceProvider:
     return reduce(add, (a * b for a, b in zip(left, right, strict=True)))
-
-
-def _signed(value: SignalSourceProvider, magnitude: SignalSourceProvider) -> Select:
-    """Multiply by the sign of a real value without a variable multiplier."""
-    zero = Constant(0)
-    return Select(
-        GreaterThan(value, zero),
-        magnitude,
-        Select(LessThan(value, zero), -magnitude, zero),
-    )
 
 
 @dataclass(frozen=True)
@@ -201,9 +192,9 @@ class _LMSUpdate:
         errors: Sequence[SignalSourceProvider],
         taps: int,
     ) -> list[SignalSourceProvider]:
-        """Use selectors instead of variable multipliers for sign updates."""
+        """Use conditional negations for sign updates."""
         if self.method == "sign_sign":
-            scaled = [_signed(e, Constant(self.step_size)) for e in errors]
+            scaled = [ConditionalNegation(Constant(self.step_size), e) for e in errors]
         elif self.method == "sign_error":
             scaled = errors
             window = [self.step_size * u for u in window]
@@ -222,7 +213,9 @@ class _LMSUpdate:
                 reduce(
                     add,
                     (
-                        _signed(e, u) if self.method == "sign_error" else _signed(u, e)
+                        ConditionalNegation(u, e)
+                        if self.method == "sign_error"
+                        else ConditionalNegation(e, u)
                         for u, e in pairs
                     ),
                 )
@@ -239,9 +232,9 @@ class _LMSUpdate:
         """Apply nonlinearities before, not after, the frequency transform."""
         size = len(spectrum)
         if self.method in ("sign_data", "sign_sign"):
-            spectrum = _fft([_signed(u, Constant(1)) for u in window], size)
+            spectrum = _fft([ConditionalNegation(Constant(1), u) for u in window], size)
         if self.method in ("sign_error", "sign_sign"):
-            errors = [_signed(e, Constant(1)) for e in errors]
+            errors = [ConditionalNegation(Constant(1), e) for e in errors]
         error_fft = _fft([Constant(0)] * (taps - 1) + list(errors), size)
         gradient = _ifft_slice(
             [ComplexConjugate(a) * b for a, b in zip(spectrum, error_fft, strict=True)],

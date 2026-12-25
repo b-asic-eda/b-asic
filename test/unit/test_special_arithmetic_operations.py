@@ -19,10 +19,12 @@ from b_asic import (
     Constant,
     CopySign,
     FastSimulation,
+    GreaterThan,
     Input,
     JacobiParameters,
     JacobiPivot,
     JacobiPivotParams,
+    LessThan,
     Max,
     Min,
     Multiplication,
@@ -31,6 +33,7 @@ from b_asic import (
     Output,
     ProcessCollection,
     ProcessingElement,
+    Select,
     SignalType,
     Simulation,
     Subtraction,
@@ -40,7 +43,45 @@ from b_asic.data_type import DataType
 
 def test_conditional_negation():
     value, control = Input(), Input()
-    op = ConditionalNegation(value, control, latency=3, execution_time=1)
+    graph = SFG([value, control], [Output(ConditionalNegation(value, control))])
+    expanded = graph.expand(ConditionalNegation)
+    assert not expanded.find_by_type(ConditionalNegation)
+    assert not expanded.find_by_type(Multiplication)
+    assert not expanded.find_by_type(CopySign)
+    assert len(expanded.find_by_type(GreaterThan)) == 1
+    assert len(expanded.find_by_type(LessThan)) == 1
+    assert len(expanded.find_by_type(Negation)) == 1
+    assert len(expanded.find_by_type(Select)) == 2
+    for g in (graph, expanded):
+        assert g.evaluate(-3, 2) == -3
+        assert g.evaluate(-3, -2) == 3
+        for y in (0.0, -0.0, np.nan):
+            assert g.evaluate(-3, y) == 0
+        for simulator in (Simulation, FastSimulation):
+            sim = simulator(g, [[-3.0, -3.0], [0.0, -0.0]])
+            assert sim.step() == [0]
+            assert sim.step() == [0]
+    with pytest.raises(TypeError, match="zero_at_zero"):
+        ConditionalNegation(zero_at_zero=1)
+
+
+@pytest.mark.parametrize("zero_at_zero", [False, True])
+def test_conditional_negation_fixed_point(zero_at_zero):
+    op = ConditionalNegation(zero_at_zero=zero_at_zero)
+    expanded = op.to_sfg()
+    value = apy.APyFixed.from_float(-1.25, int_bits=3, frac_bits=5)
+    for sign, expected in ((-1, 1.25), (0, 0 if zero_at_zero else -1.25), (1, -1.25)):
+        control = apy.APyFixed.from_float(sign, int_bits=3, frac_bits=5)
+        assert op.evaluate(value, control) == expected
+        assert expanded.evaluate(value, control) == expected
+
+
+def test_conditional_negation_sign_bit():
+    value, control = Input(), Input()
+    op = ConditionalNegation(
+        value, control, latency=3, execution_time=1, zero_at_zero=False
+    )
+    assert not op.copy().zero_at_zero
     assert not op.is_linear
     assert not op.is_swappable
     graph = SFG([value, control], [Output(op)])
