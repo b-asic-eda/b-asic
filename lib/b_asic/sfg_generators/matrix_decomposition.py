@@ -251,6 +251,7 @@ def eigenvalue_decomposition(
         "block_power",
         "divide_and_conquer",
     ] = "jacobi_two_sided",
+    ordering: Literal["lexicographic", "round_robin", "systolic"] = "lexicographic",
     sweeps: int = 6,
     eps_safe: float = 1e-30,
     iterations: int = 20,
@@ -282,9 +283,13 @@ def eigenvalue_decomposition(
         ``"divide_and_conquer"`` uses Givens similarity transformations
         followed by :func:`tridiagonal_eigenvalue_decomposition` and an
         optional eigenvector back-transform. See :ref:`svd-evd-methods`.
+    ordering : {"lexicographic", "round_robin", "systolic"}, default: "lexicographic"
+        Jacobi pivot order. Round-robin uses a fixed index and a rotating
+        ring. Systolic uses alternating odd/even nearest-neighbor exchanges.
+        Disjoint pairs in a round have independent rotation parameters.
+        Non-Jacobi methods accept only the default.
     sweeps : int, default: 6
-        Positive number of unrolled sweeps. Each visits all pairs (p, q)
-        with p < q in lexicographic order. Only used by the Jacobi methods.
+        Positive number of unrolled sweeps over all p < q (Jacobi only).
     eps_safe : float, default: 1e-30
         Positive finite absolute threshold. Pivots with magnitude strictly
         below this value use the identity rotation. Choose a threshold
@@ -344,7 +349,9 @@ def eigenvalue_decomposition(
             raise ValueError("shift must be a finite real number")
     elif shift != 0:
         raise ValueError("shift is only supported for block_power")
-    _validate_jacobi_arguments(data_type, sweeps, eps_safe)
+    _validate_jacobi_arguments(data_type, sweeps, eps_safe, ordering)
+    if method in ("block_power", "divide_and_conquer") and ordering != "lexicographic":
+        raise ValueError("ordering is only supported for Jacobi methods")
 
     a = _MatrixArithmetic(data_type, multiplication_method, pe)
     real = _MatrixArithmetic("real", multiplication_method, pe)
@@ -355,17 +362,14 @@ def eigenvalue_decomposition(
         if values_only:
             vectors = []
     elif method == "divide_and_conquer":
-        d, lower, rotations = _tridiagonalize(matrix, a)
+        rotations = _givens_tridiagonalize(matrix, a)
+        d = [matrix[i][i] for i in range(N)]
+        lower = [matrix[i + 1][i] for i in range(N - 1)]
         diagonal, vectors = _solve_tridiagonal(
             d, lower, iterations, threshold, values_only, a, real
         )
         if vectors:
-            for p, q, c, s in reversed(rotations):
-                ch, neg_s = a.conjugate(c), -s
-                for j in range(N):
-                    vectors[p][j], vectors[q][j] = _qr_rotate(
-                        a, vectors[p][j], vectors[q][j], ch, neg_s
-                    )
+            _undo_givens(vectors, rotations, a)
     elif method in ("jacobi_one_sided", "jacobi_one_sided_tracked"):
         # Expand the packed Hermitian input as signal references, not extra reads.
         columns = [[a.matrix_entry(matrix, i, j) for j in range(N)] for i in range(N)]
@@ -377,6 +381,7 @@ def eigenvalue_decomposition(
             a,
             real,
             double_with_addition,
+            ordering=ordering,
             track_norms=method == "jacobi_one_sided_tracked",
             values_only=values_only,
         )
@@ -388,20 +393,22 @@ def eigenvalue_decomposition(
         if N == 2 and values_only:
             sweeps = 1
         for sweep in range(sweeps):
-            for p in range(N - 1):
-                for q in range(p + 1, N):
-                    _jacobi_step(
-                        matrix,
-                        diagonal,
-                        vectors,
-                        p,
-                        q,
-                        threshold,
-                        a,
-                        real,
-                        last_sweep=sweep == sweeps - 1,
-                        double_with_addition=double_with_addition,
-                    )
+            for p, q, keep_p, keep_q in _two_sided_sweep(
+                N, ordering, last=sweep == sweeps - 1
+            ):
+                _jacobi_step(
+                    matrix,
+                    diagonal,
+                    vectors,
+                    p,
+                    q,
+                    threshold,
+                    a,
+                    real,
+                    keep_p,
+                    keep_q,
+                    double_with_addition,
+                )
             _materialize_split(a, vectors)
 
     if name is None:
@@ -517,7 +524,152 @@ def tridiagonal_eigenvalue_decomposition(
     return _eigenvalue_graph(diagonal, vectors, name, mem, a, real)
 
 
-def _tridiagonalize(matrix, a):
+def tridiagonalization(
+    N: int,
+    name: str | None = None,
+    *,
+    method: Literal["householder", "givens"] = "householder",
+    form_q: bool = True,
+    pe: Literal["addsub", "mads"] | None = None,
+    mem: bool = False,
+    data_type: Literal["real", "split"] = "real",
+    multiplication_method: Literal["four", "three", "threealt"] = "four",
+) -> SFG:
+    r"""
+    Reduce a symmetric or Hermitian matrix to tridiagonal form :math:`A = Q T Q^H`.
+
+    Parameters
+    ----------
+    N : int
+        Positive matrix dimension. Read the packed lower triangle in row order.
+    name : str, optional
+        Graph name. Defaults to the method followed by "tridiagonalization".
+    method : {"householder", "givens"}, default: "householder"
+        Use rank-two Householder updates or adjacent Givens rotations.
+    form_q : bool, default: True
+        Append the orthogonal or unitary Q. If False, omit its arithmetic.
+    pe : {"addsub", "mads", None}, optional
+        Select AddSub, multiply-add/subtract, or separate arithmetic operations.
+    mem : bool, default: False
+        Read unnamed memory and write T and Q separately, starting at zero.
+    data_type : {"real", "split"}, default: "real"
+        Split mode interleaves real and imaginary components, ignores imaginary
+        diagonal inputs and supplies zero imaginary diagonal outputs.
+    multiplication_method : {"four", "three", "threealt"}, default: "four"
+        Complex product implementation for split arithmetic.
+
+    Returns
+    -------
+    SFG
+        Diagonal ``d[i]`` followed by lower off-diagonal ``l[i]``, in the input
+        order of :func:`tridiagonal_eigenvalue_decomposition`. The subdiagonal
+        may be complex for Hermitian inputs. Optional Q follows in row-major
+        order. Multiply eigenvectors of T by Q to recover those of A.
+    """
+    _validate_decomposition_arguments(N, pe)
+    if method not in ("householder", "givens"):
+        raise ValueError('method must be "householder" or "givens"')
+    if data_type not in ("real", "split"):
+        raise ValueError('data_type must be "real" or "split"')
+    a = _MatrixArithmetic(data_type, multiplication_method, pe)
+    matrix = [[a.input(i, j, mem) for j in range(i + 1)] for i in range(N)]
+    Q = (
+        [[a.constant(int(i == j)) for j in range(N)] for i in range(N)]
+        if form_q
+        else []
+    )
+    if method == "householder":
+        _householder_tridiagonalize(matrix, Q, a)
+    else:
+        rotations = _givens_tridiagonalize(matrix, a)
+        if form_q:
+            _undo_givens(Q, rotations, a)
+
+    outputs = [
+        a.output(i, i, matrix[i][i], mem, name=f"d[{i}]", address=i, memory_name="T")
+        for i in range(N)
+    ]
+    outputs.extend(
+        a.output(
+            i + 1,
+            i,
+            matrix[i + 1][i],
+            mem,
+            name=f"l[{i}]",
+            address=N + i,
+            memory_name="T",
+        )
+        for i in range(N - 1)
+    )
+    outputs.extend(
+        a.output(
+            i,
+            j,
+            value,
+            mem,
+            name=f"Q[{i},{j}]",
+            address=i * N + j,
+            memory_name="Q",
+            real_valued=False,
+        )
+        for i, row in enumerate(Q)
+        for j, value in enumerate(row)
+    )
+    return a.graph(
+        outputs, f"{method.capitalize()} tridiagonalization" if name is None else name
+    )
+
+
+def _householder_tridiagonalize(matrix, Q, a):
+    """Apply H B H to the trailing Hermitian block B using a rank-two update."""
+    n = len(matrix)
+    reflectors = []
+    for k in range(1, n - 1):
+        alpha, v, beta = _householder_reflector(
+            [matrix[i][k - 1] for i in range(k, n)], a
+        )
+        matrix[k][k - 1] = alpha
+        if Q:
+            reflectors.append((k, v, beta))
+
+        # w = beta B v - (beta^2 / 2) (v^H B v) v.
+        w = []
+        inner = None
+        for i, vi in enumerate(v, k):
+            product = None
+            for j, vj in enumerate(v, k):
+                product = _qr_mac(a, product, a.matrix_entry(matrix, i, j), vj)
+            w.append(_qr_mac(a, None, beta, product))
+            inner = _qr_mac(a, inner, a.conjugate(vi), w[-1], real_valued=True)
+        scale = _qr_mac(a, None, a.constant(0.5), _qr_mac(a, None, beta, inner))
+        w = [_qr_mac(a, wi, scale, vi, False) for wi, vi in zip(w, v, strict=True)]
+
+        # B <- B - v w^H - w v^H. Store only the lower triangle.
+        for i, vi in enumerate(v):
+            row = matrix[k + i]
+            for j in range(i + 1):
+                entry = _qr_mac(
+                    a, row[k + j], vi, a.conjugate(w[j]), False, real_valued=i == j
+                )
+                row[k + j] = _qr_mac(
+                    a, entry, w[i], a.conjugate(v[j]), False, real_valued=i == j
+                )
+
+    for k, v, beta in reversed(reflectors):
+        _apply_reflector(Q, k, range(k, n), v, beta, a)
+
+
+def _undo_givens(vectors, rotations, a):
+    """Apply the inverse of the tridiagonalizing rotations to each column."""
+    for p, q, c, s in reversed(rotations):
+        ch, neg_s = a.conjugate(c), -s
+        for j in range(len(vectors)):
+            vectors[p][j], vectors[q][j] = _qr_rotate(
+                a, vectors[p][j], vectors[q][j], ch, neg_s
+            )
+
+
+def _givens_tridiagonalize(matrix, a):
     """Apply G A G^H to the packed trailing block and record G for recovery."""
     n = len(matrix)
     rotations = []
@@ -541,11 +693,7 @@ def _tridiagonalize(matrix, a):
             matrix[p][p] = a.real(_qr_mac(a, _qr_mac(a, None, ch, x), sh, u))
             matrix[q][p], diagonal = _qr_rotate(a, y, v, ch, sh)
             matrix[q][q] = a.real(diagonal)
-    return (
-        [matrix[i][i] for i in range(n)],
-        [matrix[i + 1][i] for i in range(n - 1)],
-        rotations,
-    )
+    return rotations
 
 
 def _solve_tridiagonal(d, lower, iterations, threshold, values_only, a, real):
@@ -820,6 +968,7 @@ def singular_value_decomposition(
     method: Literal[
         "jacobi_one_sided", "jacobi_one_sided_tracked", "jacobi_two_sided"
     ] = "jacobi_one_sided",
+    ordering: Literal["lexicographic", "round_robin", "systolic"] = "lexicographic",
     sweeps: int = 6,
     eps_safe: float = 1e-30,
     values_only: bool = False,
@@ -844,8 +993,12 @@ def singular_value_decomposition(
         ``"jacobi_one_sided_tracked"`` updates their squares incrementally
         (Hestenes). ``"jacobi_two_sided"`` diagonalizes each 2-by-2 block
         from both sides. See :ref:`svd-evd-methods`.
+    ordering : {"lexicographic", "round_robin", "systolic"}, default: "lexicographic"
+        Jacobi pivot order. Round-robin uses a fixed index and a rotating
+        ring. Systolic uses alternating odd/even nearest-neighbor exchanges.
+        Disjoint pairs in a round have independent rotation parameters.
     sweeps : int, default: 6
-        Positive number of unrolled sweeps over all p < q in lexicographic order.
+        Positive number of unrolled sweeps over all p < q.
         For a two-sided 2-by-2 block, only the first sweep is needed.
     eps_safe : float, default: 1e-30
         Positive finite absolute threshold for column inner products (one-sided
@@ -882,7 +1035,7 @@ def singular_value_decomposition(
         raise ValueError("m must be a positive integer")
     n = m if n is None else n
     _validate_decomposition_arguments(n, pe)
-    _validate_jacobi_arguments(data_type, sweeps, eps_safe)
+    _validate_jacobi_arguments(data_type, sweeps, eps_safe, ordering)
     if method not in (
         "jacobi_one_sided",
         "jacobi_one_sided_tracked",
@@ -913,20 +1066,22 @@ def singular_value_decomposition(
         if n == 2:
             sweeps = 1
         for sweep in range(sweeps):
-            for p in range(n - 1):
-                for q in range(p + 1, n):
-                    _two_sided_step(
-                        matrix,
-                        U,
-                        V,
-                        p,
-                        q,
-                        threshold,
-                        a,
-                        real,
-                        sweep == sweeps - 1,
-                        double_with_addition,
-                    )
+            for p, q, keep_p, keep_q in _two_sided_sweep(
+                n, ordering, last=sweep == sweeps - 1
+            ):
+                _two_sided_step(
+                    matrix,
+                    U,
+                    V,
+                    p,
+                    q,
+                    threshold,
+                    a,
+                    real,
+                    keep_p,
+                    keep_q,
+                    double_with_addition,
+                )
             _materialize_split(a, matrix, U, V)
         sigma = _svd_diagonal(matrix, U, a, real)
     else:
@@ -939,6 +1094,7 @@ def singular_value_decomposition(
             a,
             real,
             double_with_addition,
+            ordering=ordering,
             track_norms=method == "jacobi_one_sided_tracked",
             values_only=values_only,
         )
@@ -969,6 +1125,61 @@ def singular_value_decomposition(
     )
 
 
+def _jacobi_rounds(n, ordering):
+    """Yield disjoint pivot pairs in logical column indices, always p < q."""
+    if ordering == "lexicographic":
+        for p in range(n - 1):
+            for q in range(p + 1, n):
+                yield ((p, q),)
+    elif ordering == "round_robin":
+        # Fix slot zero; an extra slot gives each odd-size column one bye.
+        slots = list(range(n + n % 2))
+        for _ in range(len(slots) - 1):
+            pairs = []
+            for j in range(len(slots) // 2):
+                p, q = sorted((slots[j], slots[-1 - j]))
+                if q < n:
+                    pairs.append((p, q))
+            if pairs:
+                yield tuple(pairs)
+            slots.insert(1, slots.pop())
+    else:
+        # Odd-even transposition: labels cross once as the line reverses.
+        slots = list(range(n))
+        for stage in range(n):
+            pairs = []
+            for j in range(stage % 2, n - 1, 2):
+                p, q = slots[j], slots[j + 1]
+                pairs.append((p, q))
+                slots[j], slots[j + 1] = q, p
+            if pairs:
+                yield tuple(pairs)
+
+
+def _two_sided_sweep(n, ordering, *, last):
+    """Find which off-diagonal entries each rotation must leave for later pivots."""
+    pairs = [pair for stage in _jacobi_rounds(n, ordering) for pair in stage]
+    if not last:
+        for p, q in pairs:
+            yield p, q, range(n), range(n)
+        return
+
+    # Work backwards from the diagonal outputs. Either side of a rotated
+    # pair needs both inputs. For SVD the same pattern applies to both
+    # triangles, since a pivot reads its entire 2-by-2 block.
+    needed = [set() for _ in range(n)]
+    steps = []
+    for p, q in reversed(pairs):
+        steps.append((p, q, needed[p].copy(), needed[q].copy()))
+        for k in (needed[p] | needed[q]) - {p, q}:
+            needed[k].update((p, q))
+            needed[p].add(k)
+            needed[q].add(k)
+        needed[p].add(q)
+        needed[q].add(p)
+    yield from reversed(steps)
+
+
 def _jacobi_identity(n, a):
     """Leave the identity implicit until each row's first rotation."""
     return [[a.constant(1)]] if n == 1 else [[None] * n for _ in range(n)]
@@ -992,6 +1203,7 @@ def _one_sided_jacobi(
     real,
     double_with_addition,
     *,
+    ordering,
     track_norms,
     values_only,
 ):
@@ -999,11 +1211,15 @@ def _one_sided_jacobi(
     n = len(matrix[0])
     norms = [_svd_squared_norm(matrix, j, a) for j in range(n)] if track_norms else None
     for sweep in range(sweeps):
-        for p in range(n - 1):
-            for q in range(p + 1, n):
-                retire_p = (
-                    track_norms and values_only and sweep == sweeps - 1 and q == n - 1
-                )
+        # Tracked values do not need a column after its last dot product.
+        prune = track_norms and values_only and sweep == sweeps - 1
+        remaining = [n - 1] * n
+        for stage in _jacobi_rounds(n, ordering):
+            for p, q in stage:
+                remaining[p] -= 1
+                remaining[q] -= 1
+                keep_p = not prune or remaining[p] > 0
+                keep_q = not prune or remaining[q] > 0
                 rotation = _svd_gram_rotation(
                     matrix,
                     p,
@@ -1013,10 +1229,12 @@ def _one_sided_jacobi(
                     a,
                     real,
                     double_with_addition,
-                    tangent_only=retire_p and p == n - 2,
+                    tangent_only=not (keep_p or keep_q),
                 )
                 if rotation is not None:
-                    _jacobi_rotate_columns(matrix, p, q, rotation, a, retire_p=retire_p)
+                    _jacobi_rotate_columns(
+                        matrix, p, q, rotation, a, keep_p=keep_p, keep_q=keep_q
+                    )
                     _jacobi_rotate_columns(vectors, p, q, rotation, a)
         _materialize_split(a, vectors)
     return _svd_normalize(matrix, norms, threshold, a, values_only=values_only)
@@ -1159,7 +1377,7 @@ def _svd_split_left(x, y, z, w, active, a, real):
 
 
 def _two_sided_step(
-    matrix, U, V, p, q, threshold, a, real, last_sweep, double_with_addition
+    matrix, U, V, p, q, threshold, a, real, keep_p, keep_q, double_with_addition
 ):
     """Diagonalize a local block, applying the same left/right factors to U/V."""
     x, y = matrix[p][p], matrix[p][q]
@@ -1182,29 +1400,27 @@ def _two_sided_step(
         )
 
     # Apply R first so the complex left rotation can use the orthogonal columns.
-    # Earlier rows/columns cannot affect any more diagonals on the final sweep.
-    start = p if last_sweep else 0
-    retire_p = last_sweep and q == len(matrix) - 1
-    if retire_p:
-        _jacobi_rotate_columns((matrix[p], matrix[q]), p, q, right, a)
-        _jacobi_rotate_columns(matrix[p + 1 : q], p, q, right, a, retire_p=True)
-    else:
-        _jacobi_rotate_columns(matrix[start:], p, q, right, a)
+    _jacobi_rotate_columns((matrix[p], matrix[q]), p, q, right, a)
+    for k, row in enumerate(matrix):
+        if k not in (p, q) and (k in keep_p or k in keep_q):
+            _jacobi_rotate_columns(
+                (row,), p, q, right, a, keep_p=k in keep_p, keep_q=k in keep_q
+            )
     if a.data_type == "split":
         left = _svd_split_left(
             matrix[p][p], matrix[p][q], matrix[q][p], matrix[q][q], active, a, real
         )
     c, lower, upper = left
     c_conj = a.conjugate(c)
-    for k in range(start, len(matrix)):
+    for k in range(len(matrix)):
         g, h = matrix[p][k], matrix[q][k]
-        if k != q and (not retire_p or k == p):
+        if k == p or (k != q and k in keep_p):
             matrix[p][k] = _qr_mac(a, _qr_mac(a, None, c_conj, g), upper, h, False)
-        if k != p:
+        if k == q or (k != p and k in keep_q):
             matrix[q][k] = _qr_mac(a, _qr_mac(a, None, c, h), lower, g)
 
     # Clear only active pivots. A skipped pair may be needed later this sweep.
-    if not retire_p:
+    if q in keep_p:
         matrix[p][q] = _svd_select(active, a.constant(0), y, a)
         matrix[q][p] = _svd_select(active, a.constant(0), z, a)
     _jacobi_rotate_columns(U, p, q, left, a)
@@ -1235,7 +1451,11 @@ def _svd_diagonal(matrix, U, a, real):
     return sigma
 
 
-def _validate_jacobi_arguments(data_type, sweeps, eps_safe):
+def _validate_jacobi_arguments(data_type, sweeps, eps_safe, ordering):
+    if ordering not in ("lexicographic", "round_robin", "systolic"):
+        raise ValueError(
+            'ordering must be "lexicographic", "round_robin", or "systolic"'
+        )
     _validate_spectral_arguments(data_type, eps_safe)
     if isinstance(sweeps, bool) or not isinstance(sweeps, int) or sweeps < 1:
         raise ValueError("sweeps must be a positive integer")
@@ -1301,7 +1521,7 @@ def _jacobi_rotation(pivot, t, safe_r, a, real):
     return a.from_components(c), lower, upper
 
 
-def _jacobi_rotate_columns(rows, p, q, rotation, a, *, retire_p=False):
+def _jacobi_rotate_columns(rows, p, q, rotation, a, *, keep_p=True, keep_q=True):
     """Right multiply by [[c, upper], [-lower, conj(c)]]."""
     cosine, lower, upper = rotation
     cosine_conj = a.conjugate(cosine)
@@ -1321,9 +1541,10 @@ def _jacobi_rotate_columns(rows, p, q, rotation, a, *, retire_p=False):
             row[p] = _qr_mac(a, None, cosine, g)
             row[q] = _qr_mac(a, None, upper, g)
         else:
-            if not retire_p:
+            if keep_p:
                 row[p] = _qr_mac(a, _qr_mac(a, None, cosine, g), lower, h, False)
-            row[q] = _qr_mac(a, _qr_mac(a, None, cosine_conj, h), upper, g)
+            if keep_q:
+                row[q] = _qr_mac(a, _qr_mac(a, None, cosine_conj, h), upper, g)
 
 
 def _jacobi_step(
@@ -1335,8 +1556,8 @@ def _jacobi_step(
     threshold,
     a,
     real,
-    *,
-    last_sweep,
+    keep_p,
+    keep_q,
     double_with_addition,
 ):
     """Apply one plane rotation, storing only the lower triangle of A."""
@@ -1348,47 +1569,36 @@ def _jacobi_step(
         re, im, delta, threshold, real, double_with_addition
     )
     _jacobi_shift(diagonal, p, q, t, r, real)
-    # Later rotations in this row still read the cleared (or skipped) pivot.
-    # Only the last q of the final sweep retires column p completely.
-    retire_p = last_sweep and q == len(matrix) - 1
-    if not retire_p:
+    # Retain skipped pivots whenever another rotation may still read them.
+    if q in keep_p:
         matrix[q][p] = a.from_components(
             Select(active, Constant(0), re),
             None if im is None else Select(active, Constant(0), im),
         )
 
-    # The last pair only needs the tangent for the diagonal update.
-    if not vectors and last_sweep and p == len(matrix) - 2:
+    # Every pair in the final round may need only the diagonal shift.
+    if not vectors and not keep_p and not keep_q:
         return
 
     rotation = _jacobi_rotation(pivot, t, safe_r, a, real)
     _jacobi_rotate_columns(vectors, p, q, rotation, a)
-    _jacobi_rotate_columns(matrix[q + 1 :], p, q, rotation, a)
     cosine, lower, upper = rotation
-
-    def rotate_p(g, h, sine=lower):
-        return _qr_mac(a, _qr_mac(a, None, cosine, g), sine, h, False)
-
-    def rotate_q(g, h, sine=upper):
-        return _qr_mac(a, _qr_mac(a, None, cosine, h), sine, g)
-
-    # Above p both entries are reflected, so the two sine signs swap.
-    # These columns are already finished on the final sweep.
-    if not last_sweep:
-        for k in range(p):
-            g, h = matrix[p][k], matrix[q][k]
-            matrix[p][k] = rotate_p(g, h, upper)
-            matrix[q][k] = rotate_q(g, h, lower)
-
-    # Between p and q only the cross terms need the opposite imaginary sign.
-    for k in range(p + 1, q):
-        g, h = matrix[k][p], matrix[q][k]
-        cross_g, cross_h = g, h
-        if a.data_type == "split":
-            cross_g, cross_h = g.negate_imaginary(), h.negate_imaginary()
-        if not retire_p:
-            matrix[k][p] = rotate_p(g, cross_h)
-        matrix[q][k] = rotate_q(cross_g, h, lower)
+    for k in range(len(matrix)):
+        if k in (p, q) or (k not in keep_p and k not in keep_q):
+            continue
+        # Work directly in packed storage. Reflecting both entries swaps
+        # the sine phases; reflecting just one conjugates the cross terms.
+        i, j = max(k, p), min(k, p)
+        u, v = max(k, q), min(k, q)
+        g, h = matrix[i][j], matrix[u][v]
+        sp = upper if k < p else lower
+        sq = lower if k < q else upper
+        if k in keep_p:
+            cross = a.conjugate(h) if p < k < q else h
+            matrix[i][j] = _qr_mac(a, _qr_mac(a, None, cosine, g), sp, cross, False)
+        if k in keep_q:
+            cross = a.conjugate(g) if p < k < q else g
+            matrix[u][v] = _qr_mac(a, _qr_mac(a, None, cosine, h), sq, cross)
 
 
 def _ldlt_decomposition(A, arithmetic, *, hermitian=True):
@@ -1671,6 +1881,55 @@ def _qr_decomposition(matrix, arithmetic, method):
     return R, QH
 
 
+def _householder_reflector(column, arithmetic):
+    """Return alpha, v, beta for H = I - beta v v^H with H x = alpha e_1."""
+    leading = _magnitude(column[0], arithmetic)
+    magnitude = arithmetic.from_components(
+        _column_norm(arithmetic, leading, column[1:])
+    )
+    leading = arithmetic.from_components(leading)
+    norm_inverse = arithmetic.reciprocal(
+        arithmetic.replace_zero(magnitude), real_valued=True
+    )
+    if arithmetic.data_type == "real":
+        alpha = -arithmetic.copy_sign(magnitude, column[0])
+    else:
+        # phase(a) = a / |a|, with phase(0) = 1. Choosing the
+        # opposite phase avoids cancellation in the leading entry.
+        safe_leading_norm, is_zero = _qr_safe_norm(arithmetic, leading)
+        leading_inverse = arithmetic.reciprocal(safe_leading_norm, real_valued=True)
+        phase = _qr_mac(arithmetic, is_zero, column[0], leading_inverse)
+        alpha = -_qr_mac(arithmetic, None, phase, magnitude)
+    # Scale before subtracting so neither the reflector nor its
+    # projection squares the input scale. A zero column gives v = 0.
+    vector = [_qr_mac(arithmetic, None, value, norm_inverse) for value in column]
+    vector[0] = _qr_mac(arithmetic, vector[0], alpha, norm_inverse, False)
+    # For v = (x - alpha e_1) / ||x||, v^H v / 2 = 1 + |x_0|/||x||.
+    beta = arithmetic.reciprocal(
+        _qr_mac(arithmetic, arithmetic.constant(1), leading, norm_inverse),
+        real_valued=True,
+    )
+    return alpha, vector, beta
+
+
+def _apply_reflector(target, k, columns, vector, beta, arithmetic):
+    """Left multiply a trailing group of rows by a Householder reflector."""
+    for j in columns:
+        projection = None
+        for offset, value in enumerate(vector):
+            projection = _qr_mac(
+                arithmetic,
+                projection,
+                arithmetic.conjugate(value),
+                target[k + offset][j],
+            )
+        scale = _qr_mac(arithmetic, None, beta, projection)
+        for offset, value in enumerate(vector):
+            target[k + offset][j] = _qr_mac(
+                arithmetic, target[k + offset][j], value, scale, False
+            )
+
+
 def _qr_factorization(matrix, arithmetic, method, *, form_q=True):
     """Return R, optional Q conjugate transpose, and implicit Q parameters."""
     N = len(matrix)
@@ -1684,56 +1943,14 @@ def _qr_factorization(matrix, arithmetic, method, *, form_q=True):
 
     if method == "householder":
         for k in range(N - 1):
-            leading = _magnitude(R[k][k], arithmetic)
-            magnitude = arithmetic.from_components(
-                _column_norm(arithmetic, leading, (R[i][k] for i in range(k + 1, N)))
-            )
-            leading = arithmetic.from_components(leading)
-            norm_inverse = arithmetic.reciprocal(
-                arithmetic.replace_zero(magnitude), real_valued=True
-            )
-            if arithmetic.data_type == "real":
-                alpha = -arithmetic.copy_sign(magnitude, R[k][k])
-            else:
-                # phase(a) = a / |a|, with phase(0) = 1. Choosing the
-                # opposite phase avoids cancellation in the leading entry.
-                safe_leading_norm, is_zero = _qr_safe_norm(arithmetic, leading)
-                leading_inverse = arithmetic.reciprocal(
-                    safe_leading_norm, real_valued=True
-                )
-                phase = _qr_mac(arithmetic, is_zero, R[k][k], leading_inverse)
-                alpha = -_qr_mac(arithmetic, None, phase, magnitude)
-            # Scale before subtracting so neither the reflector nor its
-            # projection squares the input scale. A zero column gives v = 0.
-            vector = [
-                _qr_mac(arithmetic, None, R[i][k], norm_inverse) for i in range(k, N)
-            ]
-            vector[0] = _qr_mac(arithmetic, vector[0], alpha, norm_inverse, False)
-            # For v = (x - alpha e_1) / ||x||, v^H v / 2 = 1 + |x_0|/||x||.
-            beta = arithmetic.reciprocal(
-                _qr_mac(arithmetic, arithmetic.constant(1), leading, norm_inverse),
-                real_valued=True,
+            alpha, vector, beta = _householder_reflector(
+                [R[i][k] for i in range(k, N)], arithmetic
             )
             if not form_q:
                 transformations.append((k, vector, beta))
-            targets = [(R, range(k + 1, N))]
+            _apply_reflector(R, k, range(k + 1, N), vector, beta, arithmetic)
             if form_q:
-                targets.append((QH, range(N)))
-            for target, columns in targets:
-                for j in columns:
-                    projection = None
-                    for offset, value in enumerate(vector):
-                        projection = _qr_mac(
-                            arithmetic,
-                            projection,
-                            arithmetic.conjugate(value),
-                            target[k + offset][j],
-                        )
-                    scale = _qr_mac(arithmetic, None, beta, projection)
-                    for offset, value in enumerate(vector):
-                        target[k + offset][j] = _qr_mac(
-                            arithmetic, target[k + offset][j], value, scale, False
-                        )
+                _apply_reflector(QH, k, range(N), vector, beta, arithmetic)
             R[k][k] = alpha
             for i in range(k + 1, N):
                 R[i][k] = arithmetic.constant(0)

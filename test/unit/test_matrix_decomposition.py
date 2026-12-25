@@ -1,5 +1,7 @@
 """Factor reconstruction, arithmetic choices, and decomposition interfaces."""
 
+from itertools import combinations
+
 import numpy as np
 import pytest
 
@@ -12,7 +14,9 @@ from b_asic.sfg_generators import (
     qr_decomposition,
     singular_value_decomposition,
     tridiagonal_eigenvalue_decomposition,
+    tridiagonalization,
 )
+from b_asic.sfg_generators.matrix_decomposition import _jacobi_rounds
 from b_asic.special_operations import Input, MemoryRead, MemoryWrite, Output
 
 
@@ -615,6 +619,131 @@ def test_tridiagonal_eigenpairs(n, data_type):
         assert all(port.signals for op in g.operations for port in op.outputs)
 
 
+@pytest.mark.parametrize("ordering", ["lexicographic", "round_robin", "systolic"])
+@pytest.mark.parametrize("n", [1, 2, 3, 4, 5, 8, 9])
+def test_jacobi_rounds(ordering, n):
+    rounds = list(_jacobi_rounds(n, ordering))
+    pairs = [pair for stage in rounds for pair in stage]
+    expected = list(combinations(range(n), 2))
+    assert sorted(pairs) == expected
+    for stage in rounds:
+        assert len({index for pair in stage for index in pair}) == 2 * len(stage)
+    if ordering == "lexicographic":
+        assert pairs == expected
+    elif ordering == "round_robin" and n > 1:
+        assert len(rounds) == n - 1 + n % 2
+        assert all(len(stage) == n // 2 for stage in rounds)
+    elif ordering == "systolic" and n > 2:
+        assert len(rounds) == n
+        slots = list(range(n))
+        for stage in rounds:
+            for p, q in stage:
+                i = slots.index(p)
+                assert slots[i + 1] == q
+                slots[i], slots[i + 1] = q, p
+        assert slots == list(reversed(range(n)))
+
+
+@pytest.mark.parametrize(
+    "generator", [eigenvalue_decomposition, singular_value_decomposition]
+)
+def test_parallel_jacobi_precedence(generator):
+    # Check that the generated graph actually exposes the independent pivots.
+    default = generator(6, sweeps=1)
+    depths = {
+        order: len(generator(6, sweeps=1, ordering=order).get_precedence_list())
+        for order in ("lexicographic", "round_robin", "systolic")
+    }
+    assert len(default.get_precedence_list()) == depths["lexicographic"]
+    assert depths["round_robin"] < depths["systolic"] < depths["lexicographic"]
+
+
+@pytest.mark.parametrize("ordering", ["round_robin", "systolic"])
+@pytest.mark.parametrize(
+    "method", ["jacobi_one_sided", "jacobi_one_sided_tracked", "jacobi_two_sided"]
+)
+@pytest.mark.parametrize(("n", "data_type"), [(5, "real"), (4, "split")])
+def test_parallel_jacobi(ordering, method, n, data_type):
+    split = data_type == "split"
+    kwargs = {
+        "ordering": ordering,
+        "method": method,
+        "data_type": data_type,
+        "pe": "mads",
+    }
+    rng = np.random.default_rng(42)
+    m = n if method == "jacobi_two_sided" else n + 1
+    matrix = rng.normal(size=(m, n))
+    if split:
+        matrix = matrix + 1j * rng.normal(size=(m, n))
+    hermitian = matrix.conj().T @ matrix + np.eye(n)
+    if method == "jacobi_two_sided":
+        hermitian -= 5 * np.eye(n)
+    packed = hermitian[np.tril_indices(n)].view(float)
+    evd = eigenvalue_decomposition(n, **kwargs)
+    result = np.asarray(evd.evaluate_outputs(packed))
+    d = result[:n]
+    v = result[n:].view(complex if split else float).reshape(n, n)
+    np.testing.assert_allclose(hermitian @ v, v * d, atol=1e-11)
+    np.testing.assert_allclose(v.conj().T @ v, np.eye(n), atol=1e-11)
+
+    svd = singular_value_decomposition(m, n, **kwargs)
+    sigma, u, v = _evaluate_svd(svd, matrix)
+    np.testing.assert_allclose((u * sigma) @ v.conj().T, matrix, atol=1e-11)
+    np.testing.assert_allclose(u.conj().T @ u, np.eye(n), atol=1e-11)
+    np.testing.assert_allclose(v.conj().T @ v, np.eye(n), atol=1e-11)
+    for graph, only, inputs, values in [
+        (evd, eigenvalue_decomposition(n, values_only=True, **kwargs), packed, d),
+        (
+            svd,
+            singular_value_decomposition(m, n, values_only=True, **kwargs),
+            matrix.ravel().view(float),
+            sigma,
+        ),
+    ]:
+        np.testing.assert_array_equal(only.evaluate_outputs(inputs), values)
+        for g in (graph, only):
+            assert all(port.signals for op in g.operations for port in op.outputs)
+
+
+@pytest.mark.parametrize("method", ["householder", "givens"])
+@pytest.mark.parametrize(
+    ("data_type", "pe"), [("real", None), ("split", "mads"), ("split", "addsub")]
+)
+@pytest.mark.parametrize("n", [1, 2, 5])
+def test_tridiagonalization(method, data_type, pe, n):
+    split = data_type == "split"
+    kwargs = {"method": method, "data_type": data_type, "pe": pe, "mem": True}
+    graph = tridiagonalization(n, **kwargs)
+    only = tridiagonalization(n, form_q=False, **kwargs)
+    width = 2 if split else 1
+    assert only.output_count == width * (2 * n - 1)
+    assert [(op.memory_name, op.address) for op in graph.output_operations] == [
+        (name, i)
+        for name, count in (("T", 2 * n - 1), ("Q", n * n))
+        for i in range(width * count)
+    ]
+    rng = np.random.default_rng(42)
+    a = rng.normal(size=(n, n))
+    if split:
+        a = a + 1j * rng.normal(size=(n, n))
+    for matrix in (a + a.conj().T, np.eye(n, dtype=a.dtype)):
+        inputs = matrix[np.tril_indices(n)].view(float)
+        result = np.asarray(graph.evaluate_outputs(inputs))
+        np.testing.assert_array_equal(
+            only.evaluate_outputs(inputs), result[: only.output_count]
+        )
+        result = result.view(complex if split else float)
+        d, lower = result[:n], result[n : 2 * n - 1]
+        q = result[2 * n - 1 :].reshape(n, n)
+        t = np.diag(d) + np.diag(lower, -1) + np.diag(lower.conj(), 1)
+        np.testing.assert_allclose(q @ t @ q.conj().T, matrix, atol=1e-12)
+        np.testing.assert_allclose(q.conj().T @ q, np.eye(n), atol=1e-12)
+    for g in (graph, only):
+        _assert_arithmetic(g, pe)
+        assert all(port.signals for op in g.operations for port in op.outputs)
+
+
 def test_tridiagonal_deflation():
     graph = tridiagonal_eigenvalue_decomposition(4, iterations=10)
     for diagonal, lower in [
@@ -696,6 +825,20 @@ def test_block_power_one_iteration(data_type):
         (singular_value_decomposition, {"eps_safe": np.inf}, "eps_safe"),
         (singular_value_decomposition, {"data_type": "complex"}, "data_type"),
         (eigenvalue_decomposition, {"method": "invalid"}, "method"),
+        (eigenvalue_decomposition, {"ordering": "invalid"}, "ordering"),
+        (singular_value_decomposition, {"ordering": "invalid"}, "ordering"),
+        (
+            eigenvalue_decomposition,
+            {"method": "block_power", "ordering": "systolic"},
+            "ordering",
+        ),
+        (
+            eigenvalue_decomposition,
+            {"method": "divide_and_conquer", "ordering": "round_robin"},
+            "ordering",
+        ),
+        (tridiagonalization, {"method": "invalid"}, "method"),
+        (tridiagonalization, {"data_type": "complex"}, "data_type"),
         (tridiagonal_eigenvalue_decomposition, {"iterations": True}, "iterations"),
         (tridiagonal_eigenvalue_decomposition, {"eps_safe": 0}, "eps_safe"),
         (

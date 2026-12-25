@@ -38,6 +38,7 @@ from .matrix_decomposition import (
     qr_decomposition,
     singular_value_decomposition,
     tridiagonal_eigenvalue_decomposition,
+    tridiagonalization,
 )
 from .matrix_inversion import (
     Leaf,
@@ -128,6 +129,7 @@ __all__ = [
     "triangular_matrix_inverse",
     "tridiagonal_eigenvalue_decomposition",
     "tridiagonal_matrix_inverse",
+    "tridiagonalization",
     "vandermonde_matrix_inverse",
     "walsh_hadamard_transform",
     "wdf_allpass",

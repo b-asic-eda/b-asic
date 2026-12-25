@@ -31,6 +31,9 @@ see :ref:`svd-evd-methods` for the available methods and their assumptions.
    * - :func:`tridiagonal_eigenvalue_decomposition`
      - Solve a symmetric or Hermitian tridiagonal eigenproblem directly
        from its diagonal and subdiagonal.
+   * - :func:`tridiagonalization`
+     - Reduce a symmetric or Hermitian matrix to tridiagonal form, optionally
+       returning the orthogonal or unitary transformation.
 
 API reference
 =============
@@ -46,6 +49,8 @@ API reference
 .. autofunction:: eigenvalue_decomposition
 
 .. autofunction:: tridiagonal_eigenvalue_decomposition
+
+.. autofunction:: tridiagonalization
 
 .. _svd-evd-methods:
 
@@ -138,8 +143,70 @@ generator subtracts ``shift`` from each final Rayleigh quotient. Use the
 smallest shift that gives a comfortably positive-definite input, since a
 large shift makes the eigenvalue ratios closer to one.
 
+Parallel cyclic Jacobi
+----------------------
+
+The ``ordering`` keyword controls the pivot sequence for all one- and
+two-sided Jacobi EVD and SVD methods. Every sweep visits each pair of
+columns once. The default ``"lexicographic"`` visits (0, 1), (0, 2), and
+so on before moving to (1, 2). Two alternative orderings expose rounds
+of disjoint pivots:
+
+* ``"round_robin"`` fixes one index and circulates the others. For even
+  :math:`n` it takes :math:`n-1` rounds, each with :math:`n/2` pairs.
+  For odd :math:`n` it takes :math:`n` rounds with one idle column per round.
+* ``"systolic"`` alternately pairs neighboring slots starting at slot 0 or 1,
+  exchanging each pair after its rotation. The line reverses in :math:`n`
+  rounds. Empty rounds are omitted. Exchanges are wiring permutations,
+  not extra arithmetic or a requirement on physical PE placement.
+
+For four columns the schedules are:
+
+.. code-block:: text
+
+   round_robin: (0,3) (1,2) | (0,2) (1,3) | (0,1) (2,3)
+   systolic:    (0,1) (2,3) | (0,3)       | (1,3) (0,2) | (1,2)
+
+One-sided rotations in each round operate on independent columns.
+Two-sided rotations have independent pivot blocks, but the off-diagonal
+blocks connecting two pairs need both transformations. Round counts are
+not clock cycles. Changing the ordering can change convergence at a fixed
+sweep count and the order of the output values.
+
+.. code-block:: python
+
+   from b_asic.sfg_generators import (
+       eigenvalue_decomposition,
+       singular_value_decomposition,
+   )
+
+   evd = eigenvalue_decomposition(4, ordering="round_robin")
+   svd = singular_value_decomposition(6, 4, ordering="systolic")
+
 Tridiagonal divide and conquer
 ------------------------------
+
+For a dense input, :func:`tridiagonalization` computes :math:`A = Q T Q^H`
+using Householder reflectors (default) or Givens rotations. Its first
+:math:`2n-1` entries describe T; Q follows in row-major order. Split mode
+interleaves real and imaginary signals for every entry. With ``form_q=False``
+the entire output can be passed directly to the tridiagonal solver:
+
+.. code-block:: python
+
+   from b_asic.sfg_generators import (
+       tridiagonal_eigenvalue_decomposition,
+       tridiagonalization,
+   )
+
+   reduce_a = tridiagonalization(3, form_q=False)
+   solve_t = tridiagonal_eigenvalue_decomposition(3, values_only=True)
+   packed_a = [4, 1, 3, 2, -1, 2]
+   values = solve_t.evaluate_outputs(reduce_a.evaluate_outputs(packed_a))
+
+To recover eigenvectors of A, retain Q and multiply it by the eigenvector
+matrix of T. The dense ``method="divide_and_conquer"`` path does this
+implicitly using the stored Givens rotations.
 
 If the matrix is already tridiagonal, skip the dense reduction by using
 :func:`tridiagonal_eigenvalue_decomposition`. Supply the main diagonal
@@ -154,7 +221,7 @@ first, then the lower off-diagonal, as in the symmetric case of
    # Main diagonal [2, 2, 2], subdiagonal [-1, -1].
    values = graph.evaluate_outputs([2, 2, 2, -1, -1])
 
-Both entry points use the
+Both the dense and tridiagonal eigensolvers use the
 `Dongarra–Sorensen algorithm <https://doi.org/10.1137/0908018>`_.
 Each split removes one coupling, modifying the two adjacent diagonal
 entries. Each merge restores that coupling as a rank-one update in the
