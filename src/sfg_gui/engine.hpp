@@ -72,9 +72,18 @@ std::pair<Path, bool> signal_route(Point start, Point end, Point source_directio
 								   double fraction, double grid);
 
 std::vector<bool> feedback(const Graph& graph, const std::vector<bool>& delays);
-std::vector<bool> vertical_feedback(const Graph& graph, const std::vector<bool>& delays);
+// Each component is identified by its entry node if it forms a vertical stack.
+std::vector<bool> vertical_feedback(const Graph& graph, const std::vector<bool>& delays, std::vector<std::size_t>* sections = nullptr);
+struct FeedbackRow {
+	std::size_t node;
+	double offset;
+	std::pair<int, bool> orientation;
+};
+using FeedbackStacks = std::map<std::size_t, std::vector<FeedbackRow>>;
+FeedbackStacks nested_feedback(const Graph& graph, const std::vector<bool>& heads, const std::vector<bool>& delays,
+							   const std::vector<double>& offsets);
 std::vector<Point> place(const Graph& graph, const std::vector<Point>& sizes, const std::vector<bool>& delays, double spacing, double grid,
-						 const std::vector<bool>& vertical = {});
+						 const std::vector<bool>& vertical = {}, const FeedbackStacks& stacks = {});
 std::vector<std::pair<int, bool>> orient(const Graph& graph, const std::vector<Point>& positions, const std::vector<Point>& sizes,
 										 const std::vector<bool>& delays, double spacing);
 

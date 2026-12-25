@@ -83,6 +83,25 @@ struct Block {
 	Point size{0, 0};
 	double axis = 0;
 };
+// In a nested two-port section the delayed wave travels down one side,
+// leaving the opposite side clear for a straight connection back up.
+Block pack_nested(const std::vector<FeedbackRow>& rows, const std::vector<Point>& sizes, double spacing) {
+	Block block;
+	double left = 0, right = 0, y = 0;
+	for (const auto& row : rows) {
+		auto n = row.node;
+		double x = row.offset - sizes[n][0] / 2;
+		block.positions[n] = {x, y};
+		left = std::min(left, x);
+		right = std::max(right, x + sizes[n][0]);
+		y += sizes[n][1] + 2 * spacing;
+	}
+	for (auto& item : block.positions)
+		item.second[0] -= left;
+	block.size = {right - left, y - 2 * spacing};
+	block.axis = sizes[rows.front().node][1] / 2;
+	return block;
+}
 // A return-to-entry section has its external waves at one head. Grow such a
 // section down the page, with delays in a parallel return lane on the right.
 Block stack_feedback(const Graph& g, const std::vector<Index>& members, const std::vector<Point>& sizes, const std::vector<bool>& delays,
@@ -348,10 +367,12 @@ std::vector<bool> feedback(const Graph& g, const std::vector<bool>& delays) {
 	}
 	return result;
 }
-std::vector<bool> vertical_feedback(const Graph& g, const std::vector<bool>& delays) {
+std::vector<bool> vertical_feedback(const Graph& g, const std::vector<bool>& delays, std::vector<Index>* sections) {
 	if (delays.size() != g.next.size())
 		throw std::invalid_argument("Delay flags must match graph size");
 	std::vector<bool> result(g.next.size());
+	if (sections)
+		sections->resize(g.next.size());
 	for (const auto& members : components(g)) {
 		std::set<Index> inside(members.begin(), members.end()), entries, exits;
 		Index forward = 0;
@@ -366,13 +387,63 @@ std::vector<bool> vertical_feedback(const Graph& g, const std::vector<bool>& del
 				if (!inside.count(m))
 					exits.insert(n);
 		}
-		if (has_delay && forward > 1 && entries.size() == 1 && entries == exits && !delays[*entries.begin()])
-			result[*entries.begin()] = true;
+		auto section = members.front();
+		if (has_delay && forward > 1 && entries.size() == 1 && entries == exits && !delays[*entries.begin()]) {
+			section = *entries.begin();
+			result[section] = true;
+		}
+		if (sections)
+			for (auto n : members)
+				(*sections)[n] = section;
 	}
 	return result;
 }
+FeedbackStacks nested_feedback(const Graph& g, const std::vector<bool>& heads, const std::vector<bool>& delays,
+							   const std::vector<double>& offsets) {
+	FeedbackStacks stacks;
+	for (const auto& group : components(g)) {
+		auto head = std::find_if(group.begin(), group.end(), [&](auto n) { return heads[n]; });
+		if (head == group.end() && std::count_if(group.begin(), group.end(), [&](auto n) { return !delays[n]; }) == 1)
+			head = std::find_if(group.begin(), group.end(), [&](auto n) { return offsets[n] > 0; });
+		if (head == group.end())
+			continue;
+		// Follow the delayed wave, checking the direct reverse edge at each
+		// step. Simplified zero-coefficient sections can leave delays in series.
+		std::set<Index> remaining(group.begin(), group.end());
+		std::vector<FeedbackRow> rows;
+		Index n = *head;
+		bool mirrored = false;
+		while (remaining.erase(n) && offsets[n] > 0) {
+			// Mirror alternate pairs so the two waves never exchange sides.
+			rows.push_back({n, 0, mirrored ? std::pair{270, true} : std::pair{90, false}});
+			auto delay = std::find_if(g.next[n].begin(), g.next[n].end(), [&](auto m) { return remaining.count(m) && delays[m]; });
+			if (delay == g.next[n].end())
+				break;
+			auto next = *delay;
+			while (delays[next] && remaining.erase(next) && g.previous[next].size() == 1 && g.next[next].size() == 1) {
+				rows.push_back({next, mirrored ? -offsets[n] : offsets[n], {90, false}});
+				next = g.next[next].front();
+			}
+			if (next == n) {
+				if (remaining.empty()) {
+					// The last delay bridges the bottom pair horizontally.
+					rows.back().offset = 0;
+					rows.back().orientation = {0, !mirrored};
+					stacks[*head] = std::move(rows);
+				}
+				break;
+			}
+			if (delays[next] || g.next[next].size() != 2 || g.previous[next].size() != 2 ||
+				std::find(g.next[next].begin(), g.next[next].end(), n) == g.next[next].end())
+				break;
+			n = next;
+			mirrored = !mirrored;
+		}
+	}
+	return stacks;
+}
 std::vector<Point> place(const Graph& g, const std::vector<Point>& sizes, const std::vector<bool>& delays, double spacing, double grid,
-						 const std::vector<bool>& vertical) {
+						 const std::vector<bool>& vertical, const FeedbackStacks& stacks) {
 	Index count = g.next.size();
 	if (sizes.size() != count || delays.size() != count)
 		throw std::invalid_argument("Node sizes and delay flags must match graph size");
@@ -396,8 +467,13 @@ std::vector<Point> place(const Graph& g, const std::vector<Point>& sizes, const 
 	Graph dag(nc, edges);
 	auto order = topological(dag, std::vector<bool>(nc, true));
 	std::vector<Block> blocks;
-	for (const auto& members : groups)
-		blocks.push_back(pack(g, members, sizes, delays, spacing, stacked));
+	for (const auto& members : groups) {
+		auto head = std::find_if(members.begin(), members.end(), [&](auto n) { return stacks.count(n); });
+		if (head != members.end())
+			blocks.push_back(pack_nested(stacks.at(*head), sizes, spacing));
+		else
+			blocks.push_back(pack(g, members, sizes, delays, spacing, stacked));
+	}
 	std::vector<Index> ranks(nc), indices(nc);
 	for (Index i = 0; i < order.size(); ++i) {
 		auto n = order[i];
