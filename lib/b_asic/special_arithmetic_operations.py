@@ -1,27 +1,36 @@
 """Arithmetic operations that combine several functions on one processing element."""
 
+import math
 import operator
 from collections.abc import Sequence
 from enum import StrEnum
+from numbers import Real
 from typing import TYPE_CHECKING, Literal, Self
 
 import apytypes as apy
 from numpy import abs as np_abs
 from numpy import complexfloating
 
+from b_asic.comparison_operations import GreaterThan, GreaterThanOrEqual, Select
 from b_asic.core_operations import (
     Absolute,
     Addition,
     AddSub,
+    Constant,
+    CopySign,
+    Division,
+    Hypot,
     Max,
     Min,
     Negation,
+    Reciprocal,
     Subtraction,
+    _lean_literal,
     _RealValuedOperation,
     _ScaledBinaryOperation,
     _simplify_add_sub,
 )
-from b_asic.operation import _ComplexPair
+from b_asic.operation import AbstractOperation, _ComplexPair
 from b_asic.port import SignalSourceProvider
 from b_asic.signal_type import SignalType
 from b_asic.types import Name, Num, TypeName
@@ -30,7 +39,282 @@ if TYPE_CHECKING:
     from b_asic.sfg import SFG
     from b_asic.utility_operations import Sink
 
-__all__ = ["AbsNeg", "AbsNegMode", "AddSubMinMax", "AddSubMinMaxMode"]
+__all__ = [
+    "AbsNeg",
+    "AbsNegMode",
+    "AddSubMinMax",
+    "AddSubMinMaxMode",
+    "JacobiParameters",
+    "JacobiPivot",
+]
+
+
+def _validate_threshold(value: float, name: str) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, Real)
+        or not math.isfinite(value)
+        or value < 0
+    ):
+        raise ValueError(f"{name} must be a nonnegative finite real number")
+    return float(value)
+
+
+class JacobiPivot(AbstractOperation):
+    r"""
+    Split a real pivot into its retained value and active magnitude.
+
+    .. math::
+
+        (y_0, y_1) = \begin{cases}
+            (x, 0), & |x| < \tau, \\
+            (0, |x|), & |x| \geq \tau.
+        \end{cases}
+
+    The nonnegative threshold :math:`\tau` is an operation parameter, not
+    a signal input. By default, below the threshold the first output passes the original
+    input through unchanged. At or above the threshold the second output
+    passes its magnitude to :class:`JacobiParameters`. For example, with
+    a threshold of 0.5, inputs -0.2 and -0.7 produce (-0.2, 0) and (0, 0.7),
+    respectively.
+
+    With ``retain_small_pivots=False`` the first output is always zero; the
+    second output is unchanged. With a zero threshold the outputs are
+    :math:`(0, |x|)` without a comparison.
+
+    Parameters
+    ----------
+    in0 : SignalSourceProvider, optional
+        Real input signal.
+    name : Name, optional
+        Operation name.
+    latency : int, optional
+        Operation latency.
+    latency_offsets : dict[str, int], optional
+        Independent port latency offsets.
+    execution_time : int, optional
+        Time before the operation can be reused.
+    threshold : float, default: 0
+        Finite, nonnegative magnitude threshold.
+    retain_small_pivots : bool, default: True
+        Pass skipped pivots to the first output instead of discarding them.
+    """
+
+    def __init__(
+        self,
+        in0: SignalSourceProvider | None = None,
+        name: Name = Name(""),
+        latency: int | None = None,
+        latency_offsets: dict[str, int] | None = None,
+        execution_time: int | None = None,
+        *,
+        threshold: float = 0.0,
+        retain_small_pivots: bool = True,
+    ) -> None:
+        """Construct a one-input, two-output magnitude threshold operation."""
+        super().__init__(
+            input_count=1,
+            output_count=2,
+            name=name,
+            input_sources=[in0],
+            latency=latency,
+            latency_offsets=latency_offsets,
+            execution_time=execution_time,
+        )
+        self.threshold = threshold
+        self.retain_small_pivots = retain_small_pivots
+
+    @classmethod
+    def type_name(cls) -> TypeName:
+        return TypeName("jacobipivot")
+
+    @property
+    def threshold(self) -> float:
+        """Minimum magnitude passed to the second output."""
+        return self.param("threshold")
+
+    @threshold.setter
+    def threshold(self, value: float) -> None:
+        self.set_param("threshold", _validate_threshold(value, "threshold"))
+
+    @property
+    def retain_small_pivots(self) -> bool:
+        """Whether the first output passes through skipped pivots."""
+        return self.param("retain_small_pivots")
+
+    @retain_small_pivots.setter
+    def retain_small_pivots(self, value: bool) -> None:
+        if not isinstance(value, bool):
+            raise TypeError("retain_small_pivots must be a bool")
+        self.set_param("retain_small_pivots", value)
+
+    @property
+    def is_linear(self) -> bool:
+        return False
+
+    def evaluate(self, x, data_type=None):
+        if isinstance(x, SignalSourceProvider):
+            magnitude = Absolute(x, real_valued=True)
+            if self.threshold == 0:
+                return Constant(0), magnitude
+            active = GreaterThanOrEqual(magnitude, Constant(self.threshold))
+            zero = Constant(0)
+            retained = Select(active, zero, x) if self.retain_small_pivots else zero
+            return retained, Select(active, magnitude, zero)
+        if x.imag != 0:
+            raise ValueError("JacobiPivot does not support complex inputs")
+        x = x.real
+        magnitude = abs(x)
+        if self.threshold == 0 or magnitude >= self.threshold:
+            return 0, magnitude
+        return (x if self.retain_small_pivots else 0), 0
+
+    def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
+        if self.threshold == 0:
+            return "(0 : Real)" if output_index == 0 else f"(abs {inputs[0]})"
+        if output_index == 0 and not self.retain_small_pivots:
+            return "(0 : Real)"
+        (x,) = inputs
+        active = f"(abs {x}) ≥ {_lean_literal(self.threshold)}"
+        yes, no = ("0", x) if output_index == 0 else (f"(abs {x})", "0")
+        return f"(if {active} then {yes} else {no})"
+
+    def _complex_to_real(
+        self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
+    ) -> Sequence[_ComplexPair]:
+        from b_asic.complex_conversion import _real_valued  # noqa: PLC0415
+
+        return _real_valued(self, inputs, sinks)
+
+
+class JacobiParameters(AbstractOperation):
+    r"""
+    Compute a real Jacobi rotation and diagonal shift from two real inputs.
+
+    For a symmetric or Hermitian pivot block, supply the diagonal difference
+    :math:`\delta = a_{qq} - a_{pp}` and the magnitude :math:`r = |a_{qp}|`.
+    Outputs in port order are :math:`c, s, \sigma`, where
+
+    .. math::
+
+        t = \frac{\operatorname{copysign}(2r, \delta)}
+                 {|\delta| + \operatorname{hypot}(\delta, 2r)}, \qquad
+        c = \frac{1}{\sqrt{1+t^2}}, \qquad s = tc, \qquad \sigma = tr.
+
+    Subtract the shift from the first diagonal and add it to the second.
+    Apply the sign or complex phase of the lower pivot to the sine only.
+    For a zero or subthreshold magnitude return (1, 0, 0). At equal
+    diagonals the sign of delta, including signed zero, breaks the tie.
+
+    Parameters
+    ----------
+    in0, in1 : SignalSourceProvider, optional
+        Diagonal difference and nonnegative pivot magnitude.
+    name : Name, optional
+        Operation name.
+    latency : int, optional
+        Operation latency.
+    latency_offsets : dict[str, int], optional
+        Independent port offsets, e.g. for an earlier shift on ``out2``.
+    execution_time : int, optional
+        Time before the operation can be reused.
+    eps_safe : float, default: 0
+        Nonnegative absolute threshold. Zero skips only zero pivots.
+    """
+
+    def __init__(
+        self,
+        in0: SignalSourceProvider | None = None,
+        in1: SignalSourceProvider | None = None,
+        name: Name = Name(""),
+        latency: int | None = None,
+        latency_offsets: dict[str, int] | None = None,
+        execution_time: int | None = None,
+        *,
+        eps_safe: float = 0.0,
+    ) -> None:
+        """Construct a two-input, three-output Jacobi parameter operation."""
+        super().__init__(
+            input_count=2,
+            output_count=3,
+            name=name,
+            input_sources=[in0, in1],
+            latency=latency,
+            latency_offsets=latency_offsets,
+            execution_time=execution_time,
+        )
+        self.eps_safe = eps_safe
+
+    @classmethod
+    def type_name(cls) -> TypeName:
+        return TypeName("jacobiparams")
+
+    @property
+    def eps_safe(self) -> float:
+        """Absolute pivot threshold."""
+        return self.param("eps_safe")
+
+    @eps_safe.setter
+    def eps_safe(self, value: float) -> None:
+        self.set_param("eps_safe", _validate_threshold(value, "eps_safe"))
+
+    @property
+    def is_linear(self) -> bool:
+        return False
+
+    def evaluate(self, delta, r, data_type=None):
+        if isinstance(delta, SignalSourceProvider):
+            return self._expand_parameters(delta, r)
+        complex_types = (complex, complexfloating, apy.APyCFixed, apy.APyCFloat)
+        # FastSimulation passes real samples through its complex callback ABI.
+        if any(isinstance(x, complex_types) and x.imag != 0 for x in (delta, r)):
+            raise ValueError("JacobiParameters does not support complex inputs")
+        delta, r = float(delta.real), float(r.real)
+        if r < 0:
+            raise ValueError("JacobiParameters requires a nonnegative magnitude")
+        if r == 0 or r < self.eps_safe:
+            return 1.0, 0.0, 0.0
+        # Normalize before doubling or adding so even near-limit inputs fit.
+        scale = max(abs(delta), r)
+        d, twice_r = abs(delta) / scale, 2 * (r / scale)
+        t = math.copysign(twice_r, delta) / (d + math.hypot(d, twice_r))
+        c = 1 / math.hypot(1, t)
+        return c, t * c, t * r
+
+    def _expand_parameters(self, delta, r):
+        """Expose the arithmetic for to_sfg() and selective graph expansion."""
+        active = (
+            GreaterThanOrEqual(r, Constant(self.eps_safe))
+            if self.eps_safe
+            else GreaterThan(r, Constant(0))
+        )
+        # Select evaluates both branches. Keep both divisors nonzero at (0, 0).
+        safe = Select(active, r, Constant(1))
+        magnitude = Absolute(delta, real_valued=True)
+        scale = Max(magnitude, safe)
+        d = Division(magnitude, scale, real_valued=True)
+        twice_r = 2 * Division(safe, scale, real_valued=True)
+        ratio = Division(
+            CopySign(twice_r, delta), d + Hypot(d, twice_r), real_valued=True
+        )
+        t = Select(active, ratio, Constant(0))
+        c = Reciprocal(Hypot(Constant(1), t), real_valued=True)
+        return c, t * c, t * r
+
+    def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
+        delta, r = inputs
+        signed = f"(if {delta} < (0 : Real) then -(2 * {r}) else 2 * {r})"
+        denom = f"(abs {delta} + Real.sqrt ({delta} ^ 2 + (2 * {r}) ^ 2))"
+        t = f"(if {r} < {_lean_literal(self.eps_safe)} then 0 else {signed} / {denom})"
+        c = f"(1 / Real.sqrt (1 + {t} ^ 2))"
+        return (c, f"({t} * {c})", f"({t} * {r})")[output_index]
+
+    def _complex_to_real(
+        self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
+    ) -> Sequence[_ComplexPair]:
+        from b_asic.complex_conversion import _real_valued  # noqa: PLC0415
+
+        return _real_valued(self, inputs, sinks)
 
 
 class AbsNegMode(StrEnum):

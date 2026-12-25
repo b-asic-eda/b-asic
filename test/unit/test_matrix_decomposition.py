@@ -17,6 +17,7 @@ from b_asic.sfg_generators import (
     tridiagonalization,
 )
 from b_asic.sfg_generators.matrix_decomposition import _jacobi_rounds
+from b_asic.special_arithmetic_operations import JacobiParameters, JacobiPivot
 from b_asic.special_operations import Input, MemoryRead, MemoryWrite, Output
 
 
@@ -274,15 +275,23 @@ def test_jacobi_first_rotation_uses_coefficients_directly(data_type, products, p
 
 
 @pytest.mark.parametrize("data_type", ["real", "split"])
-@pytest.mark.parametrize("first_pivot", [-2, 0.125])
-def test_jacobi_single_sweep(data_type, first_pivot):
+@pytest.mark.parametrize(
+    ("first_pivot", "imag"), [(-2, 0), (0.125, 0), (-0.125, 0.125)]
+)
+@pytest.mark.parametrize("use_pivot", [False, True])
+def test_jacobi_single_sweep(data_type, first_pivot, imag, use_pivot):
     # The (0,2) rotation must use the updated (1,0) from the first rotation,
     # including when that rotation was skipped rather than zeroing the pivot.
-    kwargs = {"sweeps": 1, "eps_safe": 0.25, "data_type": data_type}
+    kwargs = {
+        "sweeps": 1,
+        "eps_safe": 0.25,
+        "data_type": data_type,
+        "use_jacobi_pivot": use_pivot,
+    }
     graph = eigenvalue_decomposition(3, **kwargs)
     matrix = np.array([[1, first_pivot, -3], [first_pivot, 4, 2], [-3, 2, 5]], float)
     if data_type == "split":
-        matrix = matrix + 1j * np.array([[0, 0, 2], [0, 0, -1], [-2, 1, 0]])
+        matrix = matrix + 1j * np.array([[0, imag, 2], [-imag, 0, -1], [-2, 1, 0]])
     inputs = matrix[np.tril_indices(3)]
     if data_type == "split":
         inputs = np.column_stack((inputs.real, inputs.imag)).ravel()
@@ -297,6 +306,102 @@ def test_jacobi_single_sweep(data_type, first_pivot):
     np.testing.assert_array_equal(values.evaluate_outputs(inputs), result[:3])
     assert abs(rotated[1, 2]) < 1e-12
     assert abs(rotated[0, 1]) > 1e-3
+
+
+@pytest.mark.parametrize(
+    "generator", [eigenvalue_decomposition, singular_value_decomposition]
+)
+@pytest.mark.parametrize("data_type", ["real", "split"])
+@pytest.mark.parametrize("use_pivot", [False, True])
+@pytest.mark.parametrize("fused", [False, True])
+def test_discard_small_pivots(generator, data_type, use_pivot, fused):
+    # The first pivot is skipped; the remaining two are active. Dropping
+    # that pivot should match starting with the corresponding entries zero.
+    matrix = np.array([[1, -0.125, -3], [-0.125, 4, 2], [-3, 2, 5]], float)
+    if data_type == "split":
+        matrix = matrix + 1j * np.array([[0, 0.1, 2], [-0.1, 0, -1], [-2, 1, 0]])
+
+    def samples():
+        if generator is eigenvalue_decomposition:
+            return matrix[np.tril_indices(3)].view(float)
+        return matrix.ravel().view(float)
+
+    kwargs = {
+        "method": "jacobi_two_sided",
+        "sweeps": 1,
+        "eps_safe": 0.25,
+        "data_type": data_type,
+        "use_jacobi_pivot": use_pivot,
+        "use_jacobi_parameters": fused,
+    }
+    original = generator(3, **kwargs)
+    graph = generator(3, retain_small_pivots=False, **kwargs)
+    assert len(graph.operations) < len(original.operations)
+    assert all(port.signals for op in graph.operations for port in op.outputs)
+    if use_pivot:
+        pivots = graph.find_by_type(JacobiPivot)
+        assert pivots
+        assert all(not pivot.retain_small_pivots for pivot in pivots)
+    result = graph.evaluate_outputs(samples())
+    assert not np.allclose(result, original.evaluate_outputs(samples()))
+    matrix[0, 1] = matrix[1, 0] = 0
+    np.testing.assert_allclose(result, original.evaluate_outputs(samples()), atol=1e-12)
+
+
+@pytest.mark.parametrize("data_type", ["real", "split"])
+@pytest.mark.parametrize("use_pivot", [False, True])
+@pytest.mark.parametrize("fused", [False, True])
+def test_unconditional_jacobi_pivot(data_type, use_pivot, fused):
+    kwargs = {
+        "sweeps": 1,
+        "eps_safe": 0.5,
+        "data_type": data_type,
+        "use_jacobi_pivot": use_pivot,
+        "use_jacobi_parameters": fused,
+    }
+    graph = eigenvalue_decomposition(2, check_pivot_threshold=False, **kwargs)
+    if use_pivot:
+        assert [op.threshold for op in graph.find_by_type(JacobiPivot)] == [0]
+        graph = graph.expand(JacobiPivot)
+    assert not graph.find_by_type(Select)
+    for magnitude in (0, 1e-310, 0.125):
+        data = (
+            [2, -magnitude, 2] if data_type == "real" else [2, 0, 0, -magnitude, 2, 0]
+        )
+        result = graph.evaluate_outputs(data)
+        assert np.isfinite(result).all()
+        np.testing.assert_allclose(result[:2], [2 - magnitude, 2 + magnitude])
+        assert result[2] == pytest.approx(1 if not magnitude else 2**-0.5)
+
+
+@pytest.mark.parametrize("method", ["jacobi_one_sided", "jacobi_two_sided"])
+@pytest.mark.parametrize("data_type", ["real", "split"])
+@pytest.mark.parametrize("use_pivot", [False, True])
+def test_svd_without_pivot_cutoff(method, data_type, use_pivot):
+    kwargs = {
+        "method": method,
+        "sweeps": 1,
+        "data_type": data_type,
+        "use_jacobi_pivot": use_pivot,
+        "check_pivot_threshold": False,
+        "eps_safe": 0.5,
+    }
+    graph = singular_value_decomposition(2, **kwargs)
+    matrix = np.array([[1.0, 0.125], [0, 1]])
+    if data_type == "split":
+        matrix = matrix.astype(complex)
+        matrix[0, 1] *= 1j
+    result = graph.evaluate_outputs(matrix.ravel().view(float))
+    np.testing.assert_allclose(
+        sorted(result[:2]), sorted(np.linalg.svd(matrix, compute_uv=False))
+    )
+    assert np.isfinite(graph.evaluate_outputs(np.zeros(graph.input_count))).all()
+    if method == "jacobi_one_sided":
+        # Bypassing the pivot test must not change the U normalization guard.
+        matrix[:] = np.diag([0.25, 1.0])
+        result = graph.evaluate_outputs(matrix.ravel().view(float))
+        u = np.asarray(result[2:]).view(matrix.dtype)[:4].reshape(2, 2)
+        np.testing.assert_array_equal(u[:, 0], [0, 0])
 
 
 @pytest.mark.parametrize("data_type", ["real", "split"])
@@ -744,6 +849,119 @@ def test_tridiagonalization(method, data_type, pe, n):
         assert all(port.signals for op in g.operations for port in op.outputs)
 
 
+@pytest.mark.parametrize(
+    "generator", [eigenvalue_decomposition, singular_value_decomposition]
+)
+@pytest.mark.parametrize(
+    "method", ["jacobi_one_sided", "jacobi_one_sided_tracked", "jacobi_two_sided"]
+)
+@pytest.mark.parametrize(
+    ("data_type", "values_only"), [("real", True), ("split", False)]
+)
+def test_fused_jacobi(generator, method, data_type, values_only):
+    kwargs = {
+        "method": method,
+        "ordering": "round_robin",
+        "data_type": data_type,
+        "values_only": values_only,
+        "pe": "mads",
+        "eps_safe": 0.25,
+        "sweeps": 1,
+    }
+    original = generator(3, **kwargs)
+    graph = generator(3, use_jacobi_parameters=True, **kwargs)
+    assert not original.find_by_type(JacobiParameters)
+    two_angles = (
+        generator is singular_value_decomposition
+        and method == "jacobi_two_sided"
+        and data_type == "real"
+    )
+    assert len(graph.find_by_type(JacobiParameters)) == (6 if two_angles else 3)
+    assert all(port.signals for op in graph.operations for port in op.outputs)
+    assert "mul" not in graph.operation_counter()
+    rng = np.random.default_rng(42)
+    for data in (np.zeros(graph.input_count), rng.normal(size=graph.input_count)):
+        np.testing.assert_allclose(
+            graph.evaluate_outputs(data), original.evaluate_outputs(data), atol=1e-12
+        )
+
+
+@pytest.mark.parametrize(
+    "generator", [eigenvalue_decomposition, singular_value_decomposition]
+)
+@pytest.mark.parametrize(
+    "method", ["jacobi_one_sided", "jacobi_one_sided_tracked", "jacobi_two_sided"]
+)
+@pytest.mark.parametrize("data_type", ["real", "split"])
+@pytest.mark.parametrize("fused", [False, True])
+def test_jacobi_pivot_graph(generator, method, data_type, fused):
+    kwargs = {
+        "method": method,
+        "data_type": data_type,
+        "use_jacobi_parameters": fused,
+        "eps_safe": 0.5,
+        "sweeps": 1,
+        "ordering": "systolic",
+        "pe": "addsub",
+    }
+    original = generator(3, **kwargs)
+    graph = generator(3, use_jacobi_pivot=True, **kwargs)
+    assert not original.find_by_type(JacobiPivot)
+    pivots = graph.find_by_type(JacobiPivot)
+    assert len(pivots) >= 3
+    assert sum(op.threshold == 0.5 for op in pivots) == (
+        6
+        if generator is singular_value_decomposition and method == "jacobi_two_sided"
+        else 3
+    )
+    assert all(port.signals for op in graph.operations for port in op.outputs)
+    rng = np.random.default_rng(42)
+    for data in (np.zeros(graph.input_count), rng.normal(size=graph.input_count)):
+        np.testing.assert_allclose(
+            graph.evaluate_outputs(data), original.evaluate_outputs(data), atol=1e-12
+        )
+
+
+@pytest.mark.parametrize("data_type", ["real", "split"])
+@pytest.mark.parametrize("use_pivot", [False, True])
+def test_fused_jacobi_pivot_guard(data_type, use_pivot):
+    kwargs = {"use_jacobi_parameters": True, "data_type": data_type, "eps_safe": 0.5}
+    graph = eigenvalue_decomposition(2, sweeps=1, use_jacobi_pivot=use_pivot, **kwargs)
+    for magnitude in [0, 0.25, 0.5]:
+        inputs = (
+            [2, 0, 0, -magnitude, 2, 0] if data_type == "split" else [2, -magnitude, 2]
+        )
+        result = graph.evaluate_outputs(inputs)
+        np.testing.assert_allclose(
+            result[:2], [2, 2] if magnitude < 0.5 else [1.5, 2.5]
+        )
+        np.testing.assert_allclose(
+            graph.expand(JacobiParameters).evaluate_outputs(inputs), result
+        )
+
+
+@pytest.mark.parametrize("dense", [False, True])
+@pytest.mark.parametrize("use_pivot", [False, True])
+def test_fused_divide_and_conquer_leaves(dense, use_pivot):
+    kwargs = {
+        "use_jacobi_parameters": True,
+        "values_only": True,
+        "use_jacobi_pivot": use_pivot,
+    }
+    graph = (
+        eigenvalue_decomposition(2, method="divide_and_conquer", **kwargs)
+        if dense
+        else tridiagonal_eigenvalue_decomposition(2, **kwargs)
+    )
+    assert len(graph.find_by_type(JacobiParameters)) == 1
+    assert [op.threshold for op in graph.find_by_type(JacobiPivot)] == (
+        [0] if use_pivot else []
+    )
+    inputs = [1, -2, 4] if dense else [1, 4, -2]
+    np.testing.assert_allclose(graph.evaluate_outputs(inputs), [0, 5], atol=1e-15)
+    assert all(port.signals for op in graph.operations for port in op.outputs)
+
+
 def test_tridiagonal_deflation():
     graph = tridiagonal_eigenvalue_decomposition(4, iterations=10)
     for diagonal, lower in [
@@ -825,6 +1043,16 @@ def test_block_power_one_iteration(data_type):
         (singular_value_decomposition, {"eps_safe": np.inf}, "eps_safe"),
         (singular_value_decomposition, {"data_type": "complex"}, "data_type"),
         (eigenvalue_decomposition, {"method": "invalid"}, "method"),
+        (
+            eigenvalue_decomposition,
+            {"method": "block_power", "use_jacobi_pivot": True},
+            "use_jacobi_pivot",
+        ),
+        (
+            eigenvalue_decomposition,
+            {"method": "block_power", "use_jacobi_parameters": True},
+            "use_jacobi_parameters",
+        ),
         (eigenvalue_decomposition, {"ordering": "invalid"}, "ordering"),
         (singular_value_decomposition, {"ordering": "invalid"}, "ordering"),
         (

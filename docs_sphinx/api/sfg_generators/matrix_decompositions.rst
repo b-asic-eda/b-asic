@@ -183,6 +183,63 @@ sweep count and the order of the output values.
    evd = eigenvalue_decomposition(4, ordering="round_robin")
    svd = singular_value_decomposition(6, 4, ordering="systolic")
 
+Jacobi pivot and parameter operations
+-------------------------------------
+
+By default the generators expose the arithmetic that computes each rotation.
+Set ``use_jacobi_pivot=True`` to combine the magnitude, threshold comparison
+and output selection in :class:`~b_asic.special_arithmetic_operations.JacobiPivot`.
+Its threshold is an operation parameter, not a second signal input.
+By default, when :math:`|x|` is below ``eps_safe`` the outputs are
+:math:`(x, 0)`, so a later rotation can still read the original pivot. Otherwise they are
+:math:`(0, |x|)`. The operation is used even when only its magnitude is needed.
+Split-complex pivots are tested on their combined magnitude. Two-sided SVD
+activates a block if either off-diagonal entry meets the threshold.
+
+Set ``retain_small_pivots=False`` to discard skipped pivots instead. The
+first output is then always zero and the magnitude output is unchanged.
+Two-sided EVD and SVD treat the cleared entries as known zeros, omitting
+both the retention logic and products by those zeros, even when
+``use_jacobi_pivot=False``. This can change the result when nonzero pivots
+fall below the threshold. One-sided methods never store their Gram pivots.
+
+Alternatively, set ``check_pivot_threshold=False`` to pass every magnitude
+to the rotation, regardless of ``eps_safe``. This is not truncation: even
+a tiny nonzero pivot can trigger a 45-degree rotation at equal diagonals.
+The pivot outputs are then :math:`(0, |x|)` regardless of
+``retain_small_pivots``. Exact-zero guards and the one-sided normalization
+threshold remain in place. The unfused tangent and split pivot phase use
+direct division in this mode: a tiny divisor can overflow a separate
+reciprocal even when the quotient is bounded.
+
+The options are independent.
+Set ``use_jacobi_parameters=True`` to schedule the cosine, signed sine and
+diagonal shift as three outputs of one
+:class:`~b_asic.special_arithmetic_operations.JacobiParameters` operation.
+The shift can have an earlier latency offset than the rotation coefficients.
+
+.. code-block:: python
+
+   from b_asic import JacobiParameters, JacobiPivot, eigenvalue_decomposition
+
+   graph = eigenvalue_decomposition(
+       4, ordering="round_robin", use_jacobi_pivot=True,
+       use_jacobi_parameters=True, retain_small_pivots=False, pe="mads"
+   )
+   expanded = graph.expand(JacobiPivot).expand(JacobiParameters)
+
+The diagonal difference and pivot magnitude remain separate signals.
+This keeps the subtraction available for resource sharing and lets the
+same magnitude drive the pivot test and complex phase normalization.
+The generators pass zero for a skipped pivot. The ``pe`` setting applies
+to the surrounding arithmetic; ``double_with_addition`` only controls the
+unfused path.
+
+Real two-sided SVD uses one parameter operation for each of its two half angles.
+The divide-and-conquer eigensolvers use these options only in their 2-by-2
+leaves, with a zero pivot threshold independent of the merge tolerance.
+Block power does not use Jacobi rotations and rejects both operation flags.
+
 Tridiagonal divide and conquer
 ------------------------------
 
