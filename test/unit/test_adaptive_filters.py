@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from b_asic.comparison_operations import Select
 from b_asic.core_operations import ComplexConjugate, GivensRotation, Multiplication
 from b_asic.fft_operations import R2Butterfly
 from b_asic.sfg_generators import (
@@ -15,6 +16,7 @@ from b_asic.sfg_generators import (
 )
 from b_asic.signal_generator import ZeroPad
 from b_asic.simulation import Simulation
+from b_asic.special_arithmetic_operations import ConditionalNegation
 from b_asic.special_operations import Delay
 
 
@@ -174,6 +176,7 @@ def test_lms_variants(method):
     if method.startswith("sign"):
         # Only the FIR itself requires variable-by-variable multipliers.
         assert len(graph.find_by_type(Multiplication)) == 2
+        assert not graph.find_by_type(Select)
     expected = []
     for i, target in enumerate(d):
         u = np.array([x[i], x[i - 1] if i else 0])
@@ -187,6 +190,12 @@ def test_lms_variants(method):
             w *= 0.98
         w += 0.1 * error * u
     _check_outputs(graph, x, d, expected)
+    if method.startswith("sign"):
+        expanded = graph.expand(ConditionalNegation)
+        assert len(expanded.find_by_type(Select)) == 2 * len(
+            graph.find_by_type(ConditionalNegation)
+        )
+        _check_outputs(expanded, x, d, expected)
 
 
 def _signals(length, complex_data):
@@ -265,6 +274,8 @@ def test_shared_lms_updates(generator, block, delay, method):
         block_size=block,
         delay=delay,
     )
+    if real:
+        assert graph.find_by_type(ConditionalNegation)
     u = _regressors(x, taps)
     expected = np.zeros_like(d)
     for start in range(0, len(x), block):

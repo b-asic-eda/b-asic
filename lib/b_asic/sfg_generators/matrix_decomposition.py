@@ -867,7 +867,7 @@ def _divide_tridiagonal(d, edges, iterations, threshold, real, kernel, *, rows):
         kernel,
         rows=sorted({i - k for i in rows if i >= k} | {0}),
     )
-    z = q1[k - 1] + [ConditionalNegation(v, beta) for v in q2[0]]
+    z = q1[k - 1] + [ConditionalNegation(v, beta, zero_at_zero=False) for v in q2[0]]
     basis = {
         i: q1[i] + [Constant(0)] * (n - k) if i < k else [Constant(0)] * k + q2[i - k]
         for i in rows
@@ -1483,10 +1483,10 @@ def _svd_half_angle(num, den, active, real, kernel):
         r = Select(active, 0.5 * Absolute(num, real_valued=True), Constant(0))
         c, s, shift = JacobiParameters(den, r).outputs
         Sink(shift)
-        return c, ConditionalNegation(s, num)
+        return c, ConditionalNegation(s, num, zero_at_zero=False)
     divisor = _qr_addsub(real, Absolute(den, real_valued=True), Hypot(den, num))
     # Copy the denominator sign without multiplying two potentially tiny values.
-    signed = ConditionalNegation(num, den)
+    signed = ConditionalNegation(num, den, zero_at_zero=False)
     ratio = _jacobi_ratio(signed, real.replace_zero(divisor), real, kernel)
     t = Select(active, ratio, Constant(0))
     return _jacobi_cos_sin(t, real)
@@ -1616,7 +1616,7 @@ def _svd_diagonal(matrix, U, a, real):
             continue
         if a.data_type == "real":
             for u_row in U:
-                u_row[j] = ConditionalNegation(u_row[j], value)
+                u_row[j] = ConditionalNegation(u_row[j], value, zero_at_zero=False)
             continue
         inv = Reciprocal(real.replace_zero(length), real_valued=True)
         phase = _svd_select(
@@ -1757,7 +1757,7 @@ def _jacobi_parameters(
             shift = _qr_mac(real, None, t, r) if need_shift else None
             c, s = _jacobi_cos_sin(t, real) if need_rotation else (None, None)
         if im is None and need_rotation:
-            s = ConditionalNegation(s, re)
+            s = ConditionalNegation(s, re, zero_at_zero=False)
     if kernel.use_jacobi_pivot_params or kernel.fused:
         if not need_rotation:
             Sink(c)
