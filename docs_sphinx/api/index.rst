@@ -9,6 +9,7 @@ This is the API reference for B-ASIC, organized by topic.
     :maxdepth: 2
 
     alg_repr.rst
+    sfg_generators.rst
     op_libs.rst
     simulation_and_analysis.rst
     scheduling.rst
