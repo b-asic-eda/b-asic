@@ -52,6 +52,29 @@ def test_zero_feedback_applies_to_arithmetic():
     assert simplified.evaluate_outputs([]) == [0, 0]
 
 
+def test_zero_feedback_only_revisits_affected_consumers():
+    class CountingAddition(Addition):
+        visits = 0
+
+        def _constant_propagation(self):
+            CountingAddition.visits += 1
+            return super()._constant_propagation()
+
+    source = Input()
+    delay = Delay()
+    feedback = delay
+    for _ in range(12):
+        feedback = Addition(feedback, Constant(0))
+    delay <<= feedback
+    live = CountingAddition(source, Constant(1))
+    graph = SFG([source], [Output(feedback), Output(live)])
+    simplified = graph.constant_propagation()
+    # Once for zero-state analysis and once for the actual rewrite pass.
+    assert CountingAddition.visits == 2
+    assert not simplified.find_by_type(Delay)
+    assert simplified.evaluate_outputs([3]) == [0, 4]
+
+
 @pytest.mark.parametrize("propagation", ["constant_propagation", "sink_propagation"])
 def test_assumption_overrides_only_copy_initial_state(propagation):
     source = Input()

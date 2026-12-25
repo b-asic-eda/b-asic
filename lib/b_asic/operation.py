@@ -64,6 +64,7 @@ class Operation(GraphComponent, SignalSourceProvider):
     """
 
     _port_mapping: dict[str, int]
+    _signal_type_parent: "SFG | None" = None
 
     _polymorphic_signal_types = frozenset({SignalType.ALGORITHM})
 
@@ -678,7 +679,16 @@ class Operation(GraphComponent, SignalSourceProvider):
             outputs = cast(Operation, self.copy()).evaluate_outputs(values)
         except (ArithmeticError, TypeError, ValueError):
             return None
-        input_types, output_types = self.port_types
+        parent = self._signal_type_parent
+        folding_types = parent._folding_types if parent is not None else None
+        if folding_types is None:
+            input_types, output_types = self.port_types
+        else:
+            # Resolve lazily, once per batch of newly inlined operations.
+            if self.output(0) not in folding_types:
+                folding_types.update(_resolve_signal_types([self]))
+            input_types = tuple(folding_types[p] for p in self.inputs)
+            output_types = tuple(folding_types[p] for p in self.outputs)
         return SFG(
             [
                 Input(signal_type=kind if kind != SignalType.ALGORITHM else None)
@@ -693,6 +703,7 @@ class Operation(GraphComponent, SignalSourceProvider):
                 )
                 for value, kind in zip(outputs, output_types, strict=True)
             ],
+            _take_ownership=True,
         )
 
     def _negation_propagation(

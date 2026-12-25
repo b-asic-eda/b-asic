@@ -376,6 +376,29 @@ def test_constant_folding_preserves_boolean_outputs():
     assert folded.evaluate_outputs([]) == [True]
 
 
+def test_constant_folding_shares_type_resolution_across_a_chain():
+    class CountingAddition(Addition):
+        visits = 0
+
+        def _signal_type_constraints(self):
+            CountingAddition.visits += 1
+            return super()._signal_type_constraints()
+
+    length = 20
+    value = Constant(0, signal_type=SignalType.INTEGER)
+    for _ in range(length):
+        value = CountingAddition(value, Constant(1))
+    graph = SFG([], [Output(value), Output(Equal(value, Constant(length)))])
+    CountingAddition.visits = 0
+    folded = graph.constant_propagation()
+    # A full graph solve for every fold would visit the chain quadratically.
+    assert CountingAddition.visits <= 3 * length
+    assert folded.evaluate_outputs([]) == [length, True]
+    assert folded.port_types[1] == (SignalType.INTEGER, SignalType.BOOLEAN)
+    assert not folded.find_by_type(CountingAddition)
+    assert len(graph.find_by_type(CountingAddition)) == length
+
+
 def test_control_tables_ignore_types_and_encode_predicates():
     first = Comparison("<", latency=1, execution_time=1)
     second = Comparison(">=", latency=1, execution_time=1)
