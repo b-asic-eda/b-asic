@@ -11,6 +11,7 @@ This is the API reference for B-ASIC, organized by topic.
     alg_repr.rst
     sfg_generators.rst
     op_libs.rst
+    sfg_analysis.rst
     simulation_and_analysis.rst
     scheduling.rst
     resource_assignment_and_architecture.rst

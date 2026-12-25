@@ -1,5 +1,5 @@
-Symbolic SFG analysis
-=====================
+Symbolic analysis with SymPy
+============================
 
 Install the optional dependency with ``pip install 'b-asic[symbolic]'``.
 The :meth:`~b_asic.sfg.SFG.to_sympy` method returns a
