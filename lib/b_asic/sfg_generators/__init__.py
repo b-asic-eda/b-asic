@@ -4,7 +4,14 @@ B-ASIC signal flow graph generators.
 This module contains a number of functions generating SFGs for specific functions.
 """
 
-from .adaptive_filters import adaptive_fir
+from .adaptive_filters import (
+    frequency_domain_lms,
+    lattice_lms,
+    lattice_rls,
+    lms,
+    qrd_rls,
+    rls,
+)
 from .control import (
     lead_lag_controller,
     luenberger_observer,
@@ -30,6 +37,7 @@ from .matrix_decomposition import (
     ldlt_decomposition,
     qr_decomposition,
     singular_value_decomposition,
+    tridiagonal_eigenvalue_decomposition,
 )
 from .matrix_inversion import (
     Leaf,
@@ -64,7 +72,6 @@ from .wave_digital_filters import lattice_wdf, richards, wdf_allpass
 
 __all__ = [
     "Leaf",
-    "adaptive_fir",
     "analytical_block_matrix_inverse",
     "auto_correlation",
     "bidiagonal_matrix_inverse",
@@ -83,14 +90,18 @@ __all__ = [
     "eigenvalue_decomposition",
     "extended_kalman_filter",
     "fir",
+    "frequency_domain_lms",
     "hankel_matrix_inverse",
     "information_filter",
     "insertion_sort",
     "kalman_filter",
+    "lattice_lms",
+    "lattice_rls",
     "lattice_wdf",
     "ldlt_decomposition",
     "ldlt_matrix_inverse",
     "lead_lag_controller",
+    "lms",
     "luenberger_observer",
     "matrix_multiplication",
     "odd_even_merge_sort",
@@ -100,8 +111,10 @@ __all__ = [
     "pid_controller",
     "qr_decomposition",
     "qr_matrix_inverse",
+    "qrd_rls",
     "radix_2_dif_fft",
     "richards",
+    "rls",
     "rts_smoother",
     "schur_matrix_inverse",
     "sequential_kalman_filter",
@@ -113,6 +126,7 @@ __all__ = [
     "tile_ldlt_matrix_inverse",
     "toeplitz_matrix_inverse",
     "triangular_matrix_inverse",
+    "tridiagonal_eigenvalue_decomposition",
     "tridiagonal_matrix_inverse",
     "vandermonde_matrix_inverse",
     "walsh_hadamard_transform",

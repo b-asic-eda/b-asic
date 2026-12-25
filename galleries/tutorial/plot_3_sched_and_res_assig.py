@@ -68,46 +68,32 @@ schedule
 # we can target a schedule period of 12 cycles
 # and thus spread the operations out such that
 # we only use one adaptor processing element.
-# This is done through :meth:`~b_asic.schedule.Schedule.edit`,
-# the scheduling steps are output to the terminal,
-# and we use these to reproduce the manual scheduling steps.
+# We can make these moves interactively with :meth:`~b_asic.schedule.Schedule.edit`
+# or reproduce them in code. The generator names the adaptors by coefficient
+# position, so we can identify them independently of the graph ID numbering.
 
 schedule = Schedule(wdf_sfg, cyclic=True)
-schedule.move_operation("out0", 9)
-schedule.move_operation("sink0", 9)
-schedule.move_operation("sym2p0", 4)
-schedule.move_operation("sym2p0", 5)
-schedule.move_operation("sym2p4", 1)
-schedule.move_operation("sym2p6", 4)
-schedule.move_operation("sym2p4", 7)
-schedule.move_operation("sym2p1", 1)
+adaptor_ids = {
+    op.name: op.graph_id for op in wdf_sfg.find_by_type(SymmetricTwoportAdaptor)
+}
+
+# %%
+# Move the output and its adaptor into the next iteration. The sink follows
+# the adaptor automatically. This leaves room to shorten the period to 12 cycles.
+schedule.move_operation("out0", 6)
+schedule.move_operation(adaptor_ids["output_adaptor"], 6)
 schedule.set_schedule_time(12)
-schedule.move_operation("sym2p1", 1)
-schedule.move_operation("sym2p6", 1)
-schedule.move_operation("sym2p5", 2)
-schedule.move_operation("sym2p2", 2)
-schedule.move_operation("sym2p7", 1)
-schedule.move_operation("sym2p6", -1)
-schedule.move_operation("sym2p4", -2)
-schedule.move_operation("sym2p5", -1)
-schedule.move_operation("sym2p4", -1)
-schedule.move_operation("sym2p0", -4)
-schedule.move_operation("sym2p6", -1)
-schedule.move_operation("out0", -4)
-schedule.move_operation("sym2p1", 1)
-schedule.move_operation("sym2p2", 1)
-schedule.move_operation("sym2p6", 1)
-schedule.move_y_location("sym2p0", 9, True)
-schedule.move_operation("out0", 1)
-schedule.move_operation("sym2p0", 1)
-schedule.move_operation("sym2p4", 1)
-schedule.move_operation("sym2p4", -1)
-schedule.move_operation("sym2p6", -3)
-schedule.move_operation("sym2p6", 3)
-schedule.move_operation("sym2p6", -2)
-schedule.move_y_location("sym2p6", 3, True)
-schedule.move_operation("sym2p6", 2)
-schedule.move_y_location("sym2p6", 5, True)
+
+# %%
+# Move consumers before their producers to free up slack. Each adaptor now
+# starts in a different cycle, so they can all share one pipelined PE.
+schedule.move_operation(adaptor_ids["a6"], 4)
+schedule.move_operation(adaptor_ids["a5"], 1)
+schedule.move_operation(adaptor_ids["a3"], 3)
+schedule.move_operation(adaptor_ids["a0"], 3)
+schedule.move_operation(adaptor_ids["a1"], 1)
+schedule.move_operation(adaptor_ids["a2"], 1)
+schedule.sort_y_locations_on_start_times()
 schedule
 
 # %%

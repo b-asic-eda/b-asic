@@ -1,7 +1,7 @@
 r"""
 Signal flow graph generators for matrix decompositions.
 
-Cholesky, LDLT and Jacobi eigenvalue decomposition accept packed lower-triangular
+Cholesky, LDLT and dense eigenvalue decomposition accept packed lower-triangular
 inputs for symmetric (real) or Hermitian (complex/split) matrices. QR and SVD
 accept general matrices in row-major order. Both Jacobi decompositions use
 real arithmetic for real and split-complex inputs.
@@ -23,6 +23,7 @@ from b_asic.core_operations import (
     Hypot,
     ImaginaryMultiplication,
     Max,
+    Min,
     Reciprocal,
     SquareRoot,
 )
@@ -248,6 +249,7 @@ def eigenvalue_decomposition(
         "jacobi_one_sided",
         "jacobi_one_sided_tracked",
         "block_power",
+        "divide_and_conquer",
     ] = "jacobi_two_sided",
     sweeps: int = 6,
     eps_safe: float = 1e-30,
@@ -268,8 +270,7 @@ def eigenvalue_decomposition(
     N : int
         Positive dimension of the real symmetric or complex Hermitian matrix.
     name : str, optional
-        Graph name. Defaults to "Jacobi eigenvalue decomposition" or
-        "Block power eigenvalue decomposition".
+        Graph name. Defaults to the method family and "eigenvalue decomposition".
     method : str, default: "jacobi_two_sided"
         Use ``"jacobi_two_sided"`` for general symmetric/Hermitian inputs.
         For positive-definite inputs, ``"jacobi_one_sided"`` recomputes
@@ -277,16 +278,21 @@ def eigenvalue_decomposition(
         incrementally (Hestenes). Both return normalized final columns as V
         and cannot recover eigenvalue signs for indefinite matrices.
         ``"block_power"`` uses Cholesky QR and final Rayleigh quotients on
-        an already shifted positive-definite input. See :ref:`svd-evd-methods`.
+        an already shifted positive-definite input.
+        ``"divide_and_conquer"`` uses Givens similarity transformations
+        followed by :func:`tridiagonal_eigenvalue_decomposition` and an
+        optional eigenvector back-transform. See :ref:`svd-evd-methods`.
     sweeps : int, default: 6
         Positive number of unrolled sweeps. Each visits all pairs (p, q)
         with p < q in lexicographic order. Only used by the Jacobi methods.
     eps_safe : float, default: 1e-30
         Positive finite absolute threshold. Pivots with magnitude strictly
         below this value use the identity rotation. Choose a threshold
-        representable in the target arithmetic. Not used by block power.
+        representable in the target arithmetic. For divide and conquer this
+        is the absolute deflation tolerance floor. Not used by block power.
     iterations : int, default: 20
-        Positive number of unrolled block-power iterations.
+        Positive number of unrolled block-power iterations or rational
+        corrections per secular root for divide and conquer.
     shift : float, default: 0.0
         For block power, supply :math:`A + \mathrm{shift}\,I` and specify
         the same shift here. It is subtracted from the Rayleigh quotients.
@@ -324,15 +330,12 @@ def eigenvalue_decomposition(
         "jacobi_one_sided",
         "jacobi_one_sided_tracked",
         "block_power",
+        "divide_and_conquer",
     ):
         raise ValueError(f"Unknown eigenvalue decomposition method: {method!r}")
+    if method in ("block_power", "divide_and_conquer"):
+        _validate_iterations(iterations)
     if method == "block_power":
-        if (
-            isinstance(iterations, bool)
-            or not isinstance(iterations, int)
-            or iterations < 1
-        ):
-            raise ValueError("iterations must be a positive integer")
         if (
             isinstance(shift, bool)
             or not isinstance(shift, Real)
@@ -351,6 +354,18 @@ def eigenvalue_decomposition(
         diagonal, vectors = _block_power(matrix, iterations, shift, a, real)
         if values_only:
             vectors = []
+    elif method == "divide_and_conquer":
+        d, lower, rotations = _tridiagonalize(matrix, a)
+        diagonal, vectors = _solve_tridiagonal(
+            d, lower, iterations, threshold, values_only, a, real
+        )
+        if vectors:
+            for p, q, c, s in reversed(rotations):
+                ch, neg_s = a.conjugate(c), -s
+                for j in range(N):
+                    vectors[p][j], vectors[q][j] = _qr_rotate(
+                        a, vectors[p][j], vectors[q][j], ch, neg_s
+                    )
     elif method in ("jacobi_one_sided", "jacobi_one_sided_tracked"):
         # Expand the packed Hermitian input as signal references, not extra reads.
         columns = [[a.matrix_entry(matrix, i, j) for j in range(N)] for i in range(N)]
@@ -389,6 +404,26 @@ def eigenvalue_decomposition(
                     )
             _materialize_split(a, vectors)
 
+    if name is None:
+        prefix = {
+            "block_power": "Block power",
+            "divide_and_conquer": "Divide and conquer",
+        }.get(method, "Jacobi")
+        name = f"{prefix} eigenvalue decomposition"
+    return _eigenvalue_graph(diagonal, vectors, name, mem, a, real)
+
+
+def _validate_iterations(iterations):
+    if (
+        isinstance(iterations, bool)
+        or not isinstance(iterations, int)
+        or iterations < 1
+    ):
+        raise ValueError("iterations must be a positive integer")
+
+
+def _eigenvalue_graph(diagonal, vectors, name, mem, a, real):
+    N = len(diagonal)
     outputs = [
         real.output(i, i, value, mem, name=f"D[{i}]", address=i, memory_name="D")
         for i, value in enumerate(diagonal)
@@ -407,10 +442,318 @@ def eigenvalue_decomposition(
         for i, row in enumerate(vectors)
         for j, value in enumerate(row)
     )
-    if name is None:
-        prefix = "Block power" if method == "block_power" else "Jacobi"
-        name = f"{prefix} eigenvalue decomposition"
     return a.graph(outputs, name)
+
+
+def tridiagonal_eigenvalue_decomposition(
+    N: int,
+    name: str | None = None,
+    *,
+    iterations: int = 20,
+    eps_safe: float = 1e-30,
+    values_only: bool = False,
+    pe: Literal["addsub", "mads"] | None = None,
+    mem: bool = False,
+    data_type: Literal["real", "split"] = "real",
+    multiplication_method: Literal["four", "three", "threealt"] = "four",
+) -> SFG:
+    r"""
+    Generate a divide-and-conquer eigensolver for a symmetric tridiagonal matrix.
+
+    Parameters
+    ----------
+    N : int
+        Positive matrix dimension. Inputs are the N diagonal entries
+        ``d[i]`` followed by the N-1 lower off-diagonal entries ``l[i]``
+        at positions (i+1, i). No dense reduction is performed.
+    name : str, optional
+        Graph name, defaulting to "Tridiagonal eigenvalue decomposition".
+    iterations : int, default: 20
+        Positive number of rational corrections per secular root at each merge.
+        Blocks of size one or two are solved directly.
+    eps_safe : float, default: 1e-30
+        Positive absolute floor on the scale-dependent deflation tolerance.
+    values_only : bool, default: False
+        Omit the final eigenvectors. Child boundary rows are still needed.
+    pe : {"addsub", "mads", None}, optional
+        Select AddSub, multiply-add/subtract, or separate arithmetic operations.
+    mem : bool, default: False
+        Read consecutive addresses in unnamed memory; write D and V in
+        separate memories starting at address zero.
+    data_type : {"real", "split"}, default: "real"
+        Split mode accepts Hermitian tridiagonals, interleaving real and
+        imaginary inputs (ignoring imaginary diagonals) and eigenvector outputs.
+    multiplication_method : {"four", "three", "threealt"}, default: "four"
+        Complex product implementation for split arithmetic.
+
+    Returns
+    -------
+    SFG
+        N unsorted real eigenvalues followed, unless ``values_only``, by
+        the row-major eigenvector matrix with corresponding vectors as columns.
+
+    Notes
+    -----
+    Follows J. J. Dongarra and D. C. Sorensen, "A Fully Parallel Algorithm
+    for the Symmetric Eigenvalue Problem", SIAM J. Sci. Stat. Comput. 8
+    (1987), https://doi.org/10.1137/0908018. Independent subtrees
+    and secular roots are parallel graph branches. Iteration counts are
+    fixed and deflated lanes are masked, not removed at run time.
+    """
+    _validate_decomposition_arguments(N, pe)
+    _validate_iterations(iterations)
+    _validate_spectral_arguments(data_type, eps_safe)
+    a = _MatrixArithmetic(data_type, multiplication_method, pe)
+    real = _MatrixArithmetic("real", multiplication_method, pe)
+    d = [a.input(i, i, mem, name=f"d[{i}]", address=i) for i in range(N)]
+    lower = [
+        a.input(i + 1, i, mem, name=f"l[{i}]", address=N + i) for i in range(N - 1)
+    ]
+    diagonal, vectors = _solve_tridiagonal(
+        d, lower, iterations, Constant(eps_safe), values_only, a, real
+    )
+    if name is None:
+        name = "Tridiagonal eigenvalue decomposition"
+    return _eigenvalue_graph(diagonal, vectors, name, mem, a, real)
+
+
+def _tridiagonalize(matrix, a):
+    """Apply G A G^H to the packed trailing block and record G for recovery."""
+    n = len(matrix)
+    rotations = []
+    for k in range(n - 2):
+        for q in range(n - 1, k + 1, -1):
+            p = q - 1
+            norm, c, s = _givens_coefficients(a, matrix[p][k], matrix[q][k])
+            matrix[p][k] = norm
+            rotations.append((p, q, c, s))
+            for j in range(k + 1, p):
+                matrix[p][j], matrix[q][j] = _qr_rotate(
+                    a, matrix[p][j], matrix[q][j], c, s
+                )
+            ch, sh = a.conjugate(c), a.conjugate(s)
+            for i in range(q + 1, n):
+                matrix[i][p], matrix[i][q] = _qr_rotate(
+                    a, matrix[i][p], matrix[i][q], ch, sh
+                )
+            x, y = _qr_rotate(a, matrix[p][p], matrix[q][p], c, s)
+            u, v = _qr_rotate(a, a.conjugate(matrix[q][p]), matrix[q][q], c, s)
+            matrix[p][p] = a.real(_qr_mac(a, _qr_mac(a, None, ch, x), sh, u))
+            matrix[q][p], diagonal = _qr_rotate(a, y, v, ch, sh)
+            matrix[q][q] = a.real(diagonal)
+    return (
+        [matrix[i][i] for i in range(n)],
+        [matrix[i + 1][i] for i in range(n - 1)],
+        rotations,
+    )
+
+
+def _solve_tridiagonal(d, lower, iterations, threshold, values_only, a, real):
+    """Remove subdiagonal phases, solve in real arithmetic, then restore phases."""
+    phases = [a.constant(1)] if a.data_type == "split" and not values_only else []
+    edges = []
+    for entry in lower:
+        re, im = a.components(entry)
+        if im is None:
+            edges.append(re)
+            if phases:
+                phases.append(phases[-1])
+        else:
+            edges.append(Hypot(re, im))
+            if phases:
+                norm, zero = _qr_safe_norm(a, a.from_components(edges[-1]))
+                unit = _qr_mac(a, zero, entry, a.reciprocal(norm, real_valued=True))
+                phases.append(_qr_mac(a, None, phases[-1], unit))
+    diagonal, basis = _divide_tridiagonal(
+        [a.components(value)[0] for value in d],
+        edges,
+        iterations,
+        threshold,
+        real,
+        rows=range(0 if values_only else len(d)),
+    )
+    vectors = list(basis.values())
+    for i, phase in enumerate(phases):
+        vectors[i] = [_qr_mac(a, None, phase, a.from_components(v)) for v in vectors[i]]
+    return diagonal, vectors
+
+
+def _divide_tridiagonal(d, edges, iterations, threshold, real, *, rows):
+    """Solve both children independently; retain only requested and boundary rows."""
+    n = len(d)
+    if n == 1:
+        return d, {i: [Constant(1)] for i in rows}
+    if n == 2:
+        delta = _qr_addsub(real, d[1], d[0], False)
+        t, r, _, _ = _jacobi_tangent(edges[0], None, delta, None, real, False)
+        _jacobi_shift(d, 0, 1, t, r, real)
+        if not rows:
+            return d, {}
+        c, s = _jacobi_cos_sin(t, real)
+        s = _qr_mac(real, None, s, CopySign(Constant(1), edges[0]))
+        return d, {i: [c, s] if i == 0 else [-s, c] for i in rows}
+
+    # T = diag(T1, T2) + rho * u u^T, u = [e_last; sign(beta) e_first].
+    k = n // 2
+    beta = edges[k - 1]
+    rho = Absolute(beta, real_valued=True)
+    for i in (k - 1, k):
+        d[i] = _qr_addsub(real, d[i], rho, False)
+    left, q1 = _divide_tridiagonal(
+        d[:k],
+        edges[: k - 1],
+        iterations,
+        threshold,
+        real,
+        rows=sorted({i for i in rows if i < k} | {k - 1}),
+    )
+    right, q2 = _divide_tridiagonal(
+        d[k:],
+        edges[k:],
+        iterations,
+        threshold,
+        real,
+        rows=sorted({i - k for i in rows if i >= k} | {0}),
+    )
+    sign = CopySign(Constant(1), beta)
+    z = q1[k - 1] + [_qr_mac(real, None, sign, v) for v in q2[0]]
+    basis = {
+        i: q1[i] + [Constant(0)] * (n - k) if i < k else [Constant(0)] * k + q2[i - k]
+        for i in rows
+    }
+    poles = left + right
+    _deflate_poles(poles, z, basis, rho, threshold, real)
+    weights = [_qr_mac(real, None, rho, _qr_mac(real, None, v, v)) for v in z]
+    active = [GreaterThan(w, Constant(0)) for w in weights]
+    values = []
+    vectors = {i: [] for i in rows}
+    for i in range(n):
+        value, distances = _secular_root(
+            poles, weights, active, rho, i, iterations, real, form_vector=bool(rows)
+        )
+        values.append(Select(active[i], value, poles[i]))
+        if not rows:
+            continue
+        # Eq. (3.3): use the updated differences, not rounded d[j] - value.
+        column = [
+            _qr_mac(real, None, v, _safe_inverse(real, gap))
+            for v, gap in zip(z, distances, strict=True)
+        ]
+        length = _column_norm(real, column[0], column[1:])
+        inv = _safe_inverse(real, length)
+        for j, row in basis.items():
+            entry = None
+            for x, y in zip(row, column, strict=True):
+                entry = _qr_mac(real, entry, x, y)
+            vectors[j].append(
+                Select(active[i], _qr_mac(real, None, entry, inv), row[i])
+            )
+    return values, vectors
+
+
+def _safe_inverse(real, value):
+    """Keep reciprocals finite at zero, including on masked graph branches."""
+    return Reciprocal(real.replace_zero(value), real_valued=True)
+
+
+def _deflate_poles(d, z, basis, rho, threshold, real):
+    """Sort eigenpairs, then rotate negligible adjacent couplings away (section 4)."""
+    n = len(d)
+    # Parallel odd/even compare-exchange layers permute the basis with the poles.
+    for layer in range(n):
+        for i in range(layer % 2, n - 1, 2):
+            swap = GreaterThan(d[i], d[i + 1])
+            for row in (d, z, *basis.values()):
+                x, y = row[i : i + 2]
+                row[i], row[i + 1] = Select(swap, y, x), Select(swap, x, y)
+
+    # Our z has norm sqrt(2), not one. Bound ||T|| by ||D|| + 2 rho.
+    scale = Max(Absolute(d[0], real_valued=True), Absolute(d[-1], real_valued=True))
+    scale = _qr_addsub(real, scale, 2 * rho)
+    tol = Max(threshold, (8 * math.ulp(1.0)) * scale)
+    for i, v in enumerate(z):
+        coupling = _qr_mac(real, None, rho, Absolute(v, real_valued=True))
+        z[i] = Select(GreaterThan(math.sqrt(2) * coupling, tol), v, Constant(0))
+
+    # Carry the surviving component to the right, also across zero weights.
+    for i in range(n - 1):
+        j = i + 1
+        norm, c, s = _givens_coefficients(real, z[j], -z[i])
+        gap = _qr_addsub(real, d[j], d[i], False)
+        gs = _qr_mac(real, None, gap, s)
+        error = Absolute(_qr_mac(real, None, gs, c), real_valued=True)
+        merge = GreaterThanOrEqual(tol, error)
+        shift = Select(merge, _qr_mac(real, None, gs, s), Constant(0))
+        d[i] = _qr_addsub(real, d[i], shift)
+        d[j] = _qr_addsub(real, d[j], shift, False)
+        z[i], z[j] = Select(merge, Constant(0), z[i]), Select(merge, norm, z[j])
+        for row in basis.values():
+            x, y = _qr_rotate(real, row[i], row[j], c, s)
+            row[i], row[j] = Select(merge, x, row[i]), Select(merge, y, row[j])
+
+
+def _secular_root(d, weights, active, rho, i, iterations, real, *, form_vector):
+    """Emit one independent rational iteration lane, equations (3.4)-(3.5)."""
+    # Distances to deflated poles do not bound this root. Beyond the last
+    # active pole a fictitious right endpoint at 4 rho exceeds the update norm.
+    gap = 4 * rho
+    for j in range(len(d) - 1, i, -1):
+        gap = Select(active[j], _qr_addsub(real, d[j], d[i], False), gap)
+    # A lower bound: retain only the i-th term on the left and put all
+    # remaining mass at the nearest pole on the right.
+    fraction = _qr_mac(
+        real, None, weights[i], _safe_inverse(real, _qr_addsub(real, gap, 2 * rho))
+    )
+    offset = _qr_mac(real, None, fraction, gap)
+    distances = [
+        _qr_addsub(real, _qr_addsub(real, pole, d[i], False), offset, False)
+        if j != i
+        else -offset
+        for j, pole in enumerate(d)
+    ]
+    g = _qr_addsub(real, gap, offset, False) if i < len(d) - 1 else None
+    for step in range(iterations):
+        # L = -psi, R = 1 + phi. Both sums have nonnegative terms.
+        left = left_deriv = right_deriv = None
+        right = Constant(1)
+        for j, w in enumerate(weights):
+            inv = _safe_inverse(real, -distances[j] if j <= i else distances[j])
+            term = _qr_mac(real, None, w, inv)
+            if j <= i:
+                left = term if left is None else _qr_addsub(real, left, term)
+                left_deriv = _qr_mac(real, left_deriv, term, inv)
+            else:
+                right = _qr_addsub(real, right, term)
+                right_deriv = _qr_mac(real, right_deriv, term, inv)
+
+        # Match L/(1 + tau/h) to R + R' tau/(1 - tau/g).
+        # The smaller quadratic root is evaluated without subtraction.
+        h = _qr_mac(real, None, left, _safe_inverse(real, left_deriv))
+        residual = Select(
+            active[i],
+            Max(Constant(0), _qr_addsub(real, left, right, False)),
+            Constant(0),
+        )
+        x = _qr_mac(real, None, residual, h)
+        if g is None:
+            tau = x  # R = 1
+        else:
+            cg = _qr_mac(real, None, right_deriv, g)
+            y = _qr_mac(real, _qr_mac(real, None, right, g), cg, h)
+            cross = _qr_mac(real, None, cg, _qr_addsub(real, g, h))
+            radical = SquareRoot(_qr_mac(real, None, x, cross), real_valued=True)
+            disc = Hypot(_qr_addsub(real, x, y, False), 2 * radical)
+            denom = _qr_addsub(real, _qr_addsub(real, x, y), disc)
+            ratio = _qr_mac(real, None, 2 * x, _safe_inverse(real, denom))
+            # Leave a gap even if the step rounds to one. The predecessor
+            # of one in BF16 is also representable in FP16, FP32 and FP64.
+            tau = _qr_mac(real, None, Min(ratio, Constant(1 - 2**-8)), g)
+            if step + 1 < iterations:
+                g = _qr_addsub(real, g, tau, False)
+        for j in range(len(d)):
+            if form_vector or step + 1 < iterations or j == i:
+                distances[j] = _qr_addsub(real, distances[j], tau, False)
+    return _qr_addsub(real, d[i], distances[i], False), distances
 
 
 def _block_power(packed, iterations, shift, a, real):
@@ -893,10 +1236,14 @@ def _svd_diagonal(matrix, U, a, real):
 
 
 def _validate_jacobi_arguments(data_type, sweeps, eps_safe):
-    if data_type not in ("real", "split"):
-        raise ValueError('data_type must be "real" or "split"')
+    _validate_spectral_arguments(data_type, eps_safe)
     if isinstance(sweeps, bool) or not isinstance(sweeps, int) or sweeps < 1:
         raise ValueError("sweeps must be a positive integer")
+
+
+def _validate_spectral_arguments(data_type, eps_safe):
+    if data_type not in ("real", "split"):
+        raise ValueError('data_type must be "real" or "split"')
     if (
         isinstance(eps_safe, bool)
         or not isinstance(eps_safe, Real)
@@ -1307,6 +1654,17 @@ def _qr_rotate(arithmetic, x, y, c, s):
     )
 
 
+def _givens_coefficients(arithmetic, a, b):
+    """Return the norm and a rotation that eliminates b (identity for 0, 0)."""
+    leading = a if arithmetic.data_type == "real" else _magnitude(a, arithmetic)
+    norm = arithmetic.from_components(_column_norm(arithmetic, leading, [b]))
+    safe_norm, is_zero = _qr_safe_norm(arithmetic, norm)
+    norm_inverse = arithmetic.reciprocal(safe_norm, real_valued=True)
+    cosine = _qr_mac(arithmetic, is_zero, arithmetic.conjugate(a), norm_inverse)
+    sine = _qr_mac(arithmetic, None, arithmetic.conjugate(b), norm_inverse)
+    return norm, cosine, sine
+
+
 def _qr_decomposition(matrix, arithmetic, method):
     """Return R and Q conjugate transpose, applying every unitary update to both."""
     R, QH, _ = _qr_factorization(matrix, arithmetic, method)
@@ -1382,20 +1740,7 @@ def _qr_factorization(matrix, arithmetic, method, *, form_q=True):
     else:
         for k in range(N - 1):
             for i in range(N - 1, k, -1):
-                a, b = R[k][k], R[i][k]
-                leading = (
-                    a if arithmetic.data_type == "real" else _magnitude(a, arithmetic)
-                )
-                norm = arithmetic.from_components(
-                    _column_norm(arithmetic, leading, [b])
-                )
-                safe_norm, is_zero = _qr_safe_norm(arithmetic, norm)
-                norm_inverse = arithmetic.reciprocal(safe_norm, real_valued=True)
-                # A zero pair selects the identity rotation.
-                cosine = _qr_mac(
-                    arithmetic, is_zero, arithmetic.conjugate(a), norm_inverse
-                )
-                sine = _qr_mac(arithmetic, None, arithmetic.conjugate(b), norm_inverse)
+                norm, cosine, sine = _givens_coefficients(arithmetic, R[k][k], R[i][k])
                 if not form_q:
                     transformations.append((k, i, cosine, sine))
                 targets = [(R, range(k + 1, N))]
