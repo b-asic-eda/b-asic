@@ -378,6 +378,31 @@ def test_search_workspaces_are_independent_across_threads():
         assert list(pool.map(route, heights)) == expected
 
 
+def test_serial_forks_reuse_rows_around_a_common_axis():
+    stages = range(0, 18, 3)
+    edges = [
+        (start + a, start + b)
+        for start in stages
+        for a, b in [(0, 1), (0, 2), (1, 3), (2, 3)]
+    ]
+    positions = native.place_graph(19, edges, [(64, 64)] * 19, [False] * 19, 24, 8)
+    axis = positions[0][1]
+    rows = sorted([positions[1][1], positions[2][1]])
+    assert rows[1] - rows[0] >= 64 + 2 * 24
+    assert sum(rows) / 2 == axis
+    for start in stages:
+        assert sorted(positions[start + i][1] for i in (1, 2)) == rows
+        assert positions[start + 3][1] == axis
+
+
+def test_bypass_edges_keep_single_block_columns_centered():
+    edges = [(i, i + step) for step in (1, 2) for i in range(12 - step)]
+    sizes = [(64, 32), (64, 64)] * 6
+    positions = native.place_graph(12, edges, sizes, [False] * 12, 24, 8)
+    centers = {y + h / 2 for (_, y), (_, h) in zip(positions, sizes, strict=True)}
+    assert len(centers) == 1
+
+
 def test_native_placement_balances_heights_and_feedback():
     result = native.place_graph(
         3, [(0, 1), (1, 2)], [(64, 32), (64, 64), (64, 32)], [False] * 3, 24, 8
