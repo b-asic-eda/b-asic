@@ -11,6 +11,7 @@ from b_asic.sfg_generators import (
     ldlt_decomposition,
     qr_decomposition,
     singular_value_decomposition,
+    tridiagonal_eigenvalue_decomposition,
 )
 from b_asic.special_operations import Input, MemoryRead, MemoryWrite, Output
 
@@ -536,7 +537,13 @@ def test_two_sided_svd_degenerate_blocks(data_type):
 @pytest.mark.parametrize("data_type", ["real", "split"])
 @pytest.mark.parametrize(
     "method",
-    ["jacobi_one_sided", "jacobi_one_sided_tracked", "block_power", "jacobi_two_sided"],
+    [
+        "jacobi_one_sided",
+        "jacobi_one_sided_tracked",
+        "block_power",
+        "jacobi_two_sided",
+        "divide_and_conquer",
+    ],
 )
 def test_evd_methods(data_type, method):
     n = 3
@@ -573,6 +580,78 @@ def test_evd_methods(data_type, method):
     for g in (only, graph):
         assert all(port.signals for op in g.operations for port in op.outputs)
         assert not {"mul", "div", "conj", "r2c", "c2r"} & g.operation_counter().keys()
+
+
+@pytest.mark.parametrize(
+    ("n", "data_type"), [(1, "real"), (2, "split"), (5, "real"), (4, "split")]
+)
+def test_tridiagonal_eigenpairs(n, data_type):
+    split = data_type == "split"
+    kwargs = {"data_type": data_type, "pe": "addsub", "mem": True, "iterations": 10}
+    graph = tridiagonal_eigenvalue_decomposition(n, **kwargs)
+    only = tridiagonal_eigenvalue_decomposition(n, values_only=True, **kwargs)
+    diagonal = np.arange(n) - 2.0
+    lower = np.arange(1, n) * (-1.0) ** np.arange(n - 1)
+    if split:
+        lower = lower + 1j * lower[::-1]
+    matrix = np.diag(diagonal) + np.diag(lower, -1) + np.diag(lower.conj(), 1)
+    inputs = np.r_[diagonal, lower].view(float)
+    if split:
+        inputs[1 : 2 * n : 2] = 17
+    assert graph.input_count == (2 * n - 1) * (2 if split else 1)
+    assert [op.address for op in graph.input_operations] == list(range(len(inputs)))
+    result = np.asarray(graph.evaluate_outputs(inputs))
+    d = result[:n]
+    v = result[n:].view(complex if split else float).reshape(n, n)
+    np.testing.assert_allclose(np.sort(d), np.linalg.eigvalsh(matrix), atol=1e-12)
+    np.testing.assert_allclose(matrix @ v, v * d, atol=1e-12)
+    np.testing.assert_allclose(v.conj().T @ v, np.eye(n), atol=1e-12)
+    np.testing.assert_array_equal(only.evaluate_outputs(inputs), d)
+    assert [op.memory_name for op in only.output_operations] == ["D"] * n
+    assert len(only.operations) < len(graph.operations)
+    for g in (graph, only):
+        counts = g.operation_counter()
+        assert not {"div", "add", "sub", "conj", "r2c", "c2r"} & counts.keys()
+        assert all(port.signals for op in g.operations for port in op.outputs)
+
+
+def test_tridiagonal_deflation():
+    graph = tridiagonal_eigenvalue_decomposition(4, iterations=10)
+    for diagonal, lower in [
+        ([0, 0, 0, 0], [0, 0, 0]),
+        ([3, -1, 3, -1], [2, 0, 2]),  # two identical disconnected blocks
+        ([0, 0, 0, 0], [1, -2, 1]),  # two coincident pairs of child poles
+        ([2, 2, 2, 2], [0, -1, 0]),  # zero boundary components
+        ([3, 0, 1, -2], [1e-9, -1, 2]),  # root extremely close to a pole
+    ]:
+        matrix = np.diag(diagonal) + np.diag(lower, 1) + np.diag(lower, -1)
+        with np.errstate(all="raise"):
+            result = np.asarray(graph.evaluate_outputs(np.r_[diagonal, lower]))
+        d, v = result[:4], result[4:].reshape(4, 4)
+        np.testing.assert_allclose(matrix @ v, v * d, atol=1e-12)
+        np.testing.assert_allclose(v.T @ v, np.eye(4), atol=1e-12)
+
+
+@pytest.mark.parametrize("data_type", ["real", "split"])
+def test_dense_divide_and_conquer(data_type):
+    n = 5
+    split = data_type == "split"
+    graph = eigenvalue_decomposition(
+        n, method="divide_and_conquer", iterations=10, data_type=data_type
+    )
+    rng = np.random.default_rng(42)
+    a = rng.normal(size=(n, n))
+    if split:
+        a = a + 1j * rng.normal(size=(n, n))
+    for matrix in (a + a.conj().T, np.ones_like(a)):
+        with np.errstate(all="raise"):
+            result = np.asarray(
+                graph.evaluate_outputs(matrix[np.tril_indices(n)].view(float))
+            )
+        d = result[:n]
+        v = result[n:].view(complex if split else float).reshape(n, n)
+        np.testing.assert_allclose(matrix @ v, v * d, atol=1e-12)
+        np.testing.assert_allclose(v.conj().T @ v, np.eye(n), atol=1e-12)
 
 
 @pytest.mark.parametrize("data_type", ["real", "split"])
@@ -617,6 +696,18 @@ def test_block_power_one_iteration(data_type):
         (singular_value_decomposition, {"eps_safe": np.inf}, "eps_safe"),
         (singular_value_decomposition, {"data_type": "complex"}, "data_type"),
         (eigenvalue_decomposition, {"method": "invalid"}, "method"),
+        (tridiagonal_eigenvalue_decomposition, {"iterations": True}, "iterations"),
+        (tridiagonal_eigenvalue_decomposition, {"eps_safe": 0}, "eps_safe"),
+        (
+            eigenvalue_decomposition,
+            {"method": "divide_and_conquer", "iterations": 0},
+            "iterations",
+        ),
+        (
+            eigenvalue_decomposition,
+            {"method": "divide_and_conquer", "shift": 1},
+            "shift",
+        ),
         (
             eigenvalue_decomposition,
             {"method": "block_power", "iterations": 0},

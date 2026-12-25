@@ -38,6 +38,7 @@ def test_builtin_generator_configuration(qtbot, name):
         "factor": "2",
         "points": "2",
         "taps": "2",
+        "block_size": "2",
         "m": "2",
         "N": "4",
         "coefficients": "[0.25, 0.5]",

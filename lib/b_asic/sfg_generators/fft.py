@@ -50,13 +50,7 @@ def radix_2_dif_fft(points: int, mem: bool = False) -> SFG:
         for i in range(points)
     ]
 
-    ports = [source.output(0) for source in inputs]
-    number_of_stages = int(np.log2(points))
-
-    for stage in range(number_of_stages):
-        ports = _construct_dif_fft_stage(ports, stage)
-
-    ports = _get_bit_reversed_ports(ports)
+    ports = _fft_ports([source.output(0) for source in inputs])
     outputs = [
         MemoryWrite(address=i, in0=port, name=f"X[{i}]")
         if mem
@@ -65,6 +59,13 @@ def radix_2_dif_fft(points: int, mem: bool = False) -> SFG:
     ]
 
     return SFG(inputs=inputs, outputs=outputs, _take_ownership=True)
+
+
+def _fft_ports(ports: list["OutputPort"]) -> list["OutputPort"]:
+    """Build a natural-order FFT on a power-of-two number of existing ports."""
+    for stage in range(len(ports).bit_length() - 1):
+        ports = _construct_dif_fft_stage(ports, stage)
+    return _get_bit_reversed_ports(ports)
 
 
 def _construct_dif_fft_stage(

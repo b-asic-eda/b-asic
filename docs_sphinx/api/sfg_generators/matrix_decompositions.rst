@@ -28,6 +28,9 @@ see :ref:`svd-evd-methods` for the available methods and their assumptions.
    * - :func:`eigenvalue_decomposition`
      - Estimate eigenvalues and, optionally, eigenvectors of a symmetric or
        Hermitian matrix.
+   * - :func:`tridiagonal_eigenvalue_decomposition`
+     - Solve a symmetric or Hermitian tridiagonal eigenproblem directly
+       from its diagonal and subdiagonal.
 
 API reference
 =============
@@ -41,6 +44,8 @@ API reference
 .. autofunction:: singular_value_decomposition
 
 .. autofunction:: eigenvalue_decomposition
+
+.. autofunction:: tridiagonal_eigenvalue_decomposition
 
 .. _svd-evd-methods:
 
@@ -102,6 +107,11 @@ One-sided methods zero the U column when its singular value is below
      - Keeps the lower triangle and applies unitary similarity rotations.
        Preserves signed eigenvalues. Use for indefinite or singular inputs,
        or when only eigenvalues are needed and V can be omitted.
+   * - ``divide_and_conquer``
+     - :math:`n \times n`, real symmetric or complex Hermitian.
+     - Reduces the matrix to tridiagonal form using Givens rotations.
+       Solves independent subproblems and merges their signed eigenpairs.
+       Applies the inverse rotations to recover the original eigenvectors.
    * - ``jacobi_one_sided``
      - :math:`n \times n`, real symmetric or complex Hermitian positive definite.
      - Recomputes column norms and returns normalized final columns as
@@ -127,6 +137,38 @@ power, **supply the shifted matrix** :math:`A + \mathrm{shift}\,I`; the
 generator subtracts ``shift`` from each final Rayleigh quotient. Use the
 smallest shift that gives a comfortably positive-definite input, since a
 large shift makes the eigenvalue ratios closer to one.
+
+Tridiagonal divide and conquer
+------------------------------
+
+If the matrix is already tridiagonal, skip the dense reduction by using
+:func:`tridiagonal_eigenvalue_decomposition`. Supply the main diagonal
+first, then the lower off-diagonal, as in the symmetric case of
+:func:`tridiagonal_matrix_inverse`. For example:
+
+.. code-block:: python
+
+   from b_asic.sfg_generators import tridiagonal_eigenvalue_decomposition
+
+   graph = tridiagonal_eigenvalue_decomposition(3, values_only=True)
+   # Main diagonal [2, 2, 2], subdiagonal [-1, -1].
+   values = graph.evaluate_outputs([2, 2, 2, -1, -1])
+
+Both entry points use the
+`Dongarra–Sorensen algorithm <https://doi.org/10.1137/0908018>`_.
+Each split removes one coupling, modifying the two adjacent diagonal
+entries. Each merge restores that coupling as a rank-one update in the
+child eigenbases. The graph solves the resulting secular equation for
+each root independently, with ``iterations`` rational corrections (default
+20). This is graph parallelism, not a threaded Python evaluator.
+
+Deflation keeps negligible couplings and nearly coincident poles out of
+the secular equation. The tolerance is the larger of ``eps_safe`` and
+eight times binary64 machine epsilon times a local spectral bound.
+Choose an absolute floor appropriate for the target precision. Deflation
+masks arithmetic rather than shrinking the graph at runtime. Even with
+``values_only=True``, each merge needs boundary rows of its child eigenvectors.
+The output order is not guaranteed to be sorted.
 
 Graph size and precision
 ------------------------
