@@ -55,6 +55,41 @@ API reference
 
 .. autoclass:: Leaf
 
+LDLT and Cholesky inversion modes
+================================
+
+:func:`ldlt_matrix_inverse` and :func:`cholesky_matrix_inverse` support
+four ways to compute the inverse after factorization::
+
+    from b_asic.sfg_generators import cholesky_matrix_inverse, ldlt_matrix_inverse
+
+    ldlt = ldlt_matrix_inverse(8, mode="recursive")
+    chol = cholesky_matrix_inverse(8, mode="recursive", data_type="split")
+    hybrid = cholesky_matrix_inverse(8, mode="hybrid", hybrid_split=3)
+
+* ``"eqs"`` (default) solves directly for the inverse entries without forming
+  the full triangular inverse.
+* ``"mult"`` forms the inverse of the lower triangular factor by substitution,
+  then multiplies the inverse factors.
+* ``"recursive"`` forms the same product using the recursive method of
+  :func:`triangular_matrix_inverse`. LDLT has a unit triangular factor;
+  Cholesky reuses the reciprocal square roots from the factorization.
+  Neither needs additional reciprocals.
+* ``"hybrid"`` recursively inverts the leading ``hybrid_split`` rows and
+  columns of the triangular factor, then solves all remaining rows by
+  substitution. The sums start with a negative term, so a late diagonal
+  scaling need not be followed by a negation.
+
+Set ``hybrid_split`` only in hybrid mode. It is fixed when the graph is
+generated and defaults to ``max(1, N // 2)``. A split of 1 leaves all
+off-diagonal entries to substitution; a split of N gives full recursion.
+
+The recursive method exposes independent diagonal blocks and balanced
+sums, but the factorization produces columns of the triangular factor at
+different times. Substitution can overlap more effectively with it. Compare
+the complete graphs for the intended arithmetic and resource limits.
+The separate block and tiled generators retain their existing modes.
+
 Schur-complement matrix inversion
 =================================
 
@@ -105,7 +140,11 @@ to override either at a particular terminal block::
 
 An inherited method also inherits global leaf options, with local options taking
 precedence. An explicitly selected method starts with that method's defaults.
-QR leaves accept ``method`` and ``mode``; LDLT and Cholesky accept ``mode``.
+QR leaves accept ``method`` and ``mode``; LDLT and Cholesky accept ``mode``,
+including ``leaf_options={"mode": "hybrid", "hybrid_split": 2}`` for triangular
+inversion inside each leaf. The split must fit each affected leaf. Omit
+it to choose half of each leaf independently, or override it in :class:`Leaf`.
+This does not change the outer Schur partition.
 Analytical leaves accept no options and must have size one or two. Cholesky
 leaves require positive definiteness and LDLT leaves require nonzero scalar
 pivots. Arithmetic settings (``pe``, ``data_type``, and

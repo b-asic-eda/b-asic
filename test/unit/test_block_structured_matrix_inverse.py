@@ -220,7 +220,7 @@ def test_hermitian_leaf_methods(generator, method, data_type, pe):
 
 
 @pytest.mark.parametrize("generator", GENERATORS)
-@pytest.mark.parametrize("mode", ["eqs", "mult"])
+@pytest.mark.parametrize("mode", ["eqs", "mult", "recursive", "hybrid"])
 @pytest.mark.parametrize("structure", ["symmetric", "hermitian"])
 @pytest.mark.parametrize("method", ["ldlt", "cholesky"])
 def test_factorization_modes(generator, mode, structure, method):

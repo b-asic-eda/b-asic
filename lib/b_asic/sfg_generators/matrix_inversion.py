@@ -482,7 +482,7 @@ def block_toeplitz_matrix_inverse(
     block_size: int = 2,
     structure: Literal["general", "symmetric", "hermitian"] = "general",
     leaf_method: Literal["analytical", "ldlt", "cholesky", "qr"] = "qr",
-    leaf_options: Mapping[str, str] | None = None,
+    leaf_options: Mapping[str, str | int] | None = None,
     pe: Literal["addsub", "mads"] | None = None,
     mem: bool = False,
     data_type: Literal["real", "complex", "split"] = "real",
@@ -677,7 +677,7 @@ def block_tridiagonal_matrix_inverse(
     block_size: int = 2,
     structure: Literal["general", "symmetric", "hermitian"] = "general",
     leaf_method: Literal["analytical", "ldlt", "cholesky", "qr"] = "qr",
-    leaf_options: Mapping[str, str] | None = None,
+    leaf_options: Mapping[str, str | int] | None = None,
     pe: Literal["addsub", "mads"] | None = None,
     mem: bool = False,
     data_type: Literal["real", "complex", "split"] = "real",
@@ -885,11 +885,11 @@ def _matrix_inverse_leaf(matrix, arithmetic, leaf, structure):
             _ldlt_inverse(
                 matrix,
                 arithmetic,
-                leaf.options["mode"],
                 hermitian=structure == "hermitian",
+                **leaf.options,
             )
         )
-    return complete(_cholesky_inverse(matrix, arithmetic, leaf.options["mode"]))
+    return complete(_cholesky_inverse(matrix, arithmetic, **leaf.options))
 
 
 class _BlockInverse:
@@ -997,20 +997,33 @@ class _BlockInverse:
         return self.a.graph(outputs, name)
 
 
+def _resolve_hybrid_split(size, mode, hybrid_split):
+    """Resolve the recursive leading block at graph generation, per leaf."""
+    if hybrid_split is None:
+        return max(1, size // 2) if mode == "hybrid" else None
+    _positive_int(hybrid_split, "hybrid_split")
+    if mode != "hybrid":
+        raise ValueError("hybrid_split is only valid for hybrid inversion")
+    if hybrid_split > size:
+        raise ValueError("hybrid_split must not exceed the matrix or leaf size")
+    return hybrid_split
+
+
 def triangular_matrix_inverse(
     N: int,
     name: str | None = None,
     *,
     lower: bool = True,
     unit_diagonal: bool = False,
-    method: Literal["substitution", "recursive"] = "substitution",
+    method: Literal["substitution", "recursive", "hybrid"] = "substitution",
+    hybrid_split: int | None = None,
     pe: Literal["addsub", "mads"] | None = None,
     mem: bool = False,
     data_type: Literal["real", "complex", "split"] = "real",
     multiplication_method: Literal["four", "three", "threealt"] = "four",
 ) -> SFG:
     r"""
-    Generate an SFG inverting a triangular matrix by substitution or recursion.
+    Generate an SFG inverting a triangular matrix by substitution, recursion or both.
 
     For a lower triangular matrix :math:`A`, entries above the diagonal
     vanish: :math:`A_{ij}=0` for :math:`i<j`. Solving :math:`AX=I` one
@@ -1047,9 +1060,14 @@ def triangular_matrix_inverse(
         Assume all diagonal entries are one and omit them from the inputs.
         Outputs still include the diagonal ones. No reciprocals are needed.
         For :math:`N=1` this gives a constant graph with no inputs.
-    method : {"substitution", "recursive"}, default: "substitution"
+    method : {"substitution", "recursive", "hybrid"}, default: "substitution"
         Solve in row order or recursively merge independent diagonal inverses
-        using triangular products with balanced summation.
+        using triangular products with balanced summation. ``"hybrid"`` inverts
+        a leading block recursively, then solves the remaining rows by substitution.
+    hybrid_split : int, optional
+        Leading block size for ``"hybrid"`` only, from 1 to N inclusive.
+        Defaults to ``max(1, N // 2)``. For upper input the split is applied
+        to the transposed matrix.
     pe : {"addsub", "mads", None}, optional
         AddSub, multiply-add/subtract, or separate arithmetic operations.
     mem : bool, default: False
@@ -1071,18 +1089,19 @@ def triangular_matrix_inverse(
 
     Notes
     -----
-    Both methods use :math:`O(N^3)` operations. Recursion gives
+    All methods use :math:`O(N^3)` operations. Full recursion gives
     :math:`O(\log^2 N)` arithmetic depth with unrestricted parallelism.
     Unless ``unit_diagonal=True``, each :math:`A_{ii}` must be nonzero
     and is inverted once.
     """
-    _validate_choice(method, "method", ("substitution", "recursive"))
+    _validate_choice(method, "method", ("substitution", "recursive", "hybrid"))
     return _triangular_matrix_inverse(
         N,
         name,
         lower=lower,
         unit_diagonal=unit_diagonal,
         method=method,
+        hybrid_split=hybrid_split,
         pe=pe,
         mem=mem,
         data_type=data_type,
@@ -1173,6 +1192,7 @@ def _triangular_matrix_inverse(
     lower,
     unit_diagonal,
     method,
+    hybrid_split=None,
     pe,
     mem,
     data_type,
@@ -1180,6 +1200,7 @@ def _triangular_matrix_inverse(
 ):
     """Build lower-oriented recurrences, transposing upper interfaces."""
     _validate_decomposition_arguments(N, pe)
+    hybrid_split = _resolve_hybrid_split(N, method, hybrid_split)
     if not isinstance(lower, bool):
         raise TypeError("lower must be a bool")
     if not isinstance(unit_diagonal, bool):
@@ -1195,44 +1216,46 @@ def _triangular_matrix_inverse(
         if bidiagonal
         else [(i, j) for i, j in indices if i != j or not unit_diagonal]
     )
-    matrix = {}
+    matrix = [{} for _ in range(N)]
     for address, (i, j) in enumerate(inputs):
         value = a.input(i, j, mem, address=address, real_valued=False)
-        matrix[(i, j) if lower else (j, i)] = value
+        row, col = (i, j) if lower else (j, i)
+        matrix[row][col] = value
     one = a.constant(1)
-    inverse = {
-        (i, i): one if unit_diagonal else _qr_reciprocal(a, matrix[i, i])
-        for i in range(N)
-    }
-    if method == "recursive":
-        _recursive_triangular_inverse(matrix, inverse, a, N, unit_diagonal)
+    inverse = [[None] * (i + 1) for i in range(N)]
+    for i in range(N):
+        inverse[i][i] = one if unit_diagonal else _qr_reciprocal(a, matrix[i][i])
+    if method in ("recursive", "hybrid"):
+        _recursive_triangular_inverse(
+            matrix, inverse, a, unit_diagonal=unit_diagonal, hybrid_split=hybrid_split
+        )
     elif bidiagonal:
         for i in range(1, N):
             factor = (
-                -matrix[i, i - 1]
+                -matrix[i][i - 1]
                 if unit_diagonal
-                else _qr_mac(a, None, inverse[i, i], matrix[i, i - 1], False)
+                else _qr_mac(a, None, inverse[i][i], matrix[i][i - 1], False)
             )
             for j in range(i):
-                inverse[i, j] = _qr_mac(a, None, factor, inverse[i - 1, j])
+                inverse[i][j] = _qr_mac(a, None, factor, inverse[i - 1][j])
     else:
         for i in range(1, N):
             for j in range(i):
                 accumulator = None
                 for k in range(j, i):
                     accumulator = _qr_mac(
-                        a, accumulator, matrix[i, k], inverse[k, j], False
+                        a, accumulator, matrix[i][k], inverse[k][j], False
                     )
-                inverse[i, j] = (
+                inverse[i][j] = (
                     accumulator
                     if unit_diagonal
-                    else _qr_mac(a, None, accumulator, inverse[i, i])
+                    else _qr_mac(a, None, accumulator, inverse[i][i])
                 )
     outputs = [
         a.output(
             i,
             j,
-            inverse[i, j] if lower else inverse[j, i],
+            inverse[i][j] if lower else inverse[j][i],
             mem,
             address=address,
             real_valued=unit_diagonal and i == j,
@@ -1245,8 +1268,8 @@ def _triangular_matrix_inverse(
     return a.graph(outputs, name if name is not None else default_name)
 
 
-def _recursive_triangular_inverse(matrix, inverse, a, N, unit_diagonal):
-    """Fill the strict lower triangle, starting from the inverted diagonal."""
+def _recursive_triangular_inverse(matrix, inverse, a, *, unit_diagonal, hybrid_split):
+    """Invert the leading block recursively, then append any remaining rows."""
 
     def dot(left, right, i, j, indices):
         # Split long sums into a tree, retaining fused multiply-add pairs.
@@ -1261,11 +1284,11 @@ def _recursive_triangular_inverse(matrix, inverse, a, N, unit_diagonal):
         for k in indices:
             # The diagonal term, if present, comes first in both products.
             if unit_diagonal and k == i:
-                value = right[k, j]
+                value = right[k][j]
             elif unit_diagonal and k == j:
-                value = left[i, k]
+                value = left[i][k]
             else:
-                value = _qr_mac(a, value, left[i, k], right[k, j])
+                value = _qr_mac(a, value, left[i][k], right[k][j])
         return value
 
     def invert(start, stop):
@@ -1276,15 +1299,30 @@ def _recursive_triangular_inverse(matrix, inverse, a, N, unit_diagonal):
         invert(mid, stop)
         # Y = C B⁻¹, then X21 = -D⁻¹ Y. Skip structural zeros in both factors.
         y = {
-            (i, j): dot(matrix, inverse, i, j, range(j, mid))
+            i: {j: dot(matrix, inverse, i, j, range(j, mid)) for j in range(start, mid)}
             for i in range(mid, stop)
-            for j in range(start, mid)
         }
         for i in range(mid, stop):
             for j in range(start, mid):
-                inverse[i, j] = -dot(inverse, y, i, j, range(i, mid - 1, -1))
+                inverse[i][j] = -dot(inverse, y, i, j, range(i, mid - 1, -1))
 
-    invert(0, N)
+    split = len(matrix) if hybrid_split is None else hybrid_split
+    invert(0, split)
+
+    # Accumulate with negative signs from the start. Only the final scaling
+    # needs the late-arriving reciprocal diagonal from Cholesky.
+    for i in range(split, len(matrix)):
+        for j in range(i):
+            acc = (
+                -matrix[i][j]
+                if unit_diagonal
+                else _qr_mac(a, None, matrix[i][j], inverse[j][j], False)
+            )
+            for k in range(j + 1, i):
+                acc = _qr_mac(a, acc, matrix[i][k], inverse[k][j], False)
+            inverse[i][j] = (
+                acc if unit_diagonal else _qr_mac(a, None, acc, inverse[i][i])
+            )
 
 
 def vandermonde_matrix_inverse(
@@ -1658,16 +1696,20 @@ def _qr_apply_right(matrix, transformations, arithmetic, method):
     return result
 
 
-def _validate_factorization_inverse(N, mode, pe):
+_SCALAR_INVERSE_MODES = ("eqs", "mult", "recursive", "hybrid")
+
+
+def _validate_factorization_inverse(N, mode, pe, *, modes=("eqs", "mult")):
     _validate_decomposition_arguments(N, pe)
-    _validate_choice(mode, "mode", ("eqs", "mult"))
+    _validate_choice(mode, "mode", modes)
 
 
 def ldlt_matrix_inverse(
     N: int,
     name: str | None = None,
     *,
-    mode: Literal["eqs", "mult"] = "eqs",
+    mode: Literal["eqs", "mult", "recursive", "hybrid"] = "eqs",
+    hybrid_split: int | None = None,
     pe: Literal["addsub", "mads"] | None = None,
     mem: bool = False,
     data_type: Literal["real", "complex", "split"] = "real",
@@ -1686,12 +1728,20 @@ def ldlt_matrix_inverse(
         Dimension of the square input matrix.
     name : str, optional
         Graph name. Defaults to ``"LDLT matrix-inversion"``.
-    mode : {"eqs", "mult"}, default: "eqs"
+    mode : {"eqs", "mult", "recursive", "hybrid"}, default: "eqs"
         ``"eqs"`` computes the lower triangle of :math:`X` by working
         backwards from :math:`XL=(L^{-1})^H D^{-1}`. The right-hand side
         is upper triangular with diagonal :math:`D_{ii}^{-1}`, so no
         explicit :math:`L^{-1}` is needed. ``"mult"`` forms :math:`L^{-1}`
-        and evaluates the inverse product directly.
+        by substitution and evaluates the inverse product directly.
+        ``"recursive"`` uses the same product but inverts the unit triangular
+        factor by recursively merging independent diagonal blocks. Only
+        the pivots of :math:`D` require reciprocals. ``"hybrid"`` inverts
+        a leading block of :math:`L` recursively and uses substitution
+        for the remaining rows before forming the same product.
+    hybrid_split : int, optional
+        Leading block size for ``"hybrid"`` only, from 1 to N inclusive.
+        Defaults to ``max(1, N // 2)``.
     pe : {"addsub", "mads", None}, optional
         Processing element to use. None means separate Addition and Subtraction.
     mem : bool, default: False
@@ -1725,7 +1775,8 @@ def ldlt_matrix_inverse(
         :math:`N(N+1)/2` entries in packed lower-triangular row order,
         including the diagonal.
     """
-    _validate_factorization_inverse(N, mode, pe)
+    _validate_factorization_inverse(N, mode, pe, modes=_SCALAR_INVERSE_MODES)
+    hybrid_split = _resolve_hybrid_split(N, mode, hybrid_split)
     arithmetic = _MatrixArithmetic(data_type, multiplication_method, pe)
     if name is None:
         name = "LDLT matrix-inversion"
@@ -1734,7 +1785,7 @@ def ldlt_matrix_inverse(
     for i in range(N):
         for j in range(i + 1):
             A[i][j] = arithmetic.input(i, j, mem)
-    res = _ldlt_inverse(A, arithmetic, mode)
+    res = _ldlt_inverse(A, arithmetic, mode, hybrid_split=hybrid_split)
     return arithmetic.graph(
         [
             arithmetic.output(i, j, res[i][j], mem)
@@ -1745,7 +1796,7 @@ def ldlt_matrix_inverse(
     )
 
 
-def _ldlt_inverse(A, arithmetic, mode, *, hermitian=True):
+def _ldlt_inverse(A, arithmetic, mode, *, hermitian=True, hybrid_split=None):
     """Build inverse sources shared by scalar and Schur generators."""
     pe = arithmetic.pe
     real_diagonal = hermitian or arithmetic.data_type == "real"
@@ -1759,6 +1810,12 @@ def _ldlt_inverse(A, arithmetic, mode, *, hermitian=True):
     def ldl_l_inv(L):
         N_local = len(L)
         L_inv = [[None for _ in range(N_local)] for _ in range(N_local)]
+        if mode in ("recursive", "hybrid"):
+            _recursive_triangular_inverse(
+                L, L_inv, arithmetic, unit_diagonal=True, hybrid_split=hybrid_split
+            )
+            return L_inv
+
         for i in range(1, N_local):
             for j in range(i - 1, -1, -1):
                 if pe == "mads":
@@ -1916,20 +1973,17 @@ def _ldlt_inverse(A, arithmetic, mode, *, hermitian=True):
 
     L, _, D_inv = _ldlt_decomposition(A, arithmetic, hermitian=hermitian)
 
-    if mode == "mult":
-        L_inv = ldl_l_inv(L)
-        res = ldl_matmul(L_inv, D_inv)
-    else:
-        res = ldl_eqs(L, D_inv)
-
-    return res
+    if mode == "eqs":
+        return ldl_eqs(L, D_inv)
+    return ldl_matmul(ldl_l_inv(L), D_inv)
 
 
 def cholesky_matrix_inverse(
     N: int,
     name: str | None = None,
     *,
-    mode: Literal["eqs", "mult"] = "eqs",
+    mode: Literal["eqs", "mult", "recursive", "hybrid"] = "eqs",
+    hybrid_split: int | None = None,
     pe: Literal["addsub", "mads"] | None = None,
     mem: bool = False,
     data_type: Literal["real", "complex", "split"] = "real",
@@ -1948,11 +2002,19 @@ def cholesky_matrix_inverse(
         Dimension of the square input matrix.
     name : str, optional
         Graph name. Defaults to ``"Cholesky matrix-inversion"``.
-    mode : {"eqs", "mult"}, default: "eqs"
+    mode : {"eqs", "mult", "recursive", "hybrid"}, default: "eqs"
         ``"eqs"`` uses the lower triangle of :math:`XL=(L^{-1})^H` to
         compute :math:`X` by backward substitution. Only the diagonal of
         :math:`L^{-1}` is needed. ``"mult"`` forms :math:`L^{-1}` and
         multiplies it on the left by its conjugate transpose.
+        ``"recursive"`` uses the same product but forms :math:`L^{-1}` by
+        recursively merging independent diagonal blocks, reusing the
+        reciprocal square roots from the factorization. ``"hybrid"`` inverts
+        a leading block of :math:`L` recursively and uses substitution
+        for the remaining rows before forming the same product.
+    hybrid_split : int, optional
+        Leading block size for ``"hybrid"`` only, from 1 to N inclusive.
+        Defaults to ``max(1, N // 2)``.
     pe : {"addsub", "mads", None}, optional
         Processing element to use. None means separate Addition and Subtraction.
     mem : bool, default: False
@@ -1986,7 +2048,8 @@ def cholesky_matrix_inverse(
         :math:`N(N+1)/2` entries in packed lower-triangular row order,
         including the diagonal.
     """
-    _validate_factorization_inverse(N, mode, pe)
+    _validate_factorization_inverse(N, mode, pe, modes=_SCALAR_INVERSE_MODES)
+    hybrid_split = _resolve_hybrid_split(N, mode, hybrid_split)
     arithmetic = _MatrixArithmetic(data_type, multiplication_method, pe)
     if name is None:
         name = "Cholesky matrix-inversion"
@@ -1995,7 +2058,7 @@ def cholesky_matrix_inverse(
     for i in range(N):
         for j in range(i + 1):
             A[i][j] = arithmetic.input(i, j, mem)
-    res = _cholesky_inverse(A, arithmetic, mode)
+    res = _cholesky_inverse(A, arithmetic, mode, hybrid_split=hybrid_split)
     return arithmetic.graph(
         [
             arithmetic.output(i, j, res[i][j], mem)
@@ -2006,7 +2069,7 @@ def cholesky_matrix_inverse(
     )
 
 
-def _cholesky_inverse(A, arithmetic, mode):
+def _cholesky_inverse(A, arithmetic, mode, *, hybrid_split=None):
     """Build inverse sources shared by scalar and Schur generators."""
     pe = arithmetic.pe
 
@@ -2208,13 +2271,16 @@ def _cholesky_inverse(A, arithmetic, mode):
 
     L, L_inv_diag = _cholesky_decomposition(A, arithmetic)
 
-    if mode == "mult":
-        L_inv = chol_l_inv(L, L_inv_diag)
-        res = chol_matmul(L_inv)
+    if mode == "eqs":
+        return chol_eqs(L, L_inv_diag)
+    if mode in ("recursive", "hybrid"):
+        L_inv = L_inv_diag
+        _recursive_triangular_inverse(
+            L, L_inv, arithmetic, unit_diagonal=False, hybrid_split=hybrid_split
+        )
     else:
-        res = chol_eqs(L, L_inv_diag)
-
-    return res
+        L_inv = chol_l_inv(L, L_inv_diag)
+    return chol_matmul(L_inv)
 
 
 def block_ldlt_matrix_inverse(
@@ -3535,13 +3601,14 @@ class Leaf:
         Algorithm-specific keyword arguments. With an inherited method, these
         override the generator's ``leaf_options``. QR accepts ``method``
         ("householder" or "givens") and ``mode`` ("eqs", "mult", "implicitq",
-        or "implicitq_eqs"). LDLT and Cholesky accept ``mode`` ("eqs" or
-        "mult"). Analytical leaves accept no options and have size at most 2.
+        or "implicitq_eqs"). LDLT and Cholesky accept ``mode`` ("eqs", "mult",
+        "recursive" or "hybrid") and, in hybrid mode, ``hybrid_split`` relative
+        to the leaf size. Analytical leaves accept no options and have size at most 2.
     """
 
     size: int
     method: Literal["analytical", "ldlt", "cholesky", "qr"] | None = None
-    options: Mapping[str, str] | None = None
+    options: Mapping[str, str | int] | None = None
 
 
 type _SchurPartition = int | Leaf | tuple[_SchurPartition, _SchurPartition] | list[int]
@@ -3555,14 +3622,14 @@ def _schur_partition(
     _validate_choice(leaf_method, "leaf_method", methods)
     _positive_int(block_size, "block_size")
 
-    def options_for(method, options):
+    def options_for(method, options, size):
         if options is not None and not isinstance(options, Mapping):
             raise TypeError("leaf options must be a mapping")
         options = dict(options or {})
         allowed = (
             {"mode", "method"}
             if method == "qr"
-            else {"mode"}
+            else {"mode", "hybrid_split"}
             if method != "analytical"
             else set()
         )
@@ -3575,7 +3642,7 @@ def _schur_partition(
             modes = (
                 ("eqs", "mult", "implicitq", "implicitq_eqs")
                 if method == "qr"
-                else ("eqs", "mult")
+                else _SCALAR_INVERSE_MODES
             )
             _validate_choice(options["mode"], f"{method} leaf mode", modes)
         if method == "qr":
@@ -3583,10 +3650,16 @@ def _schur_partition(
             _validate_choice(
                 options["method"], "QR leaf method", ("householder", "givens")
             )
+        elif method in ("ldlt", "cholesky"):
+            split = _resolve_hybrid_split(
+                size, options["mode"], options.get("hybrid_split")
+            )
+            if split is not None:
+                options["hybrid_split"] = split
         return options
 
     # Validate global options even when every explicit leaf overrides them.
-    options_for(leaf_method, leaf_options)
+    options_for(leaf_method, leaf_options, N)
 
     def resolve_leaf(leaf):
         _positive_int(leaf.size, "Leaf size")
@@ -3596,7 +3669,7 @@ def _schur_partition(
             raise TypeError("leaf options must be a mapping")
         options = dict(leaf_options or {}) if leaf.method is None else {}
         options.update(leaf.options or {})
-        options = options_for(method, options)
+        options = options_for(method, options, leaf.size)
         if method == "analytical" and leaf.size > 2:
             raise ValueError("Analytical leaf size must be at most 2")
         if structure == "general" and method in ("ldlt", "cholesky"):
@@ -3658,7 +3731,7 @@ def schur_matrix_inverse(
     partition: Literal["balanced", "top", "bot"] | _SchurPartition = "balanced",
     block_size: int = 2,
     leaf_method: Literal["analytical", "ldlt", "cholesky", "qr"] = "analytical",
-    leaf_options: Mapping[str, str] | None = None,
+    leaf_options: Mapping[str, str | int] | None = None,
     structure: Literal["general", "symmetric", "hermitian"] = "hermitian",
     pe: Literal["addsub", "mads"] | None = None,
     mem: bool = False,

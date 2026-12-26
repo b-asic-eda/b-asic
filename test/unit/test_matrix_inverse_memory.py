@@ -17,6 +17,7 @@ from b_asic.sfg_generators import (
     cholesky_matrix_inverse,
     ldlt_matrix_inverse,
     tile_ldlt_matrix_inverse,
+    triangular_matrix_inverse,
 )
 from b_asic.special_operations import Input, MemoryRead, MemoryWrite, Output
 from b_asic.utility_operations import ComplexToReal, RealToComplex, Sink
@@ -36,7 +37,76 @@ _GENERATORS_AND_MODES = [
         if generator is analytical_block_matrix_inverse
         else ("eqs", "mult")
     )
+] + [
+    (generator, mode)
+    for generator in (ldlt_matrix_inverse, cholesky_matrix_inverse)
+    for mode in ("recursive", "hybrid")
 ]
+
+
+@pytest.mark.parametrize(
+    ("generator", "selector"),
+    [
+        (triangular_matrix_inverse, "method"),
+        (ldlt_matrix_inverse, "mode"),
+        (cholesky_matrix_inverse, "mode"),
+    ],
+)
+def test_hybrid_split(generator, selector):
+    size = 7
+    lower = np.tril_indices(size)
+    factor = np.random.default_rng(42).standard_normal((size, size))
+    matrix = factor @ factor.T + np.eye(size)
+    if generator is triangular_matrix_inverse:
+        matrix = np.tril(matrix)
+    expected = np.linalg.inv(matrix)[lower]
+
+    def profile(graph):
+        np.testing.assert_allclose(
+            graph.evaluate_outputs(matrix[lower]), expected, atol=1e-12
+        )
+        return [len(step) for step in graph.get_precedence_list()]
+
+    options = {selector: "hybrid"}
+    profiles = [
+        profile(generator(size, **options, hybrid_split=k)) for k in range(1, size + 1)
+    ]
+    assert profiles[0] != profiles[-1]
+    assert profile(generator(size, **options)) == profiles[size // 2 - 1]
+    assert profile(generator(size, **{selector: "recursive"})) == profiles[-1]
+    for invalid in (0, -1, size + 1):
+        with pytest.raises(ValueError, match="hybrid_split"):
+            generator(size, **options, hybrid_split=invalid)
+    for invalid in (True, 1.5, "2"):
+        with pytest.raises(TypeError, match="hybrid_split"):
+            generator(size, **options, hybrid_split=invalid)
+    with pytest.raises(ValueError, match="hybrid_split"):
+        generator(size, hybrid_split=2)
+
+
+@pytest.mark.parametrize("generator", [ldlt_matrix_inverse, cholesky_matrix_inverse])
+def test_recursive_factor_inverse_work_and_depth(generator):
+    mult = generator(8, mode="mult")
+    recursive = generator(8, mode="recursive")
+    # Reuse the factorization's diagonal normalization, not new reciprocals.
+    assert recursive.operation_counter() == mult.operation_counter()
+    eqs = generator(8, mode="eqs")
+    assert len(recursive.get_precedence_list()) < len(eqs.get_precedence_list())
+    # Long dot products combine independent MADS pairs with a balanced sum.
+    assert generator(8, mode="recursive", pe="mads").operation_counter()["add"] > 0
+
+
+@pytest.mark.parametrize(
+    "generator",
+    [
+        block_ldlt_matrix_inverse,
+        block_cholesky_matrix_inverse,
+        tile_ldlt_matrix_inverse,
+    ],
+)
+def test_block_and_tile_inverse_reject_recursive_mode(generator):
+    with pytest.raises(ValueError, match="mode"):
+        generator(4, mode="recursive")
 
 
 @pytest.mark.parametrize(("generator", "mode"), _GENERATORS_AND_MODES)

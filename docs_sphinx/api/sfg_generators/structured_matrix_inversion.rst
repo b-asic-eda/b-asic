@@ -28,7 +28,7 @@ For matrices without these patterns, see :doc:`dense_matrix_inversion`.
    * - :func:`bidiagonal_matrix_inverse`
      - Use product recurrences for a lower or upper bidiagonal matrix.
    * - :func:`triangular_matrix_inverse`
-     - Invert a lower or upper triangular matrix by substitution or recursion.
+     - Invert a lower or upper triangular matrix by substitution, recursion or both.
    * - :func:`block_toeplitz_matrix_inverse`
      - Apply block Levinson recurrences to a matrix with constant block
        diagonals.
@@ -117,6 +117,7 @@ These generators share ``pe``, ``mem``, ``data_type``, and
     bidiagonal = bidiagonal_matrix_inverse(4, lower=False, pe="mads")
     triangular = triangular_matrix_inverse(4, lower=True, unit_diagonal=True)
     recursive = triangular_matrix_inverse(7, lower=False, method="recursive")
+    hybrid = triangular_matrix_inverse(7, method="hybrid", hybrid_split=3)
 
 ``hankel_matrix_inverse`` takes ``h[0], ..., h[2*N-2]``, where
 ``H[i,j] = h[i+j]``. These are the first column followed by the remaining
@@ -157,7 +158,11 @@ The default ``method="substitution"`` solves one row at a time.
 ``method="recursive"`` halves the diagonal into independent blocks down to
 scalar entries, then forms the off-diagonal blocks using two triangular
 products per merge. Odd dimensions use blocks differing by one in size.
-Both methods use cubic work, but balanced sums in the recursive graph give
+``method="hybrid"`` inverts the leading block recursively, then solves
+the remaining rows by substitution (columns for upper input). Its
+``hybrid_split`` is the leading block size, from 1 to N inclusive, and
+defaults to ``max(1, N // 2)``. It is only valid for the hybrid method.
+All methods use cubic work, but balanced sums in the fully recursive graph give
 :math:`O(\log^2 N)` arithmetic depth before resource constraints. The
 different summation orders can lead to different rounding errors.
 
