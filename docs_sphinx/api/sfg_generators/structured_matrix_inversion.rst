@@ -28,7 +28,7 @@ For matrices without these patterns, see :doc:`dense_matrix_inversion`.
    * - :func:`bidiagonal_matrix_inverse`
      - Use product recurrences for a lower or upper bidiagonal matrix.
    * - :func:`triangular_matrix_inverse`
-     - Invert a lower or upper triangular matrix by substitution.
+     - Invert a lower or upper triangular matrix by substitution or recursion.
    * - :func:`block_toeplitz_matrix_inverse`
      - Apply block Levinson recurrences to a matrix with constant block
        diagonals.
@@ -116,6 +116,7 @@ These generators share ``pe``, ``mem``, ``data_type``, and
     )
     bidiagonal = bidiagonal_matrix_inverse(4, lower=False, pe="mads")
     triangular = triangular_matrix_inverse(4, lower=True, unit_diagonal=True)
+    recursive = triangular_matrix_inverse(7, lower=False, method="recursive")
 
 ``hankel_matrix_inverse`` takes ``h[0], ..., h[2*N-2]``, where
 ``H[i,j] = h[i+j]``. These are the first column followed by the remaining
@@ -148,9 +149,17 @@ triangle in packed row order.
 
 ``triangular_matrix_inverse`` takes and returns the selected triangle in
 packed row order. ``lower=True`` selects lower triangular matrices and
-``lower=False`` selects upper triangular matrices. Substitution uses cubic
-arithmetic. For example, upper-triangular order for N=3 is
+``lower=False`` selects upper triangular matrices. For example, upper-triangular
+order for N=3 is
 ``(0,0), (0,1), (0,2), (1,1), (1,2), (2,2)``.
+
+The default ``method="substitution"`` solves one row at a time.
+``method="recursive"`` halves the diagonal into independent blocks down to
+scalar entries, then forms the off-diagonal blocks using two triangular
+products per merge. Odd dimensions use blocks differing by one in size.
+Both methods use cubic work, but balanced sums in the recursive graph give
+:math:`O(\log^2 N)` arithmetic depth before resource constraints. The
+different summation orders can lead to different rounding errors.
 
 Both bidiagonal and triangular inversion accept ``unit_diagonal=True``:
 diagonals are assumed to be one, their inputs are omitted, and no reciprocals

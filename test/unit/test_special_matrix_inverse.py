@@ -1,5 +1,7 @@
 """Structured inverse algorithms, arithmetic selection, and compact interfaces."""
 
+from functools import partial
+
 import numpy as np
 import pytest
 from scipy.linalg import toeplitz
@@ -14,6 +16,8 @@ from b_asic.sfg_generators import (
     vandermonde_matrix_inverse,
 )
 from b_asic.special_operations import Input, MemoryRead, MemoryWrite, Output
+
+_recursive_triangular = partial(triangular_matrix_inverse, method="recursive")
 
 
 def _check(graph, inputs, expected, data_type, pe, mem):
@@ -222,9 +226,17 @@ def test_tridiagonal(size, structure, data_type, pe):
 
 
 @pytest.mark.parametrize(
-    "generator", [bidiagonal_matrix_inverse, triangular_matrix_inverse]
+    ("generator", "size"),
+    [
+        (bidiagonal_matrix_inverse, 1),
+        (bidiagonal_matrix_inverse, 4),
+        (triangular_matrix_inverse, 1),
+        (triangular_matrix_inverse, 4),
+        (_recursive_triangular, 1),
+        (_recursive_triangular, 4),
+        (_recursive_triangular, 7),
+    ],
 )
-@pytest.mark.parametrize("size", [1, 4])
 @pytest.mark.parametrize("lower", [False, True])
 @pytest.mark.parametrize("unit_diagonal", [False, True])
 @pytest.mark.parametrize("data_type", ["real", "complex", "split"])
@@ -254,6 +266,26 @@ def test_triangular(generator, size, lower, unit_diagonal, data_type, pe):
     _check(graph, inputs, np.linalg.inv(matrix)[indices], data_type, pe, False)
     if unit_diagonal:
         assert not graph.find_by_type(Reciprocal)
+
+
+def test_recursive_triangular_depth():
+    default = triangular_matrix_inverse(8)
+    substitution = triangular_matrix_inverse(8, method="substitution")
+    recursive = triangular_matrix_inverse(8, method="recursive")
+    assert default.operation_counter() == substitution.operation_counter()
+    depth = len(substitution.get_precedence_list())
+    assert len(default.get_precedence_list()) == depth
+    assert len(recursive.get_precedence_list()) < depth
+    for graph in (substitution, recursive):
+        assert graph.operation_counter()["mul"] == 112
+        assert len(graph.find_by_type(Reciprocal)) == 8
+
+
+def test_triangular_invalid_method():
+    with pytest.raises(ValueError, match="method"):
+        triangular_matrix_inverse(3, method="bidiagonal")
+    with pytest.raises(TypeError, match="method"):
+        triangular_matrix_inverse(3, method=None)
 
 
 @pytest.mark.parametrize(
@@ -335,6 +367,7 @@ def test_hankel_zero_original_leading_minor(data_type, method):
         tridiagonal_matrix_inverse,
         bidiagonal_matrix_inverse,
         triangular_matrix_inverse,
+        _recursive_triangular,
     ],
 )
 @pytest.mark.parametrize("multiplication_method", ["four", "three", "threealt"])
@@ -372,7 +405,8 @@ def test_additional_split_methods_and_memory(generator, multiplication_method, p
 
 
 @pytest.mark.parametrize(
-    "generator", [bidiagonal_matrix_inverse, triangular_matrix_inverse]
+    "generator",
+    [bidiagonal_matrix_inverse, triangular_matrix_inverse, _recursive_triangular],
 )
 @pytest.mark.parametrize("lower", [False, True])
 @pytest.mark.parametrize("unit_diagonal", [False, True])

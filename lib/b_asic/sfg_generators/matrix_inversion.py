@@ -1003,13 +1003,14 @@ def triangular_matrix_inverse(
     *,
     lower: bool = True,
     unit_diagonal: bool = False,
+    method: Literal["substitution", "recursive"] = "substitution",
     pe: Literal["addsub", "mads"] | None = None,
     mem: bool = False,
     data_type: Literal["real", "complex", "split"] = "real",
     multiplication_method: Literal["four", "three", "threealt"] = "four",
 ) -> SFG:
     r"""
-    Generate an SFG inverting a triangular matrix by substitution.
+    Generate an SFG inverting a triangular matrix by substitution or recursion.
 
     For a lower triangular matrix :math:`A`, entries above the diagonal
     vanish: :math:`A_{ij}=0` for :math:`i<j`. Solving :math:`AX=I` one
@@ -1021,7 +1022,17 @@ def triangular_matrix_inverse(
         X_{ij}=-\frac{1}{A_{ii}}\sum_{k=j}^{i-1} A_{ik}X_{kj},
         \quad j<i.
 
-    For upper triangular input, the graph applies the same recurrence to
+    Alternatively, split the diagonal into two nearly equal blocks. The
+    recursive method inverts them independently and combines them using
+
+    .. math::
+
+        \begin{bmatrix} B & 0 \\ C & D \end{bmatrix}^{-1}
+        = \begin{bmatrix}
+            B^{-1} & 0 \\ -D^{-1}(CB^{-1}) & D^{-1}
+          \end{bmatrix}.
+
+    For upper triangular input, the graph applies the selected method to
     :math:`A^T` and transposes the result, since :math:`(A^T)^{-1}=X^T`.
 
     Parameters
@@ -1036,6 +1047,9 @@ def triangular_matrix_inverse(
         Assume all diagonal entries are one and omit them from the inputs.
         Outputs still include the diagonal ones. No reciprocals are needed.
         For :math:`N=1` this gives a constant graph with no inputs.
+    method : {"substitution", "recursive"}, default: "substitution"
+        Solve in row order or recursively merge independent diagonal inverses
+        using triangular products with balanced summation.
     pe : {"addsub", "mads", None}, optional
         AddSub, multiply-add/subtract, or separate arithmetic operations.
     mem : bool, default: False
@@ -1057,15 +1071,18 @@ def triangular_matrix_inverse(
 
     Notes
     -----
-    Substitution uses :math:`O(N^3)` operations. Unless ``unit_diagonal=True``,
-    each :math:`A_{ii}` must be nonzero and is inverted once.
+    Both methods use :math:`O(N^3)` operations. Recursion gives
+    :math:`O(\log^2 N)` arithmetic depth with unrestricted parallelism.
+    Unless ``unit_diagonal=True``, each :math:`A_{ii}` must be nonzero
+    and is inverted once.
     """
+    _validate_choice(method, "method", ("substitution", "recursive"))
     return _triangular_matrix_inverse(
         N,
         name,
         lower=lower,
         unit_diagonal=unit_diagonal,
-        bidiagonal=False,
+        method=method,
         pe=pe,
         mem=mem,
         data_type=data_type,
@@ -1141,7 +1158,7 @@ def bidiagonal_matrix_inverse(
         name,
         lower=lower,
         unit_diagonal=unit_diagonal,
-        bidiagonal=True,
+        method="bidiagonal",
         pe=pe,
         mem=mem,
         data_type=data_type,
@@ -1155,7 +1172,7 @@ def _triangular_matrix_inverse(
     *,
     lower,
     unit_diagonal,
-    bidiagonal,
+    method,
     pe,
     mem,
     data_type,
@@ -1167,6 +1184,7 @@ def _triangular_matrix_inverse(
         raise TypeError("lower must be a bool")
     if not isinstance(unit_diagonal, bool):
         raise TypeError("unit_diagonal must be a bool")
+    bidiagonal = method == "bidiagonal"
     a = _MatrixArithmetic(data_type, multiplication_method, pe)
     indices = [
         (i, j) for i in range(N) for j in (range(i + 1) if lower else range(i, N))
@@ -1182,19 +1200,24 @@ def _triangular_matrix_inverse(
         value = a.input(i, j, mem, address=address, real_valued=False)
         matrix[(i, j) if lower else (j, i)] = value
     one = a.constant(1)
-    inverse = {}
-    for i in range(N):
-        inverse[i, i] = one if unit_diagonal else _qr_reciprocal(a, matrix[i, i])
-        if bidiagonal and i:
+    inverse = {
+        (i, i): one if unit_diagonal else _qr_reciprocal(a, matrix[i, i])
+        for i in range(N)
+    }
+    if method == "recursive":
+        _recursive_triangular_inverse(matrix, inverse, a, N, unit_diagonal)
+    elif bidiagonal:
+        for i in range(1, N):
             factor = (
                 -matrix[i, i - 1]
                 if unit_diagonal
                 else _qr_mac(a, None, inverse[i, i], matrix[i, i - 1], False)
             )
-        for j in range(i):
-            if bidiagonal:
+            for j in range(i):
                 inverse[i, j] = _qr_mac(a, None, factor, inverse[i - 1, j])
-            else:
+    else:
+        for i in range(1, N):
+            for j in range(i):
                 accumulator = None
                 for k in range(j, i):
                     accumulator = _qr_mac(
@@ -1220,6 +1243,48 @@ def _triangular_matrix_inverse(
         "Bidiagonal matrix-inversion" if bidiagonal else "Triangular matrix-inversion"
     )
     return a.graph(outputs, name if name is not None else default_name)
+
+
+def _recursive_triangular_inverse(matrix, inverse, a, N, unit_diagonal):
+    """Fill the strict lower triangle, starting from the inverted diagonal."""
+
+    def dot(left, right, i, j, indices):
+        # Split long sums into a tree, retaining fused multiply-add pairs.
+        if len(indices) > 2:
+            mid = len(indices) // 2
+            return _qr_addsub(
+                a,
+                dot(left, right, i, j, indices[:mid]),
+                dot(left, right, i, j, indices[mid:]),
+            )
+        value = None
+        for k in indices:
+            # The diagonal term, if present, comes first in both products.
+            if unit_diagonal and k == i:
+                value = right[k, j]
+            elif unit_diagonal and k == j:
+                value = left[i, k]
+            else:
+                value = _qr_mac(a, value, left[i, k], right[k, j])
+        return value
+
+    def invert(start, stop):
+        if stop - start == 1:
+            return
+        mid = (start + stop) // 2
+        invert(start, mid)
+        invert(mid, stop)
+        # Y = C B⁻¹, then X21 = -D⁻¹ Y. Skip structural zeros in both factors.
+        y = {
+            (i, j): dot(matrix, inverse, i, j, range(j, mid))
+            for i in range(mid, stop)
+            for j in range(start, mid)
+        }
+        for i in range(mid, stop):
+            for j in range(start, mid):
+                inverse[i, j] = -dot(inverse, y, i, j, range(i, mid - 1, -1))
+
+    invert(0, N)
 
 
 def vandermonde_matrix_inverse(
