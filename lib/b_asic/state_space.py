@@ -155,9 +155,9 @@ class StateSpace:
 
         Returns
         -------
-        state_equation : sympy.Equality or None
+        state_equation : :class:`sympy.Equality <sympy.core.relational.Equality>` or None
             Symbolic state-update equation, or None if the system has no states.
-        output_equation : sympy.Equality or None
+        output_equation : :class:`sympy.Equality <sympy.core.relational.Equality>` or None
             Symbolic output equation, or None if the system has no outputs.
 
         Notes

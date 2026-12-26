@@ -51,6 +51,7 @@ intersphinx_mapping = {
     "matplotlib": ("https://matplotlib.org/stable/", None),
     "numpy": ("https://numpy.org/doc/stable/", None),
     "scipy": ("https://docs.scipy.org/doc/scipy/", None),
+    "sympy": ("https://docs.sympy.org/latest/", None),
     "networkx": ("https://networkx.org/documentation/stable", None),
     "mplsignal": ("https://mplsignal.readthedocs.io/en/stable/", None),
     "pulp": ("https://coin-or.github.io/pulp/", None),
@@ -137,5 +138,21 @@ def fix_qt_signal_docstring(app, what, name, obj, options, lines):
         lines[:] = [line.replace("*types", r"\*types") for line in lines]
 
 
+# Autodoc sees the type-checking-only sp alias, not SymPy's inventory names.
+_SYMPY_TYPES = {
+    "sp.Basic": "sympy.core.basic.Basic",
+    "sp.Expr": "sympy.core.expr.Expr",
+    "sp.ImmutableDenseMatrix": "sympy.matrices.immutable.ImmutableDenseMatrix",
+    "sp.Symbol": "sympy.core.symbol.Symbol",
+}
+
+
+def resolve_sympy_type(app, env, node, contnode):
+    """Expand SymPy targets before intersphinx runs, preserving the displayed name."""
+    if node.get("refdomain") == "py" and node["reftarget"] in _SYMPY_TYPES:
+        node["reftarget"] = _SYMPY_TYPES[node["reftarget"]]
+
+
 def setup(app):
     app.connect("autodoc-process-docstring", fix_qt_signal_docstring)
+    app.connect("missing-reference", resolve_sympy_type, priority=400)

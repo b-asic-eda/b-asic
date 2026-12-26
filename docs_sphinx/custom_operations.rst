@@ -168,8 +168,9 @@ Displaying and exporting expressions
     renders a call using the class name.
 
 ``_sympy(self, inputs, output_index, context)``
-    ``inputs`` is a sequence of SymPy expressions in input-port order.
-    The exporter converts Boolean predicates to ``Piecewise`` expressions
+    ``inputs`` is a sequence of SymPy :class:`expressions <sympy.core.expr.Expr>`
+    in input-port order. The exporter converts :class:`~sympy.logic.boolalg.Boolean`
+    predicates to :class:`~sympy.functions.elementary.piecewise.Piecewise` expressions
     (1 for true, 0 for false) unless they drive the condition port of
     ``Select``, where they remain symbolic predicates.
 

@@ -76,16 +76,18 @@ their numerical values.
 States and transfer functions
 -----------------------------
 
-All expression vectors are immutable SymPy column matrices. Inputs and outputs
-follow graph interface order, with ``input_ids`` and ``output_ids`` identifying
-their graph nodes. In stateful results, states follow qualified graph ID order
-and ``state_ids`` identifies their graph nodes. A stateless result contains no
+All expression vectors are
+:class:`immutable SymPy column matrices <sympy.matrices.immutable.ImmutableDenseMatrix>`.
+Inputs and outputs follow graph interface order, with ``input_ids`` and
+``output_ids`` identifying their graph nodes. In stateful results, states
+follow qualified graph ID order and ``state_ids`` identifies their graph nodes.
+A stateless result contains no
 ``states``, ``next_state``, ``initial_state``, or ``state_ids`` attributes. Explicit
 ``to_ss()`` conversion still provides the correctly shaped empty A, B, and C
 matrices for a stateless system, with D holding its direct response.
 
-Inputs marked ``real_valued=True`` produce symbols with the SymPy assumption
-``real=True``. ``False`` and ``None`` leave the real assumption unspecified, so
+Inputs marked ``real_valued=True`` produce :class:`symbols <sympy.core.symbol.Symbol>`
+with the SymPy assumption ``real=True``. ``False`` and ``None`` leave it unspecified, so
 the inputs may be real or complex. The split input and output interfaces from
 ``complex_to_real()`` are marked real-valued, and symbolic export preserves those
 input assumptions. Real-valued operation modes assume their operands are
@@ -95,7 +97,8 @@ retain the necessary real/imaginary projections, which SymPy simplifies when
 its input is known to be real.
 
 Comparison predicates and their named subclasses can drive Select operations.
-Select and ReplaceZero produce SymPy ``Piecewise`` expressions. Intermediate
+Select and ReplaceZero produce SymPy
+:class:`~sympy.functions.elementary.piecewise.Piecewise` expressions. Intermediate
 comparison results remain predicates for selection; comparisons exposed as graph
 outputs, delay updates, or arithmetic inputs use 0/1 ``Piecewise`` indicators.
 Select conditions are assumed to come from Comparison operations or subclasses.
@@ -112,9 +115,10 @@ Hypot exports as ``sqrt(a**2 + b**2)`` for two real inputs. Numerical
 simulation uses ``hypot`` directly to avoid overflow or underflow in the
 intermediate squares.
 
-DontCare exports as SymPy ``nan``. It disappears when an operation ignores that
-input, and remains visible if it reaches an output. Lean omits unused inputs
-during composite expansion; a DontCare that is still referenced cannot be
+DontCare exports as SymPy :class:`nan <sympy.core.numbers.NaN>`.
+It disappears when an operation ignores that input and remains visible
+if it reaches an output. Lean omits unused inputs during composite expansion;
+a DontCare that is still referenced cannot be
 represented as a Lean real value and raises NotImplementedError.
 
 Nonlinear graphs retain their expressions, but ``to_ss()`` and ``to_tf()``
