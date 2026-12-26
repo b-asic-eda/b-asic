@@ -29,6 +29,30 @@ these graphs carry the adaptation state between samples or blocks.
    * - :func:`lattice_rls`
      - Use a least-squares lattice with storage linear in the number of taps.
 
+Choosing a data type
+====================
+
+All six generators use ``data_type="real"`` by default. Choose the mode
+when building the graph, before supplying samples to the simulator:
+
+* ``"real"`` uses real samples and real initial weights. The time-domain
+  updates omit conjugations. :func:`frequency_domain_lms` still uses complex
+  spectra internally but keeps predictions and weight corrections real.
+* ``"complex"`` uses one native complex port per sample and conjugates the
+  appropriate terms in the update. Select this mode explicitly for existing
+  simulations that supply complex samples on single ports.
+* ``"split"`` implements the same complex filter with real arithmetic. Each
+  port becomes an adjacent real/imaginary pair. For example,
+  ``rls(4, data_type="split")`` takes ``x_real, x_imag, d_real, d_imag`` and
+  returns ``y_real, y_imag, e_real, e_imag``. Block ports follow the same
+  pattern: ``x[0]_real, x[0]_imag, x[1]_real, x[1]_imag, ...``.
+
+In both complex modes, supply one complex initial weight per tap, not
+separate real and imaginary values. Custom LMS updates also receive one
+port per complex value. In split mode the graph is converted after the
+callback runs, so its operations must support
+:meth:`~b_asic.sfg.SFG.complex_to_real`.
+
 .. _lms-update-methods:
 
 LMS weight updates
@@ -156,9 +180,6 @@ graph construction, always with the same weight ports. The FFT graph uses
 time-domain ports for callbacks and applies built-in sign operations
 before transforming the samples or errors. A block size of one gives
 the corresponding sample-by-sample update.
-
-For complex QRD-RLS, specify ``data_type="complex"``. The other RLS and
-lattice generators accept real and complex signals without a separate option.
 
 API reference
 =============

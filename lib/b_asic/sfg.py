@@ -428,7 +428,7 @@ class SFG(AbstractOperation):
         self, *src: SignalSourceProvider | None, name: Name | None = None
     ) -> "SFG":
         """
-        Return a new SFG identical without any of its external connections.
+        Return a copy with optional new input sources and name.
         """
         result = SFG(
             inputs=self._input_operations,
@@ -589,11 +589,10 @@ class SFG(AbstractOperation):
 
     def connect_external_signals_to_components(self) -> bool:
         """
-        Connect any external signals to the internal operations of SFG.
+        Connect external signals directly to the internal operations.
 
-        This SFG becomes unconnected to the SFG it is a component off,
-        causing it to become invalid afterwards. Returns True if successful,
-        False otherwise.
+        On success, this SFG is disconnected from its parent and is no longer
+        valid. Return True on success and False otherwise.
         """
         if len(self.inputs) != len(self.input_operations):
             raise IndexError(
@@ -656,9 +655,11 @@ class SFG(AbstractOperation):
         return self._output_operations
 
     def split(self) -> Iterable[Operation]:
+        """Return the operations that make up this SFG."""
         return self.operations
 
     def to_sfg(self) -> "SFG":
+        """Return this SFG unchanged."""
         return self
 
     def complex_to_real(
@@ -955,7 +956,7 @@ class SFG(AbstractOperation):
 
     def inputs_required_for_output(self, output_index: int) -> Iterable[int]:
         """
-        Return which inputs that the output depends on.
+        Return the input indices needed to compute the specified output.
 
         Parameters
         ----------
@@ -997,6 +998,7 @@ class SFG(AbstractOperation):
         return input_indexes_required
 
     def copy(self, *args, **kwargs) -> GraphComponent:
+        """Copy the graph and its operation parameters."""
         result = super().copy(
             *args,
             **kwargs,
@@ -1058,7 +1060,7 @@ class SFG(AbstractOperation):
     @property
     def id_number_offset(self) -> GraphIDNumber:
         """
-        Get the graph id number offset of the graph id generator for this SFG.
+        The numeric offset used when assigning graph IDs.
         """
         if self._graph_id_generator is None:
             self._graph_id_generator = GraphIDGenerator(GraphIDNumber(0))
@@ -1140,10 +1142,7 @@ class SFG(AbstractOperation):
         self, name: Name, output_index: int = 0, *, recursive: bool = False
     ) -> Sequence[ResultKey]:
         """
-        Find all graph components with the specified name.
-
-        Return a sequence of the keys to use when fetching their results
-        from a simulation.
+        Return simulation result keys for operations with the specified name.
 
         Parameters
         ----------
@@ -1172,6 +1171,7 @@ class SFG(AbstractOperation):
         return keys
 
     def extract(self, targets: Iterable[GraphID]) -> "SFG":
+        """Return a copy with the selected operations grouped into a nested SFG."""
         sfg_copy = self()
 
         for target in targets:
@@ -1232,6 +1232,7 @@ class SFG(AbstractOperation):
         return sfg_copy()
 
     def replace(self, target: GraphID, component: Operation) -> "SFG":
+        """Return a copy with the target operation replaced by the given component."""
         sfg_copy = self()
         sfg_copy._replace_inplace(target, component)
         return sfg_copy()
@@ -1296,7 +1297,7 @@ class SFG(AbstractOperation):
         port: int | None = None,
     ) -> "SFG":
         """
-        Insert an operation in the SFG after a given source operation.
+        Insert an operation after a source (deprecated; use ``insert_operation_after``).
 
         The source operation output count must match the input count of the operation
         as well as the output.
@@ -3034,7 +3035,7 @@ class SFG(AbstractOperation):
 
     def swap_io_of_operation(self, operation_id: GraphID) -> None:
         """
-        Swap the inputs (and outputs) of operation.
+        Swap the specified operation's inputs and, where applicable, outputs in place.
 
         Parameters
         ----------
@@ -3047,14 +3048,10 @@ class SFG(AbstractOperation):
 
     def remove_operation(self, operation_id: GraphID) -> Union["SFG", None]:
         """
-        Remove operation.
+        Return a copy without the specified operation, or None if it was not found.
 
-        Returns a version of the SFG where the operation with the specified GraphID
-        removed.
-
-        The operation must have the same amount of input- and output ports or a
-        ValueError is raised. If no operation with the entered operation_id is found
-        then returns None and does nothing.
+        Raise ValueError if the operation has different numbers of input and
+        output ports.
 
         Parameters
         ----------
@@ -3096,11 +3093,10 @@ class SFG(AbstractOperation):
 
     def get_precedence_list(self) -> Sequence[Sequence[OutputPort]]:
         """
-        Return a precedence list of the SFG.
+        Group output ports by precedence step.
 
-        In the precedence list each element in n:th the list consists of elements that
-        are executed in the n:th step. If the precedence list already has been
-        calculated for the current SFG then return the cached version.
+        Each entry lists the ports evaluated in that step. The result is cached
+        for subsequent calls.
         """
         if self._precedence_list:
             return self._precedence_list
@@ -3171,7 +3167,7 @@ class SFG(AbstractOperation):
 
     def show_precedence_graph(self) -> None:
         """
-        Display the output of :func:`precedence_graph` in the system viewer.
+        Open the precedence graph in the system viewer.
         """
         self.precedence_graph.view()
 
@@ -3376,7 +3372,7 @@ class SFG(AbstractOperation):
         self, operation_type: type[Operation], execution_time: int
     ) -> None:
         """
-        Set the latency of all operations with the given type.
+        Set the execution time of all operations with the given type.
 
         Parameters
         ----------
@@ -4319,7 +4315,7 @@ class SFG(AbstractOperation):
 
     def resource_lower_bound(self, type_name: TypeName, schedule_time: int) -> int:
         """
-        Return the lowest amount of resources of the given type needed to reach the scheduling time.
+        Return a lower bound on the resources of this type needed for the schedule time.
 
         Parameters
         ----------
@@ -4845,7 +4841,7 @@ class SFG(AbstractOperation):
         return Counter(op.type_name() for op in self.operations)
 
     def edit(self) -> dict[str, "SFG"]:
-        """Edit SFG in GUI."""
+        """Open the SFG in the graphical editor."""
         from b_asic.sfg_gui.main_window import start_editor  # noqa: PLC0415
 
         return start_editor(self)
@@ -5217,26 +5213,28 @@ class SFG(AbstractOperation):
 
     @property
     def is_linear(self) -> bool:
+        """Whether all operations in the SFG are linear."""
         return all(op.is_linear for op in self.split())
 
     @property
     def is_constant(self) -> bool:
+        """Whether all outputs of the SFG are constant."""
         return all(output.is_constant for output in self._output_operations)
 
     def get_used_type_names(self) -> list[TypeName]:
-        """Get a list of all TypeNames used in the SFG."""
+        """List the distinct operation type names in the SFG."""
         ret = list({op.type_name() for op in self.operations})
         ret.sort()
         return ret
 
     def get_used_operation_types(self) -> list[type[Operation]]:
-        """Get a list of all Operations used in the SFG."""
+        """List the distinct operation classes in the SFG."""
         ret = list({type(op) for op in self.operations})
         ret.sort(key=lambda op: op.type_name())
         return ret
 
     def get_used_graph_ids(self) -> set[GraphID]:
-        """Get a list of all GraphID:s used in the SFG."""
+        """Return the set of graph IDs assigned to operations in the SFG."""
         ret = set({op.graph_id for op in self.operations})
         sorted(ret)
         return ret
@@ -5257,7 +5255,7 @@ class SFG(AbstractOperation):
         self, threshold: float = 1e-12, max_iters: int = -1, all_nodes: bool = False
     ) -> dict[str, list[npt.NDArray]]:
         """
-        Return the impulse response for all output ports of all operations in the SFG.
+        Return impulse responses from each input to the outputs or to all nodes.
 
         The simulation runs until all output and delay values decay below the threshold.
         One impulse response is computed for each SFG input.
@@ -5322,6 +5320,7 @@ class SFG(AbstractOperation):
         max_iters: int = -1,
         all_nodes: bool = False,
     ) -> dict[str, float]:
+        """Return the L1 norm of the impulse responses at each output or node."""
         impulse_responses = self.get_impulse_responses(
             threshold=threshold, max_iters=max_iters, all_nodes=all_nodes
         )
@@ -5336,6 +5335,7 @@ class SFG(AbstractOperation):
         max_iters: int = -1,
         all_nodes: bool = False,
     ) -> dict[str, float]:
+        """Return the L2 norm of the impulse responses at each output or node."""
         impulse_responses = self.get_impulse_responses(
             threshold=threshold, max_iters=max_iters, all_nodes=all_nodes
         )
@@ -5410,6 +5410,7 @@ class SFG(AbstractOperation):
         return impulse_responses
 
     def __getitem__(self, key):
+        """Return the operation with the given graph ID, or None if not found."""
         for op in self.operations:
             if op.graph_id == key:
                 return op
