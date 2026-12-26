@@ -102,7 +102,8 @@ void Engine::update(const std::vector<NodeRecord>& nodes, const std::vector<Port
 		links[id] = {source, parent};
 	}
 	for (const auto& [id, w] : wires_)
-		if (wire_ids.count(id) && !std::any_of(wires.begin(), wires.end(), [&](const auto& r) { return std::get<0>(r) == id; }) &&
+		if (wire_ids.count(id) &&
+			std::none_of(wires.begin(), wires.end(), [wire_id = id](const auto& r) { return std::get<0>(r) == wire_id; }) &&
 			(!port_ids.count(w.source) || !port_ids.count(w.target)))
 			throw std::invalid_argument("Remove a port's wires with it");
 	for (const auto& [id, link] : links) {
