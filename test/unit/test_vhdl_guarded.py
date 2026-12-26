@@ -1,10 +1,12 @@
 """Bit-accurate tests for conditional sign, zero and pivot selection."""
 
+from functools import partial
 from itertools import product
 
 import pytest
 
 from b_asic.code_printer import VhdlPrinter
+from b_asic.comparison_operations import ReplaceZero
 from b_asic.data_type import DataType, NumRepresentation
 from b_asic.quantization import OverflowMode
 from b_asic.special_arithmetic_operations import (
@@ -76,9 +78,24 @@ def test_replace_zero_with_indicator_one_overflow(tmp_path, overflow, one):
 
 
 @pytest.mark.vhdl
+@pytest.mark.parametrize("package", [False, True])
+@pytest.mark.parametrize("floating", [False, True])
+def test_replace_zero_real(tmp_path, package, floating):
+    if floating:
+        dt = FP16
+        values, zeros, replacement = [0, 0x8000, 1, 0x7E03, 0xFC00], {0, 0x8000}, 0xB800
+    else:
+        dt = DataType((2, 2))
+        values, zeros, replacement = range(-8, 8), {0}, -2
+    cases = [([x], [replacement if x in zeros else x]) for x in values]
+    check_operation(tmp_path, partial(ReplaceZero, -0.5), dt, package, cases, latency=2)
+
+
+@pytest.mark.vhdl
 @pytest.mark.parametrize("floating", [False, True])
 @pytest.mark.parametrize("real_only", [False, True])
-def test_replace_zero_with_indicator_complex(tmp_path, floating, real_only):
+@pytest.mark.parametrize("indicator", [False, True])
+def test_replace_zero_complex(tmp_path, floating, real_only, indicator):
     if floating:
         dt = DataType(
             (5, 10), num_repr=NumRepresentation.FLOATING_POINT, is_complex=True
@@ -87,14 +104,24 @@ def test_replace_zero_with_indicator_complex(tmp_path, floating, real_only):
     else:
         dt = DataType((2, 2), is_complex=True)
         values, zeros, one = [-8, -1, 0, 1, 7], {0}, 4
+    replacement = (one, 0 if real_only else (0xB800 if floating else -2))
+    operation = (
+        ReplaceZeroWithIndicator
+        if indicator
+        else partial(ReplaceZero, 1 if real_only else 1 - 0.5j)
+    )
     cases = []
     for re, im in product(values, repeat=2):
         y = (re, 0 if real_only else im)
-        expected = [(one, 0), (one, 0)] if all(v in zeros for v in y) else [y, (0, 0)]
+        is_zero = all(v in zeros for v in y)
+        if indicator:
+            expected = [(one, 0), (one, 0)] if is_zero else [y, (0, 0)]
+        else:
+            expected = [replacement if is_zero else y]
         cases.append(([(re, im)], expected))
     check_operation(
         tmp_path,
-        ReplaceZeroWithIndicator,
+        operation,
         dt,
         floating,
         cases,
@@ -155,7 +182,7 @@ def test_real_only_operations_reject_complex(cls):
 
 @pytest.mark.parametrize("registered", [False, True])
 @pytest.mark.parametrize(
-    "cls", [JacobiPivot, ConditionalNegation, ReplaceZeroWithIndicator]
+    "cls", [JacobiPivot, ConditionalNegation, ReplaceZero, ReplaceZeroWithIndicator]
 )
 def test_shared_guarded_controls(cls, registered):
     if cls is JacobiPivot:
@@ -164,6 +191,8 @@ def test_shared_guarded_controls(cls, registered):
         ]
     elif cls is ConditionalNegation:
         ops = [cls(zero_at_zero=v, latency=3) for v in (False, True)]
+    elif cls is ReplaceZero:
+        ops = [cls(value=v, latency=3) for v in (0, 0.5)]
     else:
         ops = [cls(real_valued=v, latency=3) for v in (False, True)]
     dt = DataType(8, is_complex=cls is ReplaceZeroWithIndicator)

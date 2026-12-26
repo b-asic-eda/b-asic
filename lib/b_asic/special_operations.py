@@ -212,6 +212,8 @@ class MemoryRead(Input):
         has this latency offset.
     real_valued : bool or None, default: None
         Mark the stored input as real-valued, as for :class:`Input`.
+    signal_type : SignalType, optional
+        Data signal type, inferred from the graph if omitted.
     """
 
     def __init__(
@@ -221,8 +223,9 @@ class MemoryRead(Input):
         name: Name = "",
         latency: int = 0,
         real_valued: bool | None = None,
+        signal_type: SignalType | None = None,
     ) -> None:
-        super().__init__(name=name, real_valued=real_valued)
+        super().__init__(name=name, real_valued=real_valued, signal_type=signal_type)
         self.address = address
         self.memory_name = memory_name
         self.set_latency(latency)
@@ -277,6 +280,8 @@ class MemoryWrite(Output):
         Operation name.
     real_valued : bool or None, default: None
         Mark the stored output as real-valued, as for :class:`Output`.
+    signal_type : SignalType, optional
+        Data signal type, inferred from the graph if omitted.
     """
 
     def __init__(
@@ -286,8 +291,11 @@ class MemoryWrite(Output):
         memory_name: Name = "",
         name: Name = "",
         real_valued: bool | None = None,
+        signal_type: SignalType | None = None,
     ) -> None:
-        super().__init__(in0=in0, name=name, real_valued=real_valued)
+        super().__init__(
+            in0=in0, name=name, real_valued=real_valued, signal_type=signal_type
+        )
         self.address = address
         self.memory_name = memory_name
 

@@ -14,9 +14,11 @@ from b_asic.comparison_operations import (
     LessThan,
     LessThanOrEqual,
     NotEqual,
+    ReplaceZero,
     Select,
 )
 from b_asic.core_operations import (
+    MAD,
     MADS,
     Absolute,
     Addition,
@@ -27,13 +29,16 @@ from b_asic.core_operations import (
     ConstantGivensRotation,
     ConstantMultiplication,
     CopySign,
+    Division,
     GivensRotation,
+    ImaginaryMultiplication,
     Max,
     Min,
     Multiplication,
     Negation,
     Reciprocal,
     ReciprocalSquareRoot,
+    SquareRoot,
     Subtraction,
 )
 from b_asic.data_type import DataType, NumRepresentation
@@ -85,6 +90,9 @@ FIXED_OPERATORS = [
     ),
     ("negation", Negation, ALL_FIXED),
     ("replace_zero_with_indicator", ReplaceZeroWithIndicator, ALL_FIXED),
+    ("replace_zero", partial(ReplaceZero, -0.5), REAL_FIXED),
+    ("replace_zero", partial(ReplaceZero, 0.5 - 0.25j), ("cq2_6",)),
+    ("imaginary_multiplication", ImaginaryMultiplication, ("cq2_6",)),
     ("conjugate", ComplexConjugate, ("cq2_6",)),
     ("complex_constant", partial(Constant, 0.5 - 0.25j), ("cq2_6",)),
     (
@@ -99,6 +107,7 @@ FIXED_OPERATORS = [
     ("comparator", Comparator, REAL_FIXED),
     ("copy_sign", CopySign, REAL_FIXED),
     ("reciprocal", Reciprocal, ("q1_7", "q4_12_sat")),
+    ("mad", MAD, REAL_FIXED),
     ("mads", MADS, REAL_FIXED),
     ("symmetric_twoport", partial(SymmetricTwoportAdaptor, -0.5), ("q1_7",)),
 ]
@@ -115,6 +124,9 @@ FLOAT_OPERATORS = [
     ("subtraction", Subtraction, ("fp16", "fp32")),
     ("addsub", AddSub, ("fp16", "fp32")),
     ("multiplication", Multiplication, ("fp16", "fp32")),
+    ("division", Division, ("fp16", "fp32")),
+    ("square_root", SquareRoot, ("fp16", "fp32")),
+    ("mad", MAD, ("fp16", "fp32")),
     ("reciprocal", Reciprocal, ("fp16", "fp32")),
     ("absolute", Absolute, ("fp16", "fp32")),
     ("copy_sign", CopySign, ("fp16", "fp32")),
@@ -123,6 +135,9 @@ FLOAT_OPERATORS = [
     ("comparator", Comparator, ("fp16", "fp32")),
     ("negation", Negation, tuple(FLOAT_FORMATS)),
     ("replace_zero_with_indicator", ReplaceZeroWithIndicator, tuple(FLOAT_FORMATS)),
+    ("replace_zero", partial(ReplaceZero, -0.5), ("fp16", "fp32")),
+    ("replace_zero", partial(ReplaceZero, 0.5 - 0.25j), ("cfp32_2008",)),
+    ("imaginary_multiplication", ImaginaryMultiplication, ("cfp32_2008",)),
     ("constant", partial(Constant, 0.625), tuple(FLOAT_FORMATS)),
     ("conjugate", ComplexConjugate, ("cfp32_2008",)),
 ]
@@ -274,14 +289,16 @@ def test_select_operator(tmp_path, assert_golden, format_name):
     ("name", "factory", "latency"),
     [("memory_read", MemoryRead, 2), ("memory_write", MemoryWrite, 0)],
 )
-@pytest.mark.parametrize("format_name", ["q1_7", "cfp32_2008"])
+@pytest.mark.parametrize(
+    "format_name", ["q1_7", "cfp32_2008", *INTEGER_FORMATS, "boolean"]
+)
 def test_memory_operator(tmp_path, assert_golden, name, factory, latency, format_name):
-    _, printer = _operand_format(format_name)
+    kind, printer = _operand_format(format_name)
     # Vary address widths and wrap the last bank's read return into cycle one.
     ops = [
-        factory(0, memory_name="A"),
-        factory(7, memory_name="A"),
-        factory(17, memory_name="B"),
+        factory(0, memory_name="A", signal_type=kind),
+        factory(7, memory_name="A", signal_type=kind),
+        factory(17, memory_name="B", signal_type=kind),
     ]
     pe = make_pe(ops, latency=latency, start_times=(0, 2, 7))
     check_pe(tmp_path, assert_golden, f"operators/{name}/{format_name}", printer, pe)

@@ -13,6 +13,7 @@ from b_asic import (
     Comparator,
     ComplexConjugate,
     CopySign,
+    ImaginaryMultiplication,
     Input,
     Max,
     Min,
@@ -208,7 +209,7 @@ def test_real_fixed_sign_and_order(tmp_path, cls, signed, package, overflow):
 
 
 @pytest.mark.vhdl
-@pytest.mark.parametrize("cls", [Negation, ComplexConjugate])
+@pytest.mark.parametrize("cls", [Negation, ComplexConjugate, ImaginaryMultiplication])
 @pytest.mark.parametrize("signed", [False, True])
 @pytest.mark.parametrize("package", [False, True])
 @pytest.mark.parametrize("overflow", [OverflowMode.WRAPPING, OverflowMode.SATURATION])
@@ -218,6 +219,8 @@ def test_complex_fixed_signs(tmp_path, cls, signed, package, overflow):
     cases = []
     for a, b in product(range(low, high + 1), repeat=2):
         result = (-a if cls is Negation else a, -b)
+        if cls is ImaginaryMultiplication:
+            result = (-b, a)
         if overflow == OverflowMode.SATURATION:
             result = tuple(max(low, min(high, value)) for value in result)
         cases.append(([(a, b)], [result]))
@@ -297,16 +300,18 @@ def test_real_float_sign_and_order(tmp_path, cls, package, wl):
 
 
 @pytest.mark.vhdl
-@pytest.mark.parametrize("cls", [Negation, ComplexConjugate])
+@pytest.mark.parametrize("cls", [Negation, ComplexConjugate, ImaginaryMultiplication])
 @pytest.mark.parametrize("package", [False, True])
 def test_complex_float_package_signs(tmp_path, cls, package):
     dt = DataType((4, 6), num_repr=NumRepresentation.FLOATING_POINT, is_complex=True)
     sign = 1 << (dt.bits - 1)
     values = [0, sign, 1, 960, 967, 1984, 1991]
-    cases = [
-        ([(a, b)], [(a ^ sign if cls is Negation else a, b ^ sign)])
-        for a, b in product(values, repeat=2)
-    ]
+    cases = []
+    for a, b in product(values, repeat=2):
+        result = (a ^ sign if cls is Negation else a, b ^ sign)
+        if cls is ImaginaryMultiplication:
+            result = (b ^ sign, a)
+        cases.append(([(a, b)], [result]))
     check_operation(tmp_path, cls, dt, package, cases)
 
 
@@ -337,9 +342,9 @@ def check_operation(
         ProcessCollection([OperatorProcess(0, operation)], 8), entity_name="dut"
     )
     code = (
-        printer.print_ProcessingElement_integer(pe, fp_backend="amd")
+        printer.print_ProcessingElement_integer(pe)
         if integer
-        else printer.print_ProcessingElement(pe, fp_backend="amd")
+        else printer.print_ProcessingElement(pe)
     )
     (tmp_path / "dut.vhdl").write_text(code)
     sources = []
@@ -387,7 +392,7 @@ def check_operation(
                     else f"std_logic_vector(result{port}{field})"
                 )
                 checks.append(
-                    f'assert {expression} = b"{component & mask:0{bits}b}" report "{cls.__name__} output {port}{field}" severity failure;'
+                    f'assert {expression} = b"{component & mask:0{bits}b}" report "{type(operation).__name__} output {port}{field}" severity failure;'
                 )
     declarations = [f"signal a{i} : {dtype.type_str};" for i in range(len(inputs))]
     declarations += [

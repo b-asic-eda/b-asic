@@ -14,6 +14,7 @@ from b_asic.code_printer.vhdl._control_compression import (
     CompressionStrategy,
     merge_dont_cares,
 )
+from b_asic.comparison_operations import ReplaceZero
 from b_asic.core_operations import Constant
 from b_asic.data_type import NumRepresentation, _VhdlDataType
 from b_asic.quantization import OverflowMode
@@ -195,7 +196,7 @@ def pe_control_table(
     if pe.operation_type is ReplaceZeroWithIndicator and dt.is_complex:
         values = {p.start_time: bool(p.operation.real_valued) for p in pe.processes}
         return {"real_only": ControlTable("real_only", (1, 0), values, False)}
-    if not issubclass(pe.operation_type, Constant):
+    if not issubclass(pe.operation_type, (Constant, ReplaceZero)):
         return pe.control_table
     kind = pe.processes[0].operation.output(0).signal_type
     dt = dt.for_signal_type(kind)
@@ -203,6 +204,12 @@ def pe_control_table(
         return pe.control_table
     components = ("real", "imag") if dt.is_complex else ("real",)
     tables = {}
+    if pe.operation_type is ReplaceZero:
+        if dt.is_complex:
+            values = {p.start_time: bool(p.operation.real_valued) for p in pe.processes}
+            tables["real_only"] = ControlTable("real_only", (1, 0), values, False)
+        elif any(p.operation.value.imag != 0 for p in pe.processes):
+            raise ValueError("A complex ReplaceZero value requires a complex data type")
     for component in components:
         name = f"value_{component}" if dt.is_complex else "value"
         values = {

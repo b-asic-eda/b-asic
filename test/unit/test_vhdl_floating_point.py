@@ -5,12 +5,15 @@ import struct
 import pytest
 
 from b_asic import (
+    MAD,
     Addition,
     AddSub,
     ComplexConjugate,
     CopySign,
+    Division,
     Negation,
     ReciprocalSquareRoot,
+    SquareRoot,
     Subtraction,
 )
 from b_asic.architecture import ProcessingElement
@@ -51,7 +54,9 @@ def make_printer(is_complex, vhdl_2008=False):
     )
 
 
-@pytest.mark.parametrize("cls", [Addition, AddSub, Subtraction])
+@pytest.mark.parametrize(
+    "cls", [Addition, AddSub, Subtraction, MAD, Division, SquareRoot]
+)
 def test_amd_backend_required(cls):
     printer = make_printer(False)
     with pytest.warns(UserWarning, match=rf"{cls.__name__} .*'dut'.*empty") as warnings:
@@ -175,41 +180,124 @@ end;
     )
 
 
+@pytest.mark.vhdl
+@pytest.mark.parametrize("package", [False, True])
+@pytest.mark.parametrize(
+    ("cls", "component", "args", "expected"),
+    [(Division, "fp_div", (7.5, -2.0), -3.75), (SquareRoot, "fp_sqrt", (2.25,), 1.5)],
+)
+def test_real_amd_ip(tmp_path, package, cls, component, args, expected):
+    printer = make_printer(False, package)
+    rtl = printer.print_ProcessingElement(make_pe(cls), fp_backend={"dut": "amd"})
+    (tmp_path / "ip.vhdl").write_text(amd_model(component))
+    (tmp_path / "dut.vhdl").write_text(rtl)
+    inputs = ", ".join(f'x"{hex_float(x)}"' for x in args)
+    simulate(
+        tmp_path,
+        ["ip.vhdl", "dut.vhdl"],
+        f"""
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+use ieee.float_pkg.all;
+entity tb is end;
+architecture sim of tb is
+    signal result : {printer.type_str};
+begin
+    dut : entity work.dut port map ('0', '1', "000", {inputs}, result);
+    process begin
+        wait for 1 ns;
+        assert {printer._dt.scalar_to_bits("result")} = x"{hex_float(expected)}" severity failure;
+        report "PASS"; wait;
+    end process;
+end;
+""",
+    )
+
+
+@pytest.mark.vhdl
+def test_division_shared_input(tmp_path):
+    op = Division(latency=1, latency_offsets={"in1": 1}, execution_time=2)
+    op.set_port_mapping({"in0": 0, "in1": 0})
+    op.graph_id = "division0"
+    pe = ProcessingElement(
+        ProcessCollection([OperatorProcess(0, op)], 8), entity_name="dut"
+    )
+    rtl = make_printer(False).print_ProcessingElement(pe, fp_backend="amd")
+    (tmp_path / "ip.vhdl").write_text(amd_model("fp_div"))
+    (tmp_path / "dut.vhdl").write_text(rtl)
+    simulate(
+        tmp_path,
+        ["ip.vhdl", "dut.vhdl"],
+        f"""
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+entity tb is end;
+architecture sim of tb is
+    signal clk : std_logic := '0';
+    signal data, result : std_logic_vector(31 downto 0);
+begin
+    dut : entity work.dut port map (clk, '1', "000", data, result);
+    process begin
+        data <= x"{hex_float(9.0)}"; wait for 1 ns;
+        clk <= '1'; wait for 1 ns;
+        data <= x"{hex_float(3.0)}"; wait for 1 ns;
+        assert result = x"{hex_float(3.0)}" severity failure;
+        report "PASS"; wait;
+    end process;
+end;
+""",
+    )
+
+
 def amd_model(component, *, registered=False):
     """Behavioral stand-in for the separately supplied AMD IP."""
     operation_ports = (
         "s_axis_operation_tdata : in std_logic_vector(7 downto 0);\n"
         "s_axis_operation_tvalid : in std_logic;"
-        if component == "fp_addsub"
+        if component in ("fp_addsub", "fp_fma")
         else ""
     )
-    expression = (
-        "a - b when s_axis_operation_tdata(0) = '1' else a + b"
-        if operation_ports
-        else "a * b"
-        if component == "fp_mul"
-        else "a + b"
+    channels = {"fp_sqrt": "a", "fp_fma": "abc"}.get(component, "ab")
+    ports = "\n".join(
+        f"s_axis_{channel}_tdata : in std_logic_vector(31 downto 0);\n"
+        f"s_axis_{channel}_tvalid : in std_logic;"
+        for channel in channels
     )
+    operands = "\n".join(
+        f"{channel} <= to_float(s_axis_{channel}_tdata, 8, 23);" for channel in channels
+    )
+    valid = " and ".join(f"s_axis_{channel}_tvalid" for channel in channels)
+    expression = "a + b"
+    if component == "fp_fma":
+        expression = "a * b + c"
+    elif component == "fp_div":
+        expression = "a / b"
+    elif component == "fp_sqrt":
+        expression = "sqrt(a)"
+    elif component == "fp_addsub":
+        expression = "a - b when s_axis_operation_tdata(0) = '1' else a + b"
+    elif component == "fp_mul":
+        expression = "a * b"
     return f"""library ieee;
 use ieee.std_logic_1164.all;
 use ieee.float_pkg.all;
 entity {component} is
     port (
         aclk : in std_logic;
-        s_axis_a_tdata, s_axis_b_tdata : in std_logic_vector(31 downto 0);
-        s_axis_a_tvalid, s_axis_b_tvalid : in std_logic;
+        {ports}
         {operation_ports}
         m_axis_result_tdata : out std_logic_vector(31 downto 0);
         m_axis_result_tvalid : out std_logic);
 end;
 architecture sim of {component} is
-    signal a, b, result : float32;
+    signal {", ".join(channels)}, result : float32;
 begin
-    a <= to_float(s_axis_a_tdata, 8, 23);
-    b <= to_float(s_axis_b_tdata, 8, 23);
+    {operands}
     result <= {expression};
     m_axis_result_tdata <= to_slv(result){" when rising_edge(aclk)" if registered else ""};
-    m_axis_result_tvalid <= s_axis_a_tvalid and s_axis_b_tvalid;
+    m_axis_result_tvalid <= {valid};
 end;
 """
 
