@@ -18,6 +18,11 @@ from typing import Literal
 from b_asic.port import SignalSourceProvider
 from b_asic.sfg import SFG
 from b_asic.sfg_generators._matrix_arithmetic import _MatrixArithmetic
+from b_asic.sfg_generators._validation import (
+    _positive_int,
+    _validate_choice,
+    _validate_pe,
+)
 from b_asic.sfg_generators.matrix_decomposition import (
     _ldlt_decomposition,
     _qr_addsub,
@@ -30,53 +35,70 @@ _Matrix = list[list[SignalSourceProvider]]
 def kalman_filter(
     N: int,
     M: int | None = None,
+    name: str | None = None,
     *,
     covariance_update: Literal["joseph", "simple"] = "joseph",
     smoother: bool = False,
     pe: Literal["addsub", "mads"] | None = None,
     mem: bool = False,
-    name: str | None = None,
 ) -> SFG:
     r"""
     Generate one linear Kalman prediction and measurement correction.
 
-    Predict ``xp = F x`` and ``Pp = F P F.T + Q``, then compute
-    ``S = H Pp H.T + R``, ``K = Pp H.T inv(S)``, and
-    ``x_new = xp + K (z - H xp)``. The gain uses an LDLT solve rather than
-    an explicit innovation inverse.
+    From the previous posterior :math:`x,P`, predict the state and covariance,
+    then correct them using measurement :math:`z`:
+
+    .. math::
+
+        \begin{aligned}
+        x^- &= Fx, & P^- &= FPF^T+Q,\\
+        S &= HP^-H^T+R, & K &= P^-H^T S^{-1},\\
+        x^+ &= x^-+K(z-Hx^-), & A &= I-KH.
+        \end{aligned}
+
+    The Joseph and simple covariance updates are, respectively,
+
+    .. math::
+
+        P^+ = A P^- A^T+KRK^T,\qquad P^+ = P^- - KHP^-.
+
+    The graph solves for :math:`K` by :math:`LDL^T` factorization instead
+    of forming :math:`S^{-1}`.
 
     Parameters
     ----------
     N : int
         Positive state dimension.
     M : int, optional
-        Positive measurement dimension. Defaults to N.
+        Positive measurement dimension. Defaults to :math:`N`.
+    name : str, optional
+        Graph name. Defaults to ``"Kalman filter"``.
     covariance_update : {"joseph", "simple"}, default: "joseph"
-        Joseph uses ``A Pp A.T + K R K.T`` with ``A = I - K H``.
-        Simple uses ``Pp - K H Pp`` and requires fewer operations.
+        Select the covariance update. The simple form uses fewer operations.
     smoother : bool, default: False
         Append forward-pass quantities needed by :func:`rts_smoother`.
     pe : {"addsub", "mads", None}, optional
         Arithmetic implementation, matching the matrix generators.
     mem : bool, default: False
         Use named MemoryRead/MemoryWrite groups instead of Input/Output.
-    name : str, optional
-        Graph name. Defaults to "Kalman filter".
 
     Returns
     -------
-    SFG
-        Input groups, in order: ``x`` (N), ``P`` (packed NxN), ``F`` (NxN),
-        ``H`` (MxN), ``Q`` (packed NxN), ``R`` (packed MxM), ``z`` (M).
-        Outputs: ``x_new`` (N), ``P_new`` (packed NxN). With smoother=True,
-        append ``x_pred`` (N), ``P_pred`` (packed NxN), ``C`` (NxN), where
-        ``C = P F.T`` relates the *input* posterior to the predicted state.
+    :class:`~b_asic.sfg.SFG`
+        Inputs, in order:
+        ``x`` (:math:`N`), ``P`` (packed :math:`N\times N`), ``F`` (:math:`N\times N`),
+        ``H`` (:math:`M\times N`), ``Q`` (packed :math:`N\times N`), ``R`` (packed
+        :math:`M\times M`) and ``z`` (:math:`M`).
+        Outputs are ``x_new`` (:math:`N`) and ``P_new`` (packed :math:`N\times N`).
+        With ``smoother=True``, append ``x_pred`` (:math:`N`), ``P_pred``
+        (packed :math:`N\times N`) and ``C`` (:math:`N\times N`), where :math:`C=PF^T`.
 
     Notes
     -----
-    Feed x_new and P_new into the next invocation. For smoothing, retain
-    these filtered outputs and each following step's x_pred, P_pred, C;
-    run the RTS kernel backward, starting with the final filtered posterior.
+    Matrices are row-major; packed groups contain the lower triangle in
+    row order. Feed ``x_new`` and ``P_new`` into the next step. For smoothing,
+    retain the filtered outputs and the following step's prediction and
+    cross-covariance for :func:`rts_smoother`.
     """
     builder, M = _builder(N, M, pe, mem)
     _validate_covariance_update(covariance_update)
@@ -98,42 +120,63 @@ def kalman_filter(
 def sequential_kalman_filter(
     N: int,
     M: int | None = None,
+    name: str | None = None,
     *,
     covariance_update: Literal["joseph", "simple"] = "joseph",
     smoother: bool = False,
     pe: Literal["addsub", "mads"] | None = None,
     mem: bool = False,
-    name: str | None = None,
 ) -> SFG:
-    """
+    r"""
     Generate a Kalman filter with sequential scalar measurement updates.
 
-    Measurements must have independent noise: R is diagonal. Each row of H
-    updates the mean and covariance before the next measurement is processed.
-    Only scalar innovation reciprocals are needed, with no matrix factorization.
+    Start with :math:`x_0=Fx` and :math:`P_0=FPF^T+Q`. For independent
+    measurement noise and row :math:`h_i^T` of :math:`H`, process each
+    measurement in order, for :math:`0\le i<M`:
+
+    .. math::
+
+        s_i=h_i^T P_i h_i+R_{ii},\qquad k_i=P_i h_i/s_i,
+        \qquad x_{i+1}=x_i+k_i(z_i-h_i^T x_i).
+
+    Update :math:`P_{i+1}` using the Joseph or simple formula in
+    :func:`kalman_filter` with :math:`H=h_i^T`, :math:`K=k_i` and :math:`R=R_{ii}`.
+    Only scalar innovation reciprocals are needed.
 
     Parameters
     ----------
     N : int
         Positive state dimension.
     M : int, optional
-        Positive measurement dimension. Defaults to N.
+        Positive measurement dimension. Defaults to :math:`N`.
+    name : str, optional
+        Graph name. Defaults to ``"Sequential Kalman filter"``.
     covariance_update : {"joseph", "simple"}, default: "joseph"
-        Covariance update for each scalar correction; see kalman_filter.
+        Covariance update for each scalar correction; see :func:`kalman_filter`.
     smoother : bool, default: False
-        Append x_pred, P_pred, C for the RTS backward pass.
+        Append ``x_pred``, ``P_pred``, ``C`` for the RTS backward pass.
     pe : {"addsub", "mads", None}, optional
         Arithmetic implementation.
     mem : bool, default: False
         Use named memory interfaces.
-    name : str, optional
-        Graph name. Defaults to "Sequential Kalman filter".
 
     Returns
     -------
-    SFG
-        Inputs and outputs match kalman_filter, except input R is a vector
-        of M diagonal noise variances, named ``R[i]``.
+    :class:`~b_asic.sfg.SFG`
+        Inputs, in order:
+        ``x`` (:math:`N`), ``P`` (packed :math:`N\times N`), ``F`` (:math:`N\times N`),
+        ``H`` (:math:`M\times N`), ``Q`` (packed :math:`N\times N`), ``R`` (:math:`M`
+        diagonal variances) and ``z`` (:math:`M`).
+        Outputs are ``x_new`` (:math:`N`) and ``P_new`` (packed :math:`N\times N`).
+        With ``smoother=True``, append ``x_pred`` (:math:`N`), ``P_pred``
+        (packed :math:`N\times N`) and ``C`` (:math:`N\times N`), where :math:`C=PF^T`.
+
+    Notes
+    -----
+    Matrices are row-major; packed groups contain the lower triangle in
+    row order. Feed ``x_new`` and ``P_new`` into the next step. For smoothing,
+    retain the filtered outputs and the following step's prediction and
+    cross-covariance for :func:`rts_smoother`.
     """
     builder, M = _builder(N, M, pe, mem)
     _validate_covariance_update(covariance_update)
@@ -165,46 +208,62 @@ def sequential_kalman_filter(
 def extended_kalman_filter(
     N: int,
     M: int | None = None,
+    name: str | None = None,
     *,
     covariance_update: Literal["joseph", "simple"] = "joseph",
     smoother: bool = False,
     pe: Literal["addsub", "mads"] | None = None,
     mem: bool = False,
-    name: str | None = None,
 ) -> SFG:
-    """
+    r"""
     Generate an additive-noise extended Kalman filter arithmetic kernel.
 
-    Nonlinear model evaluations and their Jacobians are explicit inputs.
-    Supply f = f(x_previous), F = df/dx at x_previous, h = h(f), and
-    H = dh/dx at f. The graph computes P_pred = F P F.T + Q and corrects
-    using innovation z - h. Connect model/Jacobian SFGs to these ports to
-    compose a complete nonlinear estimator. No numerical differentiation or
-    nonlinear model evaluation is performed inside this kernel.
+    Supply :math:`x^-=f(x)`, :math:`h(x^-)` and the Jacobians :math:`F=f'(x)`,
+    :math:`H=h'(x^-)` as inputs. With additive noise, the update is
+
+    .. math::
+
+        P^-=FPF^T+Q,\qquad K=P^-H^T(HP^-H^T+R)^{-1},
+        \qquad x^+=x^-+K(z-h(x^-)).
+
+    The covariance update uses the same :math:`H,K` in the Joseph or simple
+    formula of :func:`kalman_filter`. The graph neither evaluates the nonlinear
+    models nor differentiates them.
 
     Parameters
     ----------
     N : int
         Positive state dimension.
     M : int, optional
-        Positive measurement dimension. Defaults to N.
+        Positive measurement dimension. Defaults to :math:`N`.
+    name : str, optional
+        Graph name. Defaults to ``"Extended Kalman filter"``.
     covariance_update : {"joseph", "simple"}, default: "joseph"
-        Covariance update; see kalman_filter.
+        Covariance update; see :func:`kalman_filter`.
     smoother : bool, default: False
-        Append f as x_pred, P_pred, and C = P F.T for extended RTS smoothing.
+        Append ``x_pred`` (the input ``f``), ``P_pred`` and ``C`` for smoothing.
     pe : {"addsub", "mads", None}, optional
         Arithmetic implementation.
     mem : bool, default: False
         Use named memory interfaces.
-    name : str, optional
-        Graph name. Defaults to "Extended Kalman filter".
 
     Returns
     -------
-    SFG
-        Input groups: ``f`` (N), ``P`` (packed NxN), ``F`` (NxN), ``H``
-        (MxN), ``Q`` (packed NxN), ``R`` (packed MxM), ``z`` (M), ``h`` (M).
-        Output groups match kalman_filter.
+    :class:`~b_asic.sfg.SFG`
+        Inputs, in order:
+        ``f`` (:math:`N`), ``P`` (packed :math:`N\times N`), ``F`` (:math:`N\times N`),
+        ``H`` (:math:`M\times N`), ``Q`` (packed :math:`N\times N`), ``R`` (packed
+        :math:`M\times M`), ``z`` (:math:`M`) and ``h`` (:math:`M`).
+        Outputs are ``x_new`` (:math:`N`) and ``P_new`` (packed :math:`N\times N`).
+        With ``smoother=True``, append ``x_pred`` (:math:`N`), ``P_pred``
+        (packed :math:`N\times N`) and ``C`` (:math:`N\times N`), where :math:`C=PF^T`.
+
+    Notes
+    -----
+    Matrices are row-major; packed groups contain the lower triangle in
+    row order. Feed ``x_new`` and ``P_new`` into the next step. For smoothing,
+    retain the filtered outputs and the following step's prediction and
+    cross-covariance for :func:`rts_smoother`.
     """
     builder, M = _builder(N, M, pe, mem)
     _validate_covariance_update(covariance_update)
@@ -230,49 +289,60 @@ def extended_kalman_filter(
 def information_filter(
     N: int,
     M: int | None = None,
+    name: str | None = None,
     *,
     smoother: bool = False,
     pe: Literal["addsub", "mads"] | None = None,
     mem: bool = False,
-    name: str | None = None,
 ) -> SFG:
-    """
+    r"""
     Generate a linear information-form Kalman filter step.
 
-    State is represented by precision Y = inv(P) and information y = Y x.
-    Prediction converts to moments, applies F and Q, and returns to precision.
-    Correction adds H.T inv(R) H to predicted precision and
-    H.T inv(R) z to predicted information. Solves reuse LDLT factorizations.
+    Represent the posterior by precision :math:`Y=P^{-1}` and information
+    vector :math:`y=Yx`. Predict in moment form and correct in information form:
+
+    .. math::
+
+        \begin{aligned}
+        x^- &= FY^{-1}y, & P^- &= FY^{-1}F^T+Q,\\
+        Y^+ &= (P^-)^{-1}+H^TR^{-1}H, &
+        y^+ &= (P^-)^{-1}x^-+H^TR^{-1}z.
+        \end{aligned}
+
+    The solves reuse :math:`LDL^T` factorizations.
 
     Parameters
     ----------
     N : int
         Positive state dimension.
     M : int, optional
-        Positive measurement dimension. Defaults to N.
+        Positive measurement dimension. Defaults to :math:`N`.
+    name : str, optional
+        Graph name. Defaults to ``"Information filter"``.
     smoother : bool, default: False
         Also return filtered moments and forward quantities for RTS smoothing.
     pe : {"addsub", "mads", None}, optional
         Arithmetic implementation.
     mem : bool, default: False
         Use named memory interfaces.
-    name : str, optional
-        Graph name. Defaults to "Information filter".
 
     Returns
     -------
-    SFG
-        Inputs: ``y`` (N), ``Y`` (packed NxN), ``F`` (NxN), ``H`` (MxN),
-        ``Q`` (packed NxN), ``R`` (packed MxM), ``z`` (M).
-        Outputs: ``y_new`` (N), ``Y_new`` (packed NxN).
-        With smoother=True append ``x_new``, ``P_new``, ``x_pred``, ``P_pred``,
-        ``C`` in the same layouts as kalman_filter.
+    :class:`~b_asic.sfg.SFG`
+        Inputs, in order:
+        ``y`` (:math:`N`), ``Y`` (packed :math:`N\times N`), ``F`` (:math:`N\times N`),
+        ``H`` (:math:`M\times N`), ``Q`` (packed :math:`N\times N`), ``R`` (packed
+        :math:`M\times M`) and ``z`` (:math:`M`).
+        Outputs are ``y_new`` (:math:`N`) and ``Y_new`` (packed :math:`N\times N`).
+        With ``smoother=True``, append ``x_new``, ``P_new``, ``x_pred``, ``P_pred``
+        and ``C`` in the layouts of :func:`kalman_filter`.
 
     Notes
     -----
-    Y, R, and the predicted covariance must be positive definite. An improper
-    zero-precision prior is not supported. This implementation permits
-    singular F and semidefinite Q because it does not invert either matrix.
+    Matrices are row-major; packed groups contain the lower triangle in
+    row order. :math:`Y`, :math:`R` and :math:`P^-` must be positive definite.
+    A zero-precision prior is not supported. The graph does not invert
+    :math:`F` or :math:`Q`, so :math:`F` may be singular and :math:`Q` semidefinite.
     """
     builder, M = _builder(N, M, pe, mem)
     y, Y, F, H, Q, R, z = _linear_inputs(
@@ -303,37 +373,43 @@ def information_filter(
 def steady_state_kalman_filter(
     N: int,
     M: int | None = None,
+    name: str | None = None,
     *,
     pe: Literal["addsub", "mads"] | None = None,
     mem: bool = False,
-    name: str | None = None,
 ) -> SFG:
-    """
+    r"""
     Generate a fixed-gain Kalman state-estimation step.
 
-    Compute x_pred = F x and x_new = x_pred + K (z - H x_pred).
-    The gain K must be computed externally for the desired steady state;
-    this graph performs no Riccati solve or covariance recursion. K is a
-    runtime input and may also be used for other prescribed-gain observers.
+    For a prescribed gain :math:`K`, the prediction and correction are
+
+    .. math::
+
+        x^-=Fx,\qquad x^+=x^-+K(z-Hx^-).
+
+    Supply :math:`K` at runtime. The graph performs no Riccati solve or
+    covariance recursion and also supports other prescribed-gain observers.
 
     Parameters
     ----------
     N : int
         Positive state dimension.
     M : int, optional
-        Positive measurement dimension. Defaults to N.
+        Positive measurement dimension. Defaults to :math:`N`.
+    name : str, optional
+        Graph name. Defaults to ``"Steady-state Kalman filter"``.
     pe : {"addsub", "mads", None}, optional
         Arithmetic implementation.
     mem : bool, default: False
         Use named memory interfaces.
-    name : str, optional
-        Graph name. Defaults to "Steady-state Kalman filter".
 
     Returns
     -------
-    SFG
-        Inputs: ``x`` (N), ``F`` (NxN), ``H`` (MxN), ``K`` (NxM), ``z`` (M).
-        Output: ``x_new`` (N). General matrices use row-major order.
+    :class:`~b_asic.sfg.SFG`
+        Inputs, in order:
+        ``x`` (:math:`N`), ``F`` (:math:`N\times N`), ``H`` (:math:`M\times N`),
+        ``K`` (:math:`N\times M`) and ``z`` (:math:`M`). Matrices are row-major.
+        Output ``x_new`` contains the :math:`N` corrected state entries.
     """
     builder, M = _builder(N, M, pe, mem)
     x = builder.input("x", N)
@@ -353,47 +429,57 @@ def steady_state_kalman_filter(
 
 def rts_smoother(
     N: int,
+    name: str | None = None,
     *,
     pe: Literal["addsub", "mads"] | None = None,
     mem: bool = False,
-    name: str | None = None,
 ) -> SFG:
-    """
+    r"""
     Generate one Rauch-Tung-Striebel backward smoothing step.
 
-    Compute G = C inv(P_pred), x_smooth = x + G (x_next - x_pred),
-    and P_smooth = P + G (P_next - P_pred) G.T. Here x and P are the
-    filtered posterior at k, predictions refer to k+1, and x_next/P_next
-    are the smoothed posterior at k+1. The gain uses an LDLT solve.
+    Let :math:`x,P` be the filtered moments at :math:`k`, :math:`x^-,P^-` the
+    predictions for :math:`k+1` and :math:`x^s_{k+1},P^s_{k+1}` the smoothed
+    moments at :math:`k+1`. The backward update is
+
+    .. math::
+
+        \begin{aligned}
+        G &= C(P^-)^{-1},\\
+        x^s_k &= x+G(x^s_{k+1}-x^-),\\
+        P^s_k &= P+G(P^s_{k+1}-P^-)G^T.
+        \end{aligned}
+
+    The gain uses an :math:`LDL^T` solve with positive definite :math:`P^-`.
 
     Parameters
     ----------
     N : int
         Positive state dimension.
+    name : str, optional
+        Graph name. Defaults to ``"RTS smoother"``.
     pe : {"addsub", "mads", None}, optional
         Arithmetic implementation.
     mem : bool, default: False
         Use named memory interfaces.
-    name : str, optional
-        Graph name. Defaults to "RTS smoother".
 
     Returns
     -------
-    SFG
-        Input groups: ``x`` (N), ``P`` (packed NxN), ``x_pred`` (N),
-        ``P_pred`` (packed NxN), ``C`` (NxN, row-major), ``x_next`` (N),
-        ``P_next`` (packed NxN). Outputs: ``x_smooth`` (N), ``P_smooth``
-        (packed NxN). P_pred must be positive definite.
+    :class:`~b_asic.sfg.SFG`
+        Inputs, in order:
+        ``x`` (:math:`N`), ``P`` (packed :math:`N\times N`), ``x_pred`` (:math:`N`),
+        ``P_pred`` (packed :math:`N\times N`), ``C`` (:math:`N\times N`, row-major),
+        ``x_next`` (:math:`N`) and ``P_next`` (packed :math:`N\times N`).
+        Outputs are ``x_smooth`` (:math:`N`) and ``P_smooth`` (packed :math:`N\times N`).
+        All packed groups use lower-triangular row order.
 
     Notes
     -----
-    For a fixed-interval smoother, initialize the last smoothed posterior
-    from the last filtered posterior and invoke this graph backward in time.
-    C is the cross-covariance between states k and k+1 given observations
-    through k. Use P F.T for linear models, P F_jacobian.T for extended
-    models, or a supplied cross-covariance from a sigma-point predictor.
-    Retaining a finite window and repeating this pass implements fixed-lag
-    smoothing; the graph itself stores no window or backward-pass state.
+    Initialize the last smoothed posterior from the last filtered posterior
+    and run backward. The cross-covariance :math:`C` between states at :math:`k`
+    and :math:`k+1` given observations through :math:`k` is :math:`PF^T` for linear
+    or linearized models. A sigma-point predictor can supply its own :math:`C`.
+    Repeating the backward pass over a finite window implements fixed-lag
+    smoothing. Store the window and backward-pass state externally.
     """
     builder, _ = _builder(N, None, pe, mem)
     x = builder.input("x", N)
@@ -420,17 +506,15 @@ def rts_smoother(
 
 
 def _builder(N, M, pe, mem):
-    for label, size in (("N", N), ("M", N if M is None else M)):
-        if isinstance(size, bool) or not isinstance(size, int) or size < 1:
-            raise ValueError(f"{label} must be a positive integer")
-    if pe not in (None, "addsub", "mads"):
-        raise ValueError('pe must be "addsub", "mads", or None')
-    return _KalmanBuilder(pe, mem), N if M is None else M
+    M = N if M is None else M
+    _positive_int(N, "N")
+    _positive_int(M, "M")
+    _validate_pe(pe)
+    return _KalmanBuilder(pe, mem), M
 
 
 def _validate_covariance_update(covariance_update):
-    if covariance_update not in ("joseph", "simple"):
-        raise ValueError('covariance_update must be "joseph" or "simple"')
+    _validate_choice(covariance_update, "covariance_update", ("joseph", "simple"))
 
 
 class _KalmanBuilder:

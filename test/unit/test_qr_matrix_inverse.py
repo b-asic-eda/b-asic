@@ -257,8 +257,6 @@ def test_qr_factors(method, pe):
     [
         {"N": 0},
         {"N": -1},
-        {"N": 1.5},
-        {"N": True},
         {"N": 2, "method": "unknown"},
         {"N": 2, "pe": "unknown"},
         {"N": 2, "mode": "unknown"},

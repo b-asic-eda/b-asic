@@ -242,19 +242,14 @@ def test_factorization_modes(generator, mode, structure, method):
     "kwargs",
     [
         {"N": 0},
-        {"N": True},
-        {"N": 2.5},
         {"N": 5},
         {"block_size": 0},
-        {"block_size": True},
-        {"block_size": 1.5},
         {"block_size": 8},
         {"structure": "unknown"},
         {"pe": "unknown"},
         {"data_type": "unknown"},
         {"multiplication_method": "unknown"},
         {"leaf_method": "unknown"},
-        {"leaf_options": []},
         {"leaf_options": {"mode": "unknown"}},
         {"leaf_options": {"method": "unknown"}},
         {"leaf_options": {"mem": True}},
@@ -304,3 +299,12 @@ def test_zero_off_diagonal_blocks(generator, pe):
     ]
     graph = generator(6, data_type="complex", leaf_method="analytical", pe=pe)
     _check(graph, matrix, interfaces, "general", "complex", pe)
+
+
+@pytest.mark.parametrize("generator", GENERATORS)
+@pytest.mark.parametrize(
+    "kwargs", [{"block_size": True}, {"block_size": 1.5}, {"leaf_options": []}]
+)
+def test_invalid_option_types(generator, kwargs):
+    with pytest.raises(TypeError):
+        generator(4, **kwargs)

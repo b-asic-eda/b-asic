@@ -336,14 +336,11 @@ def test_state_space_exports_memory_and_serialization(generator):
     [
         ("kp", np.inf),
         ("ki", np.nan),
-        ("kd", 1j),
-        ("kp", True),
         ("sample_time", 0),
         ("sample_time", -1),
         ("derivative_filter", -0.1),
         ("anti_windup_gain", -1),
         ("integrator", "unknown"),
-        ("setpoint_weight", "1"),
         ("initial_integral", np.nan),
         ("output_limits", (1, 1)),
         ("output_limits", (2, -1)),
@@ -387,17 +384,27 @@ def test_invalid_lead_lag(parameter, value):
 @pytest.mark.parametrize("generator", [state_feedback_controller, luenberger_observer])
 @pytest.mark.parametrize("size", [0, -1, True, 1.5, None])
 def test_invalid_state_dimension(generator, size):
-    with pytest.raises(ValueError, match="N must be a positive integer"):
+    error = ValueError if type(size) is int else TypeError
+    with pytest.raises(error, match="must be"):
         generator(size)
 
 
 @pytest.mark.parametrize("generator", [state_feedback_controller, luenberger_observer])
 @pytest.mark.parametrize("size", [0, -1, True, 1.5])
 def test_invalid_output_dimension(generator, size):
-    with pytest.raises(ValueError, match="M must be a positive integer"):
+    error = ValueError if type(size) is int else TypeError
+    with pytest.raises(error, match="must be"):
         generator(2, size)
 
 
 def test_invalid_observer_input_dimension():
-    with pytest.raises(ValueError, match="U must be a positive integer"):
+    with pytest.raises(ValueError, match="U must be positive"):
         luenberger_observer(2, U=0)
+
+
+@pytest.mark.parametrize(
+    ("parameter", "value"), [("kd", 1j), ("kp", True), ("setpoint_weight", "1")]
+)
+def test_invalid_pid_types(parameter, value):
+    with pytest.raises(TypeError, match=parameter):
+        pid_controller(**{parameter: value})

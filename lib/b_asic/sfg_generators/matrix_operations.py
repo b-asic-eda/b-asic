@@ -4,9 +4,9 @@ B-ASIC signal flow graph generators.
 This module contains a number of functions generating SFGs for matrix operations.
 
 With ``mem=True``, matrices A, B, and C use separate named memories, each stored
-in row-major order starting at address zero. A has :math:`mn` locations with
-address :math:`in + j`; B has :math:`np` locations with address :math:`ip + j`;
-C has :math:`mp` locations with address :math:`ip + j`. Indices are zero-based.
+in row-major order starting at address zero. A has :math:`MN` locations with
+address :math:`iN + j`; B has :math:`NP` locations with address :math:`iP + j`;
+C has :math:`MP` locations with address :math:`iP + j`. Indices are zero-based.
 The input order is all of A followed by all of B; outputs follow C's row order.
 """
 
@@ -18,33 +18,43 @@ from b_asic.core_operations import (
     Subtraction,
 )
 from b_asic.sfg import SFG
+from b_asic.sfg_generators._validation import _positive_int
 from b_asic.special_operations import Input, MemoryRead, MemoryWrite, Output
 from b_asic.utility_operations import DontCare
 
 
 def matrix_multiplication(
-    m: int,
-    n: int | None = None,
-    p: int | None = None,
-    *,
+    M: int,
+    N: int | None = None,
+    P: int | None = None,
     name: str | None = None,
+    *,
     mad_properties: dict[str, int] | dict[str, dict[str, int]] | None = None,
     mem: bool = False,
 ) -> SFG:
     r"""
-    Generate a structure for the multiplication of matrices A and B.
-    Where A is of size :math:`m \times n` and B :math:`n \times p`.
+    Generate a graph for the matrix product :math:`C=AB` using dot products.
+
+    For :math:`A` of size :math:`M\times N` and :math:`B` of size :math:`N\times P`,
+    the :math:`M\times P` product has entries
+
+    .. math::
+
+        C_{ij}=\sum_{k=0}^{N-1} A_{ik}B_{kj},\qquad 0\le i<M,\quad 0\le j<P.
+
+    Partial sums ``C[i,j,k]`` accumulate terms through index :math:`k`.
 
     Parameters
     ----------
-    m : int
-        Number of rows in A.
-    n : int, optional
-        Number of columns in A (and rows in B). If None, use m.
-    p : int, optional
-        Number of columns in B. If None, use m.
-    name : :data:`~b_asic.types.Name`, optional
-        The name of the SFG. If None, "Matrix-multiplication".
+    M : int
+        Positive number of rows in :math:`A`.
+    N : int, optional
+        Positive number of columns in :math:`A` and rows in :math:`B`.
+        Defaults to :math:`M`.
+    P : int, optional
+        Positive number of columns in :math:`B`. Defaults to :math:`M`.
+    name : str, optional
+        Graph name. Defaults to ``"Matrix-multiplication"``.
     mad_properties : dictionary, optional
         Properties passed to :class:`~b_asic.core_operations.MAD`.
     mem : bool, default: False
@@ -53,18 +63,22 @@ def matrix_multiplication(
         :class:`~b_asic.special_operations.Input` and
         :class:`~b_asic.special_operations.Output`. Matrices use separate
         memories named ``A``, ``B``, and ``C``, in row-major order starting at
-        address zero. Entry :math:`A_{i,j}` has address :math:`in + j`; entries
-        :math:`B_{i,j}` and :math:`C_{i,j}` have address :math:`ip + j`. Memory
-        sizes are :math:`mn`, :math:`np`, and :math:`mp`, respectively.
+        address zero. Entry :math:`A_{i,j}` has address :math:`iN + j`; entries
+        :math:`B_{i,j}` and :math:`C_{i,j}` have address :math:`iP + j`. Memory
+        sizes are :math:`MN`, :math:`NP`, and :math:`MP`, respectively.
 
     Returns
     -------
     :class:`~b_asic.sfg.SFG`
-        Signal Flow Graph. Partial dot-product sums are named ``C[i,j,k]``:
-        output row ``i``, output column ``j``, and inner-product step ``k``.
+        The :math:`MN` inputs ``A[i,j]`` precede the :math:`NP` inputs ``B[i,j]``.
+        The :math:`MP` outputs are named ``C[i,j]``. All matrices use row-major
+        order with zero-based indices.
     """
-    n = m if n is None else n
-    p = m if p is None else p
+    N = M if N is None else N
+    P = M if P is None else P
+    _positive_int(M, "M")
+    _positive_int(N, "N")
+    _positive_int(P, "P")
     if name is None:
         name = "Matrix-multiplication"
     if mad_properties is None:
@@ -72,28 +86,28 @@ def matrix_multiplication(
 
     A = [
         [
-            MemoryRead(i * n + j, memory_name="A", name=f"A[{i},{j}]")
+            MemoryRead(i * N + j, memory_name="A", name=f"A[{i},{j}]")
             if mem
             else Input(f"A[{i},{j}]")
-            for j in range(n)
+            for j in range(N)
         ]
-        for i in range(m)
+        for i in range(M)
     ]
     B = [
         [
-            MemoryRead(i * p + j, memory_name="B", name=f"B[{i},{j}]")
+            MemoryRead(i * P + j, memory_name="B", name=f"B[{i},{j}]")
             if mem
             else Input(f"B[{i},{j}]")
-            for j in range(p)
+            for j in range(P)
         ]
-        for i in range(n)
+        for i in range(N)
     ]
 
     C = []
-    for i in range(m):
-        for j in range(p):
+    for i in range(M):
+        for j in range(P):
             tmp = DontCare()
-            for k in range(n):
+            for k in range(N):
                 tmp = MAD(
                     A[i][k],
                     B[k][j],
@@ -102,7 +116,7 @@ def matrix_multiplication(
                     **{"name": f"C[{i},{j},{k}]", **mad_properties},
                 )
             C.append(
-                MemoryWrite(i * p + j, tmp, memory_name="C", name=f"C[{i},{j}]")
+                MemoryWrite(i * P + j, tmp, memory_name="C", name=f"C[{i},{j}]")
                 if mem
                 else Output(tmp, f"C[{i},{j}]")
             )
@@ -114,30 +128,59 @@ def matrix_multiplication(
 
 
 def strassen_matrix_multiplication(
-    m: int,
-    n: int | None = None,
-    p: int | None = None,
-    *,
+    M: int,
+    N: int | None = None,
+    P: int | None = None,
     name: str | None = None,
+    *,
     mult_properties: dict[str, int] | dict[str, dict[str, int]] | None = None,
     add_properties: dict[str, int] | dict[str, dict[str, int]] | None = None,
     sub_properties: dict[str, int] | dict[str, dict[str, int]] | None = None,
     mem: bool = False,
 ) -> SFG:
     r"""
-    Generate a Strassen matrix multiplication SFG for A of size :math:`m \times n`
-    and B of size :math:`n \times p`.
+    Generate a graph for the matrix product :math:`C=AB` using Strassen recursion.
+
+    For :math:`A` of size :math:`M\times N` and :math:`B` of size :math:`N\times P`,
+    the :math:`M\times P` product has entries
+
+    .. math::
+
+        C_{ij}=\sum_{k=0}^{N-1} A_{ik}B_{kj},\qquad 0\le i<M,\quad 0\le j<P.
+
+    After padding, partition each matrix into four equal blocks. Compute
+    seven products recursively and assemble the output quadrants as
+
+    .. math::
+
+        \begin{aligned}
+        T_1 &= (A_{00}+A_{11})(B_{00}+B_{11}), &
+        T_2 &= (A_{10}+A_{11})B_{00}, \\
+        T_3 &= A_{00}(B_{01}-B_{11}), &
+        T_4 &= A_{11}(B_{10}-B_{00}), \\
+        T_5 &= (A_{00}+A_{01})B_{11}, &
+        T_6 &= (A_{10}-A_{00})(B_{00}+B_{01}), \\
+        T_7 &= (A_{01}-A_{11})(B_{10}+B_{11}).
+        \end{aligned}
+
+    .. math::
+
+        C=\begin{bmatrix}
+            T_1+T_4-T_5+T_7 & T_3+T_5 \\
+            T_2+T_4 & T_1-T_2+T_3+T_6
+        \end{bmatrix}.
 
     Parameters
     ----------
-    m : int
-        Positive number of rows in A.
-    n : int, optional
-        Positive number of columns in A and rows in B. If None, use m.
-    p : int, optional
-        Positive number of columns in B. If None, use m.
+    M : int
+        Positive number of rows in :math:`A`.
+    N : int, optional
+        Positive number of columns in :math:`A` and rows in :math:`B`.
+        Defaults to :math:`M`.
+    P : int, optional
+        Positive number of columns in :math:`B`. Defaults to :math:`M`.
     name : str, optional
-        SFG name. Defaults to "Strassen matrix-multiplication".
+        Graph name. Defaults to ``"Strassen matrix-multiplication"``.
     mult_properties : dictionary, optional
         Properties passed to every :class:`~b_asic.core_operations.Multiplication`,
         such as ``latency``, ``latency_offsets``, and ``execution_time``.
@@ -152,20 +195,23 @@ def strassen_matrix_multiplication(
         :class:`~b_asic.special_operations.Input` and
         :class:`~b_asic.special_operations.Output`. Matrices use separate
         memories named ``A``, ``B``, and ``C``, in row-major order starting at
-        address zero. Entry :math:`A_{i,j}` has address :math:`in + j`; entries
-        :math:`B_{i,j}` and :math:`C_{i,j}` have address :math:`ip + j`. Memory
-        sizes are :math:`mn`, :math:`np`, and :math:`mp`, respectively. Padding is internal
-        and occupies no memory locations.
+        address zero. Entry :math:`A_{i,j}` has address :math:`iN + j`; entries
+        :math:`B_{i,j}` and :math:`C_{i,j}` have address :math:`iP + j`. Memory
+        sizes are :math:`MN`, :math:`NP`, and :math:`MP`, respectively.
+        Internal padding occupies no memory locations.
 
     Returns
     -------
     :class:`~b_asic.sfg.SFG`
-        Inputs are the elements of A followed by B, each in row-major order,
-        named ``A[i,j]`` and ``B[i,j]`` with zero-based row and column indices.
-        Outputs are the elements of :math:`C = AB` in row-major order, named ``C[i,j]``.
+        The :math:`MN` inputs ``A[i,j]`` precede the :math:`NP` inputs ``B[i,j]``.
+        The :math:`MP` outputs are named ``C[i,j]``. All matrices use row-major
+        order with zero-based indices.
 
     Notes
     -----
+    For square power-of-two matrices, the work satisfies
+    :math:`W(N)=7W(N/2)+O(N^2)`, hence :math:`W(N)=O(N^{\log_2 7})`.
+
     Each dimension is independently zero-padded to the next power of two.
     Padding uses internal constants and adds no external inputs or outputs.
     Recursion uses seven block products until a block dimension is one, when
@@ -180,45 +226,43 @@ def strassen_matrix_multiplication(
     .. [1] V. Strassen, "Gaussian elimination is not optimal", Numerische
        Mathematik, 13, 354-356, 1969. https://doi.org/10.1007/BF02165411
     """
-    n = m if n is None else n
-    p = m if p is None else p
-    for dimension, value in (("m", m), ("n", n), ("p", p)):
-        if isinstance(value, bool) or not isinstance(value, int):
-            raise TypeError(f"{dimension} must be an integer")
-        if value < 1:
-            raise ValueError(f"{dimension} must be positive")
+    N = M if N is None else N
+    P = M if P is None else P
+    _positive_int(M, "M")
+    _positive_int(N, "N")
+    _positive_int(P, "P")
     mult_properties = {} if mult_properties is None else mult_properties
     add_properties = {} if add_properties is None else add_properties
     sub_properties = add_properties if sub_properties is None else sub_properties
 
     a = [
         [
-            MemoryRead(i * n + j, memory_name="A", name=f"A[{i},{j}]")
+            MemoryRead(i * N + j, memory_name="A", name=f"A[{i},{j}]")
             if mem
             else Input(f"A[{i},{j}]")
-            for j in range(n)
+            for j in range(N)
         ]
-        for i in range(m)
+        for i in range(M)
     ]
     b = [
         [
-            MemoryRead(i * p + j, memory_name="B", name=f"B[{i},{j}]")
+            MemoryRead(i * P + j, memory_name="B", name=f"B[{i},{j}]")
             if mem
             else Input(f"B[{i},{j}]")
-            for j in range(p)
+            for j in range(P)
         ]
-        for i in range(n)
+        for i in range(N)
     ]
     padded_m, padded_n, padded_p = (
-        1 << (value - 1).bit_length() for value in (m, n, p)
+        1 << (value - 1).bit_length() for value in (M, N, P)
     )
     zero = Constant(0)
     padded_a = [
-        [a[i][j] if i < m and j < n else zero for j in range(padded_n)]
+        [a[i][j] if i < M and j < N else zero for j in range(padded_n)]
         for i in range(padded_m)
     ]
     padded_b = [
-        [b[i][j] if i < n and j < p else zero for j in range(padded_p)]
+        [b[i][j] if i < N and j < P else zero for j in range(padded_p)]
         for i in range(padded_n)
     ]
 
@@ -290,11 +334,11 @@ def strassen_matrix_multiplication(
     result = multiply(padded_a, padded_b)
     inputs = [elem for row in a for elem in row] + [elem for row in b for elem in row]
     outputs = [
-        MemoryWrite(i * p + j, result[i][j], memory_name="C", name=f"C[{i},{j}]")
+        MemoryWrite(i * P + j, result[i][j], memory_name="C", name=f"C[{i},{j}]")
         if mem
         else Output(result[i][j], f"C[{i},{j}]")
-        for i in range(m)
-        for j in range(p)
+        for i in range(M)
+        for j in range(P)
     ]
     return SFG(
         inputs,

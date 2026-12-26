@@ -57,6 +57,7 @@ from typing import Literal
 
 from b_asic.sfg import SFG
 from b_asic.sfg_generators._matrix_arithmetic import _MatrixArithmetic
+from b_asic.sfg_generators._validation import _positive_int, _validate_choice
 from b_asic.sfg_generators.matrix_decomposition import (
     _cholesky_decomposition,
     _ldlt_decomposition,
@@ -66,6 +67,7 @@ from b_asic.sfg_generators.matrix_decomposition import (
     _qr_mac,
     _qr_reciprocal,
     _qr_rotate,
+    _validate_decomposition_arguments,
     _validate_qr_arguments,
 )
 
@@ -109,40 +111,44 @@ def toeplitz_matrix_inverse(
     N : int
         Positive matrix dimension.
     name : str, optional
-        Graph name, defaulting to "Toeplitz matrix-inversion".
+        Graph name. Defaults to ``"Toeplitz matrix-inversion"``.
     method : {"levinson", "qr"}, default: "levinson"
         ``"levinson"`` uses :math:`O(N^2)` operations and requires every
         leading principal submatrix of :math:`T` to be nonsingular.
         ``"qr"`` expands :math:`T` and uses Householder QR in :math:`O(N^3)`
         operations. Only :math:`T` itself must be nonsingular in this case.
     structure : {"general", "symmetric", "hermitian"}, default: "general"
-        Supply :math:`c_0,\ldots,c_{N-1}` followed by :math:`r_1,\ldots,r_{N-1}`
-        since :math:`r_0=c_0`. Supply only the column for symmetric
-        (:math:`r_k=c_k`) or Hermitian (:math:`r_k=\overline{c_k}`) inputs.
-        Hermitian matrices require real :math:`c_0`. General outputs give
-        the full inverse in row-major order; structured outputs use packed
-        lower-triangular row order.
+        Use :math:`r_0=c_0`. For symmetric inputs :math:`r_k=c_k`; for Hermitian
+        inputs :math:`r_k=\overline{c_k}` and :math:`c_0` must be real.
     pe : {"addsub", "mads", None}, optional
         AddSub, multiply-add/subtract, or separate arithmetic operations.
     mem : bool, default: False
         Use MemoryRead/MemoryWrite interfaces, with consecutive addresses in
-        the orders above, starting at zero in the default unnamed memory.
+        port order, starting at zero in the default unnamed memory.
     data_type : {"real", "complex", "split"}, default: "real"
         Scalar representation. Split interfaces interleave real and imaginary
         components, including zero imaginary components of real diagonals.
     multiplication_method : {"four", "three", "threealt"}, default: "four"
         Complex multiplication implementation for split arithmetic.
 
+    Returns
+    -------
+    :class:`~b_asic.sfg.SFG`
+        Inputs are the :math:`N` entries ``c[i]`` of the first column,
+        then, for general matrices only, the :math:`N-1` remaining entries
+        ``r[j]`` of the first row, starting at :math:`j=1`.
+        Outputs ``res[i,j]`` give the :math:`N^2` entries of the inverse
+        in row-major order for general matrices or its :math:`N(N+1)/2`
+        packed lower-triangular entries in row order otherwise.
+
     Notes
     -----
     No dynamic pivoting is performed. Levinson inversion can be unstable for
     indefinite or poorly conditioned matrices. Structure is an input assumption.
     """
-    _validate_qr_arguments(N, "householder", pe)
-    if method not in ("levinson", "qr"):
-        raise ValueError('method must be "levinson" or "qr"')
-    if structure not in ("general", "symmetric", "hermitian"):
-        raise ValueError('structure must be "general", "symmetric", or "hermitian"')
+    _validate_decomposition_arguments(N, pe)
+    _validate_choice(method, "method", ("levinson", "qr"))
+    _validate_choice(structure, "structure", ("general", "symmetric", "hermitian"))
     a = _MatrixArithmetic(data_type, multiplication_method, pe)
     real_diagonal = data_type == "real" or structure == "hermitian"
     column = [
@@ -251,12 +257,9 @@ def hankel_matrix_inverse(
     Parameters
     ----------
     N : int
-        Positive matrix dimension. The :math:`2N-1` inputs
-        :math:`h_0,\ldots,h_{2N-2}` give the first column followed by the
-        remaining last-row entries. The inverse is symmetric even for complex
-        inputs, so outputs use packed lower-triangular row order.
+        Positive matrix dimension.
     name : str, optional
-        Graph name, defaulting to "Hankel matrix-inversion".
+        Graph name. Defaults to ``"Hankel matrix-inversion"``.
     method : {"levinson", "qr"}, default: "levinson"
         Select the method for :func:`toeplitz_matrix_inverse`. Levinson
         inversion takes :math:`O(N^2)` operations and requires nonsingular
@@ -274,14 +277,21 @@ def hankel_matrix_inverse(
     multiplication_method : {"four", "three", "threealt"}, default: "four"
         Complex multiplication implementation for split arithmetic.
 
+    Returns
+    -------
+    :class:`~b_asic.sfg.SFG`
+        The :math:`2N-1` inputs ``h[k]`` give the first column followed by
+        the remaining last-row entries. The :math:`N(N+1)/2` outputs
+        ``res[i,j]`` give the symmetric inverse in packed lower-triangular
+        row order, even for complex inputs.
+
     Notes
     -----
     No dynamic pivoting is generated. Levinson inversion can be unstable for
     indefinite or poorly conditioned matrices.
     """
-    _validate_qr_arguments(N, "householder", pe)
-    if method not in ("levinson", "qr"):
-        raise ValueError('method must be "levinson" or "qr"')
+    _validate_decomposition_arguments(N, pe)
+    _validate_choice(method, "method", ("levinson", "qr"))
     a = _MatrixArithmetic(data_type, multiplication_method, pe)
     entries = [
         a.input(0, k, mem, name=f"h[{k}]", address=k, real_valued=False)
@@ -333,25 +343,31 @@ def tridiagonal_matrix_inverse(
     N : int
         Positive matrix dimension.
     name : str, optional
-        Graph name, defaulting to "Tridiagonal matrix-inversion".
+        Graph name. Defaults to ``"Tridiagonal matrix-inversion"``.
     structure : {"general", "symmetric", "hermitian"}, default: "general"
-        Supply :math:`d_0,\ldots,d_{N-1}`, then :math:`\ell_0,\ldots,\ell_{N-2}`,
-        then :math:`u_0,\ldots,u_{N-2}`. Omit the superdiagonal for symmetric
-        (:math:`u_i=\ell_i`) or Hermitian (:math:`u_i=\overline{\ell_i}`)
-        matrices. The :math:`d_i` must be real for Hermitian matrices but
-        may be complex for symmetric matrices. General outputs give the
-        full inverse in row-major order; structured outputs use packed
-        lower-triangular row order. The inverse is generally dense.
+        Infer :math:`u_i=\ell_i` for symmetric matrices and
+        :math:`u_i=\overline{\ell_i}` for Hermitian matrices. Only the
+        Hermitian case requires real diagonal entries.
     pe : {"addsub", "mads", None}, optional
         AddSub, multiply-add/subtract, or separate arithmetic operations.
     mem : bool, default: False
         Use MemoryRead/MemoryWrite with consecutive input and output addresses
-        in the orders above, starting at zero in the default unnamed memory.
+        in port order, starting at zero in the default unnamed memory.
     data_type : {"real", "complex", "split"}, default: "real"
         Scalar representation. Split interfaces interleave real and imaginary
         components, including zero imaginary parts of Hermitian diagonals.
     multiplication_method : {"four", "three", "threealt"}, default: "four"
         Complex multiplication implementation for split arithmetic.
+
+    Returns
+    -------
+    :class:`~b_asic.sfg.SFG`
+        Inputs are the :math:`N` diagonal entries ``d[i]``, the :math:`N-1`
+        subdiagonal entries ``l[i]`` and, for general matrices only, the
+        :math:`N-1` superdiagonal entries ``u[i]``, in index order.
+        Outputs ``res[i,j]`` give the :math:`N^2` entries of the inverse
+        in row-major order for general matrices or its :math:`N(N+1)/2`
+        packed lower-triangular entries in row order otherwise.
 
     Notes
     -----
@@ -363,9 +379,8 @@ def tridiagonal_matrix_inverse(
     The matrix itself must be nonsingular.
     Determinant recurrences are unscaled and can overflow or underflow.
     """
-    _validate_qr_arguments(N, "householder", pe)
-    if structure not in ("general", "symmetric", "hermitian"):
-        raise ValueError('structure must be "general", "symmetric", or "hermitian"')
+    _validate_decomposition_arguments(N, pe)
+    _validate_choice(structure, "structure", ("general", "symmetric", "hermitian"))
     a = _MatrixArithmetic(data_type, multiplication_method, pe)
     real_diagonal = data_type == "real" or structure == "hermitian"
     diagonal = [
@@ -503,17 +518,12 @@ def block_toeplitz_matrix_inverse(
     N : int
         Total scalar matrix dimension, a positive multiple of :math:`B`.
     name : str, optional
-        Graph name, defaulting to "Block Toeplitz matrix-inversion".
+        Graph name. Defaults to ``"Block Toeplitz matrix-inversion"``.
     block_size : int, default: 2
         Positive dimension :math:`B` of each square block.
     structure : {"general", "symmetric", "hermitian"}, default: "general"
-        Supply :math:`C_0,\ldots,C_{M-1}` followed, for general matrices,
-        by :math:`R_1,\ldots,R_{M-1}`. Each block uses scalar row order.
-        For symmetric or Hermitian matrices, supply only the lower triangle
-        of :math:`C_0` and infer :math:`R_k=C_k^T` or :math:`R_k=C_k^H`,
-        respectively. Other :math:`C_k` blocks remain full. General outputs
-        use full scalar row-major order; structured outputs use the scalar
-        packed lower triangle, rather than block-by-block order.
+        Infer :math:`R_k=C_k^T` for symmetric matrices or :math:`R_k=C_k^H`
+        for Hermitian matrices.
     leaf_method : {"analytical", "ldlt", "cholesky", "qr"}, default: "qr"
         Method for block Schur inverses. Analytical supports block sizes 1
         and 2. QR supports every structure. LDLT requires symmetric or
@@ -527,12 +537,23 @@ def block_toeplitz_matrix_inverse(
         Arithmetic selection, propagated to all block operations and inverses.
     mem : bool, default: False
         Use MemoryRead/MemoryWrite in the default unnamed memory. Addresses
-        start at zero independently for the input and output orders above.
+        start at zero independently for the input and output orders below.
     data_type : {"real", "complex", "split"}, default: "real"
         Scalar representation. Only Hermitian scalar diagonals are forced
         real for complex data. Split components are interleaved per entry.
     multiplication_method : {"four", "three", "threealt"}, default: "four"
         Split complex multiplication implementation, including block inverses.
+
+    Returns
+    -------
+    :class:`~b_asic.sfg.SFG`
+        Inputs are :math:`M` blocks ``C[k][i,j]`` followed, for general
+        matrices only, by :math:`M-1` blocks ``R[k][i,j]`` starting at :math:`k=1`.
+        Each :math:`B\times B` block is row-major. Symmetric and Hermitian
+        inputs pack only the lower triangle of :math:`C_0`.
+        Outputs ``res[i,j]`` give the :math:`N^2` entries of the inverse
+        in row-major order for general matrices or its :math:`N(N+1)/2`
+        packed lower-triangular entries in row order otherwise.
 
     Notes
     -----
@@ -696,18 +717,12 @@ def block_tridiagonal_matrix_inverse(
     N : int
         Total scalar matrix dimension, a positive multiple of :math:`B`.
     name : str, optional
-        Graph name, defaulting to "Block tridiagonal matrix-inversion".
+        Graph name. Defaults to ``"Block tridiagonal matrix-inversion"``.
     block_size : int, default: 2
         Positive dimension :math:`B` of each square block.
     structure : {"general", "symmetric", "hermitian"}, default: "general"
-        Supply :math:`D_0,\ldots,D_{M-1}`, then :math:`L_0,\ldots,L_{M-2}`,
-        then, for general matrices, :math:`U_0,\ldots,U_{M-2}`. Each block
-        uses scalar row order. For symmetric or Hermitian matrices, supply
-        only the lower triangle of each :math:`D_i` and infer
-        :math:`U_i=L_i^T` or :math:`U_i=L_i^H`, respectively. The
-        :math:`L_i` blocks remain full. General outputs use
-        full scalar row-major order; structured outputs use scalar packed
-        lower-triangular row order. The inverse is generally dense.
+        Infer :math:`U_k=L_k^T` for symmetric matrices or :math:`U_k=L_k^H`
+        for Hermitian matrices.
     leaf_method : {"analytical", "ldlt", "cholesky", "qr"}, default: "qr"
         Method for inverting :math:`S_i`, as in
         :func:`block_toeplitz_matrix_inverse`.
@@ -728,6 +743,17 @@ def block_tridiagonal_matrix_inverse(
         interfaces interleave real and imaginary components per scalar entry.
     multiplication_method : {"four", "three", "threealt"}, default: "four"
         Split complex product implementation, including block inverses.
+
+    Returns
+    -------
+    :class:`~b_asic.sfg.SFG`
+        Inputs are :math:`M` blocks ``D[k][i,j]``, :math:`M-1` blocks
+        ``L[k][i,j]`` and, for general matrices only, :math:`M-1` blocks
+        ``U[k][i,j]``. Each :math:`B\times B` block is row-major. Symmetric
+        and Hermitian inputs pack the lower triangle of each :math:`D_k`.
+        Outputs ``res[i,j]`` give the :math:`N^2` entries of the inverse
+        in row-major order for general matrices or its :math:`N(N+1)/2`
+        packed lower-triangular entries in row order otherwise.
 
     Notes
     -----
@@ -881,15 +907,10 @@ class _BlockInverse:
         data_type,
         multiplication_method,
     ):
-        _validate_qr_arguments(N, "householder", pe)
-        if structure not in ("general", "symmetric", "hermitian"):
-            raise ValueError('structure must be "general", "symmetric", or "hermitian"')
-        if (
-            isinstance(block_size, bool)
-            or not isinstance(block_size, int)
-            or block_size < 1
-            or N % block_size
-        ):
+        _validate_decomposition_arguments(N, pe)
+        _validate_choice(structure, "structure", ("general", "symmetric", "hermitian"))
+        _positive_int(block_size, "block_size")
+        if N % block_size:
             raise ValueError("block_size must be a positive integer dividing N")
         self.a = _MatrixArithmetic(data_type, multiplication_method, pe)
         self.leaf = _schur_partition(
@@ -1008,11 +1029,9 @@ def triangular_matrix_inverse(
     N : int
         Positive matrix dimension.
     name : str, optional
-        Graph name, defaulting to "Triangular matrix-inversion".
+        Graph name. Defaults to ``"Triangular matrix-inversion"``.
     lower : bool, default: True
-        Invert a lower triangular matrix; False selects upper triangular.
-        Input and output entries are packed in row order within the selected
-        triangle. The inverse has the same triangular orientation.
+        Invert a lower triangular matrix; ``False`` selects upper triangular.
     unit_diagonal : bool, default: False
         Assume all diagonal entries are one and omit them from the inputs.
         Outputs still include the diagonal ones. No reciprocals are needed.
@@ -1027,6 +1046,14 @@ def triangular_matrix_inverse(
         interleave real and imaginary components at each scalar address.
     multiplication_method : {"four", "three", "threealt"}, default: "four"
         Complex multiplication implementation for split arithmetic.
+
+    Returns
+    -------
+    :class:`~b_asic.sfg.SFG`
+        Inputs ``A[i,j]`` and outputs ``res[i,j]`` use packed row order
+        in the selected triangle. There are :math:`N(N+1)/2` entries on
+        each side, except that ``unit_diagonal=True`` omits the :math:`N`
+        diagonal inputs.
 
     Notes
     -----
@@ -1078,12 +1105,9 @@ def bidiagonal_matrix_inverse(
     N : int
         Positive matrix dimension.
     name : str, optional
-        Graph name, defaulting to "Bidiagonal matrix-inversion".
+        Graph name. Defaults to ``"Bidiagonal matrix-inversion"``.
     lower : bool, default: True
-        Select the lower bidiagonal form; False selects upper bidiagonal.
-        Supply :math:`d_0,\ldots,d_{N-1}` followed by :math:`e_0,\ldots,e_{N-2}`.
-        The inverse generally fills the selected triangle, which is output
-        in packed row order.
+        Select the lower bidiagonal form; ``False`` selects upper bidiagonal.
     unit_diagonal : bool, default: False
         Assume a unit main diagonal and omit its inputs. Outputs still include
         the diagonal ones. For :math:`N=1` the graph has no inputs.
@@ -1097,6 +1121,14 @@ def bidiagonal_matrix_inverse(
         interleave real and imaginary components at each scalar address.
     multiplication_method : {"four", "three", "threealt"}, default: "four"
         Complex multiplication implementation for split arithmetic.
+
+    Returns
+    -------
+    :class:`~b_asic.sfg.SFG`
+        Inputs ``A[i,j]`` give the :math:`N` diagonal entries unless
+        ``unit_diagonal=True``, then the :math:`N-1` entries of the selected
+        off-diagonal, in row order. The :math:`N(N+1)/2` inverse outputs
+        ``res[i,j]`` fill the selected triangle in packed row order.
 
     Notes
     -----
@@ -1130,11 +1162,11 @@ def _triangular_matrix_inverse(
     multiplication_method,
 ):
     """Build lower-oriented recurrences, transposing upper interfaces."""
-    _validate_qr_arguments(N, "householder", pe)
+    _validate_decomposition_arguments(N, pe)
     if not isinstance(lower, bool):
-        raise ValueError("lower must be a bool")
+        raise TypeError("lower must be a bool")
     if not isinstance(unit_diagonal, bool):
-        raise ValueError("unit_diagonal must be a bool")
+        raise TypeError("unit_diagonal must be a bool")
     a = _MatrixArithmetic(data_type, multiplication_method, pe)
     indices = [
         (i, j) for i in range(N) for j in (range(i + 1) if lower else range(i, N))
@@ -1218,9 +1250,9 @@ def vandermonde_matrix_inverse(
     Parameters
     ----------
     N : int
-        Positive matrix dimension. Inputs are :math:`x_0,\ldots,x_{N-1}`.
+        Positive matrix dimension.
     name : str, optional
-        Graph name, defaulting to "Vandermonde matrix-inversion".
+        Graph name. Defaults to ``"Vandermonde matrix-inversion"``.
     method : {"lagrange", "newton"}, default: "lagrange"
         ``"lagrange"`` forms :math:`p(t)=\prod_k(t-x_k)`, divides by
         :math:`t-x_j` using synthetic division and normalizes each quotient
@@ -1232,7 +1264,6 @@ def vandermonde_matrix_inverse(
         Use increasing powers. With ``False``, :math:`V_{ij}=x_i^{N-1-j}`,
         matching the default of ``numpy.vander``. This reverses the rows
         of :math:`V^{-1}` relative to the increasing-power convention.
-        Outputs are the full inverse in row-major order.
     pe : {"addsub", "mads", None}, optional
         AddSub, multiply-add/subtract, or separate arithmetic operations.
     mem : bool, default: False
@@ -1244,17 +1275,22 @@ def vandermonde_matrix_inverse(
     multiplication_method : {"four", "three", "threealt"}, default: "four"
         Complex multiplication implementation for split arithmetic.
 
+    Returns
+    -------
+    :class:`~b_asic.sfg.SFG`
+        The :math:`N` inputs ``x[i]`` are the nodes in index order. The
+        :math:`N^2` outputs ``res[i,j]`` give :math:`V^{-1}` in row-major order.
+
     Notes
     -----
     Nodes must be pairwise distinct. No runtime checks or pivoting are used.
     Vandermonde matrices can be severely ill-conditioned; polynomial expansion
     and synthetic division can introduce cancellation.
     """
-    _validate_qr_arguments(N, "householder", pe)
-    if method not in ("lagrange", "newton"):
-        raise ValueError('method must be "lagrange" or "newton"')
+    _validate_decomposition_arguments(N, pe)
+    _validate_choice(method, "method", ("lagrange", "newton"))
     if not isinstance(increasing, bool):
-        raise ValueError("increasing must be a bool")
+        raise TypeError("increasing must be a bool")
     a = _MatrixArithmetic(data_type, multiplication_method, pe)
     nodes = [
         a.input(i, 0, mem, name=f"x[{i}]", address=i, real_valued=False)
@@ -1352,8 +1388,8 @@ def qr_matrix_inverse(
     N : int
         Positive dimension of the square input matrix.
     name : str, optional
-        Graph name. Defaults to "Householder QR matrix-inversion" or
-        "Givens QR matrix-inversion".
+        Graph name. Defaults to ``"Householder QR matrix-inversion"`` or
+        ``"Givens QR matrix-inversion"``.
     mode : {"eqs", "mult", "implicitq", "implicitq_eqs"}, default: "eqs"
         ``"eqs"`` forms :math:`Q^H` and solves :math:`RX=Q^H` by back
         substitution. ``"mult"`` forms both factors of :math:`X=R^{-1}Q^H`
@@ -1394,12 +1430,13 @@ def qr_matrix_inverse(
 
     Returns
     -------
-    SFG
-        Signal flow graph with packed lower-triangular input and inverse output.
+    :class:`~b_asic.sfg.SFG`
+        Inputs ``A[i,j]`` and inverse outputs ``res[i,j]`` each contain
+        :math:`N(N+1)/2` entries in packed lower-triangular row order,
+        including the diagonal.
     """
     method = _validate_qr_arguments(N, method, pe)
-    if mode not in ("eqs", "mult", "implicitq", "implicitq_eqs"):
-        raise ValueError('mode must be "eqs", "mult", "implicitq", or "implicitq_eqs"')
+    _validate_choice(mode, "mode", ("eqs", "mult", "implicitq", "implicitq_eqs"))
     arithmetic = _MatrixArithmetic(data_type, multiplication_method, pe)
     lower = [[arithmetic.input(i, j, mem) for j in range(i + 1)] for i in range(N)]
     matrix = [
@@ -1556,9 +1593,15 @@ def _qr_apply_right(matrix, transformations, arithmetic, method):
     return result
 
 
+def _validate_factorization_inverse(N, mode, pe):
+    _validate_decomposition_arguments(N, pe)
+    _validate_choice(mode, "mode", ("eqs", "mult"))
+
+
 def ldlt_matrix_inverse(
     N: int,
     name: str | None = None,
+    *,
     mode: Literal["eqs", "mult"] = "eqs",
     pe: Literal["addsub", "mads"] | None = None,
     mem: bool = False,
@@ -1577,7 +1620,7 @@ def ldlt_matrix_inverse(
     N : int
         Dimension of the square input matrix.
     name : str, optional
-        The name of the SFG. If None, "LDLT matrix-inversion".
+        Graph name. Defaults to ``"LDLT matrix-inversion"``.
     mode : {"eqs", "mult"}, default: "eqs"
         ``"eqs"`` computes the lower triangle of :math:`X` by working
         backwards from :math:`XL=(L^{-1})^H D^{-1}`. The right-hand side
@@ -1592,7 +1635,7 @@ def ldlt_matrix_inverse(
         :class:`~b_asic.special_operations.Input` and
         :class:`~b_asic.special_operations.Output`. Input and inverse entries
         use packed lower-triangular row order in the default unnamed memory:
-        entry :math:`(i, j)` has address :math:`\frac{i(i+1)}{2} + j` for :math:`i \ge j`.
+        entry :math:`(i,j)` has address :math:`i(i+1)/2+j` for :math:`i\ge j`.
         Each matrix occupies :math:`\frac{N(N+1)}{2}` locations.
     data_type : {"real", "complex", "split"}, default: "real"
         Generate scalar real arithmetic for symmetric matrices, native complex
@@ -1613,8 +1656,11 @@ def ldlt_matrix_inverse(
     Returns
     -------
     :class:`~b_asic.sfg.SFG`
-        Signal Flow Graph
+        Inputs ``A[i,j]`` and inverse outputs ``res[i,j]`` each contain
+        :math:`N(N+1)/2` entries in packed lower-triangular row order,
+        including the diagonal.
     """
+    _validate_factorization_inverse(N, mode, pe)
     arithmetic = _MatrixArithmetic(data_type, multiplication_method, pe)
     if name is None:
         name = "LDLT matrix-inversion"
@@ -1817,6 +1863,7 @@ def _ldlt_inverse(A, arithmetic, mode, *, hermitian=True):
 def cholesky_matrix_inverse(
     N: int,
     name: str | None = None,
+    *,
     mode: Literal["eqs", "mult"] = "eqs",
     pe: Literal["addsub", "mads"] | None = None,
     mem: bool = False,
@@ -1835,7 +1882,7 @@ def cholesky_matrix_inverse(
     N : int
         Dimension of the square input matrix.
     name : str, optional
-        The name of the SFG. If None, "Cholesky matrix-inversion".
+        Graph name. Defaults to ``"Cholesky matrix-inversion"``.
     mode : {"eqs", "mult"}, default: "eqs"
         ``"eqs"`` uses the lower triangle of :math:`XL=(L^{-1})^H` to
         compute :math:`X` by backward substitution. Only the diagonal of
@@ -1849,7 +1896,7 @@ def cholesky_matrix_inverse(
         :class:`~b_asic.special_operations.Input` and
         :class:`~b_asic.special_operations.Output`. Input and inverse entries
         use packed lower-triangular row order in the default unnamed memory:
-        entry :math:`(i, j)` has address :math:`\frac{i(i+1)}{2} + j` for :math:`i \ge j`.
+        entry :math:`(i,j)` has address :math:`i(i+1)/2+j` for :math:`i\ge j`.
         Each matrix occupies :math:`\frac{N(N+1)}{2}` locations.
     data_type : {"real", "complex", "split"}, default: "real"
         Generate scalar real arithmetic for symmetric matrices, native complex
@@ -1870,8 +1917,11 @@ def cholesky_matrix_inverse(
     Returns
     -------
     :class:`~b_asic.sfg.SFG`
-        Signal Flow Graph
+        Inputs ``A[i,j]`` and inverse outputs ``res[i,j]`` each contain
+        :math:`N(N+1)/2` entries in packed lower-triangular row order,
+        including the diagonal.
     """
+    _validate_factorization_inverse(N, mode, pe)
     arithmetic = _MatrixArithmetic(data_type, multiplication_method, pe)
     if name is None:
         name = "Cholesky matrix-inversion"
@@ -2105,6 +2155,7 @@ def _cholesky_inverse(A, arithmetic, mode):
 def block_ldlt_matrix_inverse(
     N: int,
     name: str | None = None,
+    *,
     mode: Literal["eqs", "mult"] = "eqs",
     pe: Literal["addsub", "mads"] | None = None,
     mem: bool = False,
@@ -2124,7 +2175,7 @@ def block_ldlt_matrix_inverse(
     N : int
         Even dimension of the square input matrix.
     name : str, optional
-        The name of the SFG. If None, "Block LDLT matrix-inversion".
+        Graph name. Defaults to ``"Block LDLT matrix-inversion"``.
     mode : {"eqs", "mult"}, default: "eqs"
         ``"eqs"`` computes the lower blocks of :math:`X=A^{-1}` from
         :math:`XL=(L^{-1})^H D^{-1}` by backward block substitution.
@@ -2138,7 +2189,7 @@ def block_ldlt_matrix_inverse(
         :class:`~b_asic.special_operations.Input` and
         :class:`~b_asic.special_operations.Output`. Input and inverse entries
         use packed lower-triangular row order in the default unnamed memory:
-        entry :math:`(i, j)` has address :math:`\frac{i(i+1)}{2} + j` for :math:`i \ge j`.
+        entry :math:`(i,j)` has address :math:`i(i+1)/2+j` for :math:`i\ge j`.
         Each matrix occupies :math:`\frac{N(N+1)}{2}` locations.
     data_type : {"real", "complex", "split"}, default: "real"
         Generate scalar real arithmetic for symmetric matrices, native complex
@@ -2159,8 +2210,11 @@ def block_ldlt_matrix_inverse(
     Returns
     -------
     :class:`~b_asic.sfg.SFG`
-        Signal Flow Graph
+        Inputs ``A[i,j]`` and inverse outputs ``res[i,j]`` each contain
+        :math:`N(N+1)/2` entries in packed lower-triangular row order,
+        including the diagonal.
     """
+    _validate_factorization_inverse(N, mode, pe)
     arithmetic = _MatrixArithmetic(data_type, multiplication_method, pe)
     BLOCK_SIZE = 2
     if N % BLOCK_SIZE != 0:
@@ -2168,11 +2222,6 @@ def block_ldlt_matrix_inverse(
 
     if name is None:
         name = "Block LDLT matrix-inversion"
-
-    if mode not in ("mult", "eqs"):
-        raise NotImplementedError(f"mode={mode} is not yet implemented for block LDLT.")
-    if pe not in (None, "addsub", "mads"):
-        raise NotImplementedError(f"pe={pe} is not yet implemented for block LDLT.")
 
     N_blocks = N // BLOCK_SIZE
 
@@ -2514,6 +2563,7 @@ def block_ldlt_matrix_inverse(
 def block_cholesky_matrix_inverse(
     N: int,
     name: str | None = None,
+    *,
     mode: Literal["eqs", "mult"] = "eqs",
     pe: Literal["addsub", "mads"] | None = None,
     mem: bool = False,
@@ -2538,7 +2588,7 @@ def block_cholesky_matrix_inverse(
     N : int
         Even dimension of the square input matrix.
     name : str, optional
-        The name of the SFG. If None, "Block Cholesky matrix-inversion".
+        Graph name. Defaults to ``"Block Cholesky matrix-inversion"``.
     mode : {"eqs", "mult"}, default: "eqs"
         ``"eqs"`` computes the lower blocks of :math:`X=A^{-1}` from
         :math:`XL=(L^{-1})^H` by backward block substitution. ``"mult"``
@@ -2552,7 +2602,7 @@ def block_cholesky_matrix_inverse(
         :class:`~b_asic.special_operations.Input` and
         :class:`~b_asic.special_operations.Output`. Input and inverse entries
         use packed lower-triangular row order in the default unnamed memory:
-        entry :math:`(i, j)` has address :math:`\frac{i(i+1)}{2} + j` for :math:`i \ge j`.
+        entry :math:`(i,j)` has address :math:`i(i+1)/2+j` for :math:`i\ge j`.
         Each matrix occupies :math:`\frac{N(N+1)}{2}` locations.
     data_type : {"real", "complex", "split"}, default: "real"
         Generate scalar real arithmetic for symmetric matrices, native complex
@@ -2573,8 +2623,11 @@ def block_cholesky_matrix_inverse(
     Returns
     -------
     :class:`~b_asic.sfg.SFG`
-        Signal Flow Graph
+        Inputs ``A[i,j]`` and inverse outputs ``res[i,j]`` each contain
+        :math:`N(N+1)/2` entries in packed lower-triangular row order,
+        including the diagonal.
     """
+    _validate_factorization_inverse(N, mode, pe)
     arithmetic = _MatrixArithmetic(data_type, multiplication_method, pe)
     BLOCK_SIZE = 2
     if N % BLOCK_SIZE != 0:
@@ -2582,13 +2635,6 @@ def block_cholesky_matrix_inverse(
 
     if name is None:
         name = "Block Cholesky matrix-inversion"
-
-    if mode not in ("mult", "eqs"):
-        raise NotImplementedError(
-            f"mode={mode} is not yet implemented for block Cholesky."
-        )
-    if pe not in (None, "addsub", "mads"):
-        raise NotImplementedError(f"pe={pe} is not yet implemented for block Cholesky.")
 
     N_blocks = N // BLOCK_SIZE
 
@@ -2951,6 +2997,7 @@ def block_cholesky_matrix_inverse(
 def tile_ldlt_matrix_inverse(
     N: int,
     name: str | None = None,
+    *,
     mode: Literal["eqs", "mult"] = "eqs",
     pe: Literal["addsub", "mads"] | None = None,
     mem: bool = False,
@@ -2975,7 +3022,7 @@ def tile_ldlt_matrix_inverse(
     N : int
         Even dimension of the square input matrix.
     name : str, optional
-        The name of the SFG. If None, "Tile LDLT matrix-inversion".
+        Graph name. Defaults to ``"Tile LDLT matrix-inversion"``.
     mode : {"eqs", "mult"}, default: "eqs"
         ``"eqs"`` computes :math:`X=A^{-1}` by backward substitution,
         reusing the inverses of the diagonal tiles of :math:`L`.
@@ -2989,7 +3036,7 @@ def tile_ldlt_matrix_inverse(
         :class:`~b_asic.special_operations.Input` and
         :class:`~b_asic.special_operations.Output`. Input and inverse entries
         use packed lower-triangular row order in the default unnamed memory:
-        entry :math:`(i, j)` has address :math:`\frac{i(i+1)}{2} + j` for :math:`i \ge j`.
+        entry :math:`(i,j)` has address :math:`i(i+1)/2+j` for :math:`i\ge j`.
         Each matrix occupies :math:`\frac{N(N+1)}{2}` locations.
     data_type : {"real", "complex", "split"}, default: "real"
         Generate scalar real arithmetic for symmetric matrices, native complex
@@ -3010,8 +3057,11 @@ def tile_ldlt_matrix_inverse(
     Returns
     -------
     :class:`~b_asic.sfg.SFG`
-        Signal Flow Graph
+        Inputs ``A[i,j]`` and inverse outputs ``res[i,j]`` each contain
+        :math:`N(N+1)/2` entries in packed lower-triangular row order,
+        including the diagonal.
     """
+    _validate_factorization_inverse(N, mode, pe)
     arithmetic = _MatrixArithmetic(data_type, multiplication_method, pe)
     TILE_SIZE = 2
     if N % TILE_SIZE != 0:
@@ -3019,11 +3069,6 @@ def tile_ldlt_matrix_inverse(
 
     if name is None:
         name = "Tile LDLT matrix-inversion"
-
-    if mode not in ("mult", "eqs"):
-        raise NotImplementedError(f"mode={mode} is not yet implemented for tile LDLT.")
-    if pe not in (None, "addsub", "mads"):
-        raise NotImplementedError(f"pe={pe} is not yet implemented for tile LDLT.")
 
     N_tiles = N // TILE_SIZE
 
@@ -3442,18 +3487,12 @@ def _schur_partition(
 ):
     """Resolve every partition and leaf option before creating operations."""
     methods = ("analytical", "ldlt", "cholesky", "qr")
-    if leaf_method not in methods:
-        raise ValueError(f"leaf_method must be one of {methods}")
-    if (
-        isinstance(block_size, bool)
-        or not isinstance(block_size, int)
-        or block_size < 1
-    ):
-        raise ValueError("block_size must be a positive integer")
+    _validate_choice(leaf_method, "leaf_method", methods)
+    _positive_int(block_size, "block_size")
 
     def options_for(method, options):
         if options is not None and not isinstance(options, Mapping):
-            raise ValueError("leaf options must be a mapping")
+            raise TypeError("leaf options must be a mapping")
         options = dict(options or {})
         allowed = (
             {"mode", "method"}
@@ -3473,29 +3512,23 @@ def _schur_partition(
                 if method == "qr"
                 else ("eqs", "mult")
             )
-            if options["mode"] not in modes:
-                raise ValueError(f"{method} leaf mode must be one of {modes}")
+            _validate_choice(options["mode"], f"{method} leaf mode", modes)
         if method == "qr":
             options.setdefault("method", "householder")
-            if options["method"] not in ("householder", "givens"):
-                raise ValueError('QR leaf method must be "householder" or "givens"')
+            _validate_choice(
+                options["method"], "QR leaf method", ("householder", "givens")
+            )
         return options
 
     # Validate global options even when every explicit leaf overrides them.
     options_for(leaf_method, leaf_options)
 
     def resolve_leaf(leaf):
-        if (
-            isinstance(leaf.size, bool)
-            or not isinstance(leaf.size, int)
-            or leaf.size < 1
-        ):
-            raise ValueError("Leaf sizes must be positive integers")
+        _positive_int(leaf.size, "Leaf size")
         method = leaf_method if leaf.method is None else leaf.method
-        if method not in methods:
-            raise ValueError(f"Leaf method must be one of {methods}")
+        _validate_choice(method, "method", methods)
         if leaf.options is not None and not isinstance(leaf.options, Mapping):
-            raise ValueError("leaf options must be a mapping")
+            raise TypeError("leaf options must be a mapping")
         options = dict(leaf_options or {}) if leaf.method is None else {}
         options.update(leaf.options or {})
         options = options_for(method, options)
@@ -3515,12 +3548,10 @@ def _schur_partition(
         if isinstance(plan, (int, Leaf)):
             return resolve_leaf(plan if isinstance(plan, Leaf) else Leaf(plan))
         if isinstance(plan, list):
-            if not plan or any(
-                isinstance(size, bool) or not isinstance(size, int) for size in plan
-            ):
-                raise ValueError(
-                    "A partition list must contain positive integer block sizes"
-                )
+            if not plan:
+                raise ValueError("A partition list must not be empty")
+            for size in plan:
+                _positive_int(size, "Partition size")
             tree = plan[-1]
             for size in reversed(plan[:-1]):
                 tree = (size, tree)
@@ -3599,7 +3630,7 @@ def schur_matrix_inverse(
     N : int
         Positive square matrix dimension.
     name : str, optional
-        Graph name. Defaults to "Schur matrix-inversion".
+        Graph name. Defaults to ``"Schur matrix-inversion"``.
     partition : {"balanced", "top", "bot"}, int, Leaf, list, or tuple
         "balanced" recursively halves blocks until their sizes are at most
         ``block_size``. "top" repeatedly splits off a leading block of that
@@ -3647,8 +3678,10 @@ def schur_matrix_inverse(
 
     Returns
     -------
-    SFG
-        Signal flow graph for the inverse with the selected external layout.
+    :class:`~b_asic.sfg.SFG`
+        Inputs ``A[i,j]`` and inverse outputs ``res[i,j]`` each contain
+        :math:`N^2` row-major entries for ``structure="general"`` or
+        :math:`N(N+1)/2` entries in packed lower-triangular row order otherwise.
 
     Examples
     --------
@@ -3661,9 +3694,8 @@ def schur_matrix_inverse(
     ...     8, partition=(Leaf(3, method="qr"), Leaf(5, method="cholesky")),
     ... )
     """
-    _validate_qr_arguments(N, "householder", pe)
-    if structure not in ("general", "symmetric", "hermitian"):
-        raise ValueError('structure must be "general", "symmetric", or "hermitian"')
+    _validate_decomposition_arguments(N, pe)
+    _validate_choice(structure, "structure", ("general", "symmetric", "hermitian"))
     arithmetic = _MatrixArithmetic(data_type, multiplication_method, pe)
     tree = _schur_partition(
         N, partition, block_size, leaf_method, leaf_options, structure, data_type
@@ -3756,6 +3788,7 @@ def schur_matrix_inverse(
 def analytical_block_matrix_inverse(
     N: int,
     name: str | None = None,
+    *,
     mode: Literal["top", "bot", "mid"] = "mid",
     pe: Literal["addsub", "mads"] | None = None,
     mem: bool = False,
@@ -3782,11 +3815,11 @@ def analytical_block_matrix_inverse(
     N : int
         Dimension of the square input matrix.
     name : str, optional
-        The name of the SFG. If None, "Analytical block matrix-inversion".
+        Graph name. Defaults to ``"Analytical block matrix-inversion"``.
     mode : {"top", "bot", "mid"}, default: "mid"
-        For a current block of order :math:`n>2`, ``"top"`` selects a
-        leading block of order :math:`2`, ``"bot"`` one of order :math:`n-2`,
-        and ``"mid"`` one of order :math:`\lfloor n/2 \rfloor`.
+        For a current block of order :math:`K>2`, ``"top"`` selects a
+        leading block of order :math:`2`, ``"bot"`` one of order :math:`K-2`,
+        and ``"mid"`` one of order :math:`\lfloor K/2 \rfloor`.
     pe : {"addsub", "mads", None}, default: None
         Processing element to use.
     mem : bool, default: False
@@ -3795,7 +3828,7 @@ def analytical_block_matrix_inverse(
         :class:`~b_asic.special_operations.Input` and
         :class:`~b_asic.special_operations.Output`. Input and inverse entries
         use packed lower-triangular row order in the default unnamed memory:
-        entry :math:`(i, j)` has address :math:`\frac{i(i+1)}{2} + j` for :math:`i \ge j`.
+        entry :math:`(i,j)` has address :math:`i(i+1)/2+j` for :math:`i\ge j`.
         Each matrix occupies :math:`\frac{N(N+1)}{2}` locations.
     data_type : {"real", "complex", "split"}, default: "real"
         Generate scalar real arithmetic for symmetric matrices, native complex
@@ -3816,14 +3849,16 @@ def analytical_block_matrix_inverse(
     Returns
     -------
     :class:`~b_asic.sfg.SFG`
-        Signal Flow Graph
+        Inputs ``A[i,j]`` and inverse outputs ``res[i,j]`` each contain
+        :math:`N(N+1)/2` entries in packed lower-triangular row order,
+        including the diagonal.
     """
+    _validate_decomposition_arguments(N, pe)
     arithmetic = _MatrixArithmetic(data_type, multiplication_method, pe)
     if name is None:
         name = "Analytical block matrix-inversion"
 
-    if mode not in {"top", "bot", "mid"}:
-        raise ValueError(f"Unknown mode: {mode}")
+    _validate_choice(mode, "mode", ("top", "bot", "mid"))
 
     def _add_nodes(a, b):
         if pe == "addsub":

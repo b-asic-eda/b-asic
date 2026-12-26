@@ -23,6 +23,7 @@ from b_asic.core_operations import (
 )
 from b_asic.port import OutputPort, SignalSourceProvider
 from b_asic.sfg import SFG
+from b_asic.sfg_generators._validation import _validate_choice, _validate_data_type
 from b_asic.special_operations import Input, MemoryRead, MemoryWrite, Output
 from b_asic.types import Name
 from b_asic.utility_operations import ComplexToReal, DontCare, RealToComplex, Sink
@@ -91,12 +92,12 @@ class _MatrixArithmetic:
     def __init__(
         self, data_type: str, multiplication_method: str, pe: str | None
     ) -> None:
-        if data_type not in ("real", "complex", "split"):
-            raise ValueError('data_type must be "real", "complex", or "split"')
-        if multiplication_method not in ("four", "three", "threealt"):
-            raise ValueError(
-                'multiplication_method must be "four", "three", or "threealt"'
-            )
+        _validate_data_type(data_type)
+        _validate_choice(
+            multiplication_method,
+            "multiplication_method",
+            ("four", "three", "threealt"),
+        )
         self.data_type = data_type
         self.multiplication_method = multiplication_method
         self.pe = pe

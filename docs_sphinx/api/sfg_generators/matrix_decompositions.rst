@@ -94,31 +94,31 @@ the eigenvalues followed by the eigenvector matrix in row-major order:
      - Size and input type
      - Typical properties and trade-offs
    * - ``jacobi_one_sided`` (default)
-     - Any :math:`m \times n`, real or complex; best suited to :math:`m \ge n`.
+     - Any :math:`M \times N`, real or complex; best suited to :math:`M \ge N`.
      - Rotates columns of A and V. Recomputes both squared norms and one
        cross product per pair. Final ``hypot`` norms avoid cancellation in
        tracked values. Prefer this method for small singular values or
        rank-deficient inputs.
    * - ``jacobi_one_sided_tracked`` (Hestenes)
-     - :math:`m \times n`, :math:`m \ge n`, real or complex.
+     - :math:`M \times N`, :math:`M \ge N`, real or complex.
      - Computes each squared norm once, then only one inner product per
        pair. Saves the most dot-product work on tall matrices. Subtractive
        updates can lose accuracy near rank deficiency; negative squared
        norms are clamped to zero before taking square roots.
    * - ``jacobi_two_sided``
-     - :math:`n \times n`, real or complex, including singular matrices.
+     - :math:`N \times N`, real or complex, including singular matrices.
      - Rotates rows and columns and accumulates both factors. Useful when
        a full orthonormal basis is needed even for zero singular values.
        Real blocks use two half angles. Complex blocks use a local Gram
        rotation and a unitary left rotation built from the longer column.
 
 SVD reads all of A in row-major order. With ``values_only=True`` it returns
-only :math:`n` unsorted real singular values and omits the vector arithmetic
+only :math:`N` unsorted real singular values and omits the vector arithmetic
 and output memories. By default these values are followed by
-:math:`U` of size :math:`m \times n` and :math:`V`
-of size :math:`n \times n`, both row-major. Reconstruct with
-``(U * sigma) @ V.conj().T``. On wide inputs there are at most :math:`m`
-nonzero singular values, and U cannot have :math:`n` orthonormal columns.
+:math:`U` of size :math:`M \times N` and :math:`V`
+of size :math:`N \times N`, both row-major. Reconstruct with
+``(U * sigma) @ V.conj().T``. On wide inputs there are at most :math:`M`
+nonzero singular values, and U cannot have :math:`N` orthonormal columns.
 One-sided methods zero the U column when its singular value is below
 ``eps_safe``; they do not complete a null-space basis.
 
@@ -130,27 +130,27 @@ One-sided methods zero the U column when its singular value is below
      - Size and input type
      - Typical properties and trade-offs
    * - ``jacobi_two_sided`` (default)
-     - :math:`n \times n`, real symmetric or complex Hermitian.
+     - :math:`N \times N`, real symmetric or complex Hermitian.
      - Keeps the lower triangle and applies unitary similarity rotations.
        Preserves signed eigenvalues. Use for indefinite or singular inputs,
        or when only eigenvalues are needed and V can be omitted.
    * - ``divide_and_conquer``
-     - :math:`n \times n`, real symmetric or complex Hermitian.
+     - :math:`N \times N`, real symmetric or complex Hermitian.
      - Reduces the matrix to tridiagonal form using Givens rotations.
        Solves independent subproblems and merges their signed eigenpairs.
        Applies the inverse rotations to recover the original eigenvectors.
    * - ``jacobi_one_sided``
-     - :math:`n \times n`, real symmetric or complex Hermitian positive definite.
+     - :math:`N \times N`, real symmetric or complex Hermitian positive definite.
      - Recomputes column norms and returns normalized final columns as
        eigenvectors. Avoids tracked-norm cancellation at the cost of more
        dot products. Does not recover signs for indefinite inputs.
    * - ``jacobi_one_sided_tracked`` (Hestenes)
-     - :math:`n \times n`, real symmetric or complex Hermitian positive definite.
+     - :math:`N \times N`, real symmetric or complex Hermitian positive definite.
      - Maintains squared norms while rotating columns. Fewer inner products
        than the preceding method, but small eigenvalues are more sensitive
        to roundoff. No separate eigenvector accumulator is needed.
    * - ``block_power``
-     - :math:`n \times n`, real symmetric or complex Hermitian, positive
+     - :math:`N \times N`, real symmetric or complex Hermitian, positive
        definite after shifting.
      - Orthogonal iteration from the identity using dense matrix products,
        Cholesky QR and triangular solves. Best for well-separated eigenvalues.
@@ -158,7 +158,7 @@ One-sided methods zero the U column when its singular value is below
        the condition number and may cause Cholesky breakdown.
 
 EVD reads the packed lower triangle in row order, ignoring imaginary diagonal
-inputs. It returns :math:`n` real eigenvalues in column order and, unless
+inputs. It returns :math:`N` real eigenvalues in column order and, unless
 ``values_only=True``, the row-major eigenvector matrix V. For block
 power, **supply the shifted matrix** :math:`A + \mathrm{shift}\,I`; the
 generator subtracts ``shift`` from each final Rayleigh quotient. Use the
@@ -175,10 +175,10 @@ so on before moving to (1, 2). Two alternative orderings expose rounds
 of disjoint pivots:
 
 * ``"round_robin"`` fixes one index and circulates the others. For even
-  :math:`n` it takes :math:`n-1` rounds, each with :math:`n/2` pairs.
-  For odd :math:`n` it takes :math:`n` rounds with one idle column per round.
+  :math:`N` it takes :math:`N-1` rounds, each with :math:`N/2` pairs.
+  For odd :math:`N` it takes :math:`N` rounds with one idle column per round.
 * ``"systolic"`` alternately pairs neighboring slots starting at slot 0 or 1,
-  exchanging each pair after its rotation. The line reverses in :math:`n`
+  exchanging each pair after its rotation. The line reverses in :math:`N`
   rounds. Empty rounds are omitted. Exchanges are wiring permutations,
   not extra arithmetic or a requirement on physical PE placement.
 
@@ -328,7 +328,7 @@ Tridiagonal divide and conquer
 
 For a dense input, :func:`tridiagonalization` computes :math:`A = Q T Q^H`
 using Householder reflectors (default) or Givens rotations. Its first
-:math:`2n-1` entries describe T; Q follows in row-major order. Split mode
+:math:`2N-1` entries describe T; Q follows in row-major order. Split mode
 interleaves real and imaginary signals for every entry. With ``form_q=False``
 the entire output can be passed directly to the tridiagonal solver:
 
@@ -381,11 +381,11 @@ Graph size and precision
 ------------------------
 
 These are fully unrolled graphs, not adaptive solvers. There is no fixed
-dimension cutoff. A Jacobi sweep visits :math:`n(n-1)/2` pairs, so a
+dimension cutoff. A Jacobi sweep visits :math:`N(N-1)/2` pairs, so a
 4-column matrix requires 6 rotations per sweep, an 8-column matrix 28,
 and a 16-column matrix 120. One-sided SVD work per sweep grows as
-:math:`O((m+n)n^2)`; square Jacobi sweeps and block-power iterations grow
-as :math:`O(n^3)`. Start with small matrices and compare
+:math:`O((M+N)N^2)`; square Jacobi sweeps and block-power iterations grow
+as :math:`O(N^3)`. Start with small matrices and compare
 ``graph.operation_counter()`` before increasing the dimensions. Split
 arithmetic and additional sweeps or iterations increase graph size.
 
@@ -404,7 +404,7 @@ The designer or processing element determines product and accumulator precision.
        singular_value_decomposition,
    )
 
-   tall = singular_value_decomposition(8, 3, method="jacobi_one_sided_tracked")
+   tall = singular_value_decomposition(M=8, N=3, method="jacobi_one_sided_tracked")
    hermitian = eigenvalue_decomposition(4, data_type="split")
    # Supply the packed lower triangle of A + 2*I, not A.
    shifted = eigenvalue_decomposition(3, method="block_power", iterations=20, shift=2)

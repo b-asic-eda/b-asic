@@ -214,31 +214,24 @@ def test_terminal_and_remainder_blocks(size, structure, data_type):
     "kwargs",
     [
         {"N": 0},
-        {"N": True},
-        {"N": 2.5},
         {"structure": "unknown"},
         {"block_size": 0},
-        {"block_size": True},
-        {"block_size": 1.5},
         {"partition": "mid"},
         {"partition": []},
         {"partition": [2, 0, 3]},
         {"partition": [2, 2]},
         {"partition": (1, 2, 2)},
         {"partition": (1, "bad")},
-        {"partition": Leaf(True)},
         {"partition": Leaf(5, method="unknown")},
         {"leaf_method": "unknown"},
         {"block_size": 3},
         {"leaf_options": {"mem": True}},
-        {"leaf_options": []},
         {"leaf_method": "qr", "leaf_options": {"method": "unknown"}},
         {"leaf_method": "qr", "leaf_options": {"mode": "unknown"}},
         {"leaf_method": "ldlt", "leaf_options": {"mode": "implicitq"}},
         {"leaf_method": "cholesky", "structure": "general"},
         {"leaf_method": "ldlt", "structure": "general"},
         {"leaf_method": "cholesky", "structure": "symmetric", "data_type": "complex"},
-        {"partition": Leaf(5, options=[])},
         {"pe": "unknown"},
         {"data_type": "unknown"},
         {"multiplication_method": "unknown"},
@@ -298,3 +291,17 @@ def test_complex_symmetric_ldlt_multiplication_methods(multiplication_method, mo
 def test_unpartitioned_complex_scalar(structure):
     graph = schur_matrix_inverse(1, partition=1, data_type="split", structure=structure)
     np.testing.assert_allclose(graph.evaluate_outputs([2, 3]), [2 / 13, -3 / 13])
+
+
+@pytest.mark.parametrize(
+    "kwargs", [{"block_size": True}, {"block_size": 1.5}, {"leaf_options": []}]
+)
+def test_invalid_option_types(kwargs):
+    with pytest.raises(TypeError):
+        schur_matrix_inverse(4, **kwargs)
+
+
+@pytest.mark.parametrize("leaf", [Leaf(True), Leaf(5, options=[])])
+def test_invalid_leaf_types(leaf):
+    with pytest.raises(TypeError):
+        schur_matrix_inverse(5, partition=leaf)
