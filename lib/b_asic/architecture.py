@@ -620,11 +620,25 @@ class ProcessingElement(Resource):
 
     @property
     def control_table(self) -> dict[str, ControlTable]:
+        from b_asic.core_operations import ConstantGivensRotation  # noqa: PLC0415
         from b_asic.special_operations import MemoryRead, MemoryWrite  # noqa: PLC0415
 
         if issubclass(self.operation_type, (MemoryRead, MemoryWrite)):
             # Addresses are external interface controls; memory names are metadata.
             return {}
+        if issubclass(self.operation_type, ConstantGivensRotation):
+            # Use a common binary point so both products in each row align.
+            pairs = {p.start_time: p.operation.value for p in self.processes}
+            widths = [
+                _fixed_point_bits(v, True) for pair in pairs.values() for v in pair
+            ]
+            wl = (max(i for i, _ in widths), max(f for _, f in widths))
+            return {
+                name: ControlTable(
+                    name, wl, {t: pair[k] for t, pair in pairs.items()}, True
+                )
+                for k, name in enumerate(("cosine", "sine"))
+            }
         # Loop through all params and set these values
         control_table = {}
         from b_asic.comparison_operations import ComparisonType  # noqa: PLC0415

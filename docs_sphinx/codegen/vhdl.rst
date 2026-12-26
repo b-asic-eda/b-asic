@@ -168,6 +168,27 @@ port-typed ``res_overflow_0``, etc.; the core owns quantization and overflow.
 Report only the pipeline stages moved inside the core from the input register
 budget. They must stall with ``en``; the wrapper emits the remaining registers.
 
+Fixed-point Givens rotations
+----------------------------
+
+The VHDL printer implements both outputs of ``GivensRotation(x, y, c, s)``
+and ``ConstantGivensRotation((c, s), x, y)`` directly, without expanding the
+graph. It computes ``x*c + y*s`` and ``y*c - x*s`` at full product precision
+with guard bits, then quantizes and applies overflow handling once per
+output. Complex operands use the same equations without conjugation.
+
+Constant rotations use signed ``cosine`` and ``sine`` controls with a common
+binary point across all rotations sharing a PE. An angle is converted to
+coefficients when the operation is constructed. To limit multiplier widths,
+supply a pair rounded to the desired coefficient precision instead.
+
+For simultaneous inputs and the default register split, latency two puts
+one register between each multiplier and its adder or subtracter and one
+at each output. With complex coefficient inputs, latency three also separates
+the two levels of addition. Internal stages consume the input register
+budget in ``pe_registers`` and stall with ``en``. Staggered inputs use part of
+that budget for alignment. Both outputs must be scheduled together.
+
 Complex multiplication
 ----------------------
 
