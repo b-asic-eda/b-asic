@@ -6,7 +6,8 @@ Dense matrix inversion
 
 These generators compute the inverse of a dense square matrix. Most
 use the packed lower triangle of a symmetric or Hermitian matrix. For a
-general matrix, use Schur-complement inversion with ``structure="general"``.
+general matrix, use :func:`gauss_jordan_matrix_inverse` or Schur-complement
+inversion with ``structure="general"``.
 For matrices with a known diagonal or block pattern, see
 :doc:`structured_matrix_inversion`.
 
@@ -16,12 +17,17 @@ For matrices with a known diagonal or block pattern, see
 
    * - Generator
      - Description
+   * - :func:`gauss_jordan_matrix_inverse`
+     - Invert a general matrix with tournament or index-based partial
+       pivoting, or without pivoting. Uses full row-major input and output.
    * - :func:`qr_matrix_inverse`
      - Use QR factorization for nonsingular symmetric or Hermitian matrices.
    * - :func:`cholesky_matrix_inverse`
-     - Invert a positive-definite matrix using Cholesky factors.
+     - Invert a positive-definite matrix using Cholesky factors, with
+       direct equations, substitution, recursive or hybrid inversion.
    * - :func:`ldlt_matrix_inverse`
-     - Invert a matrix using an unpivoted LDLT factorization.
+     - Use unpivoted LDLT with direct equations, substitution, recursive
+       or hybrid inversion.
    * - :func:`block_cholesky_matrix_inverse`
      - Apply Cholesky inversion to a matrix partitioned into blocks.
    * - :func:`block_ldlt_matrix_inverse`
@@ -36,6 +42,8 @@ For matrices with a known diagonal or block pattern, see
 
 API reference
 =============
+
+.. autofunction:: gauss_jordan_matrix_inverse
 
 .. autofunction:: qr_matrix_inverse
 
@@ -55,15 +63,52 @@ API reference
 
 .. autoclass:: Leaf
 
+Gauss-Jordan pivoting
+=====================
+
+All three modes use a fixed graph. Pivot choices change the values passed
+by multiplexers, not the memory addresses or the number of stages.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 75
+
+   * - ``pivoting``
+     - Row routing
+   * - ``"tournament"`` (default)
+     - Compare pairs of rows in a tree. Advance winners and retain losers
+       for elimination. Other rows may change order.
+   * - ``"index"``
+     - Carry the winning row and its index through the tree. Swap only the
+       winner and the current pivot row.
+   * - ``"none"``
+     - Skip comparisons and row exchanges. Requires nonzero pivots even
+       when the input itself is nonsingular.
+
+Both trees choose the greatest magnitude in the active column, breaking
+ties by the lowest current row index. For example, this matrix needs a
+row swap in the first stage::
+
+    from b_asic.sfg_generators import gauss_jordan_matrix_inverse
+
+    graph = gauss_jordan_matrix_inverse(2, pivoting="index", singular_output=True)
+    *inverse, failed = graph.evaluate_outputs([0, 1, 1, 0])
+    assert inverse == [0, 1, 1, 0] and failed == 0
+
+With ``singular_output=True``, discard the matrix if the final flag is 1.
+The flag reports an exactly zero computed pivot, not a condition estimate.
+It occupies one real output even with ``data_type="split"``, after all
+interleaved real and imaginary components.
+
 LDLT and Cholesky inversion modes
-================================
+=================================
 
 :func:`ldlt_matrix_inverse` and :func:`cholesky_matrix_inverse` support
 four ways to compute the inverse after factorization::
 
     from b_asic.sfg_generators import cholesky_matrix_inverse, ldlt_matrix_inverse
 
-    ldlt = ldlt_matrix_inverse(8, mode="recursive")
+    ldlt = ldlt_matrix_inverse(8, mode="recursive", merge_method="B")
     chol = cholesky_matrix_inverse(8, mode="recursive", data_type="split")
     hybrid = cholesky_matrix_inverse(8, mode="hybrid", hybrid_split=3)
 
@@ -84,10 +129,12 @@ Set ``hybrid_split`` only in hybrid mode. It is fixed when the graph is
 generated and defaults to ``max(1, N // 2)``. A split of 1 leaves all
 off-diagonal entries to substitution; a split of N gives full recursion.
 
-The recursive method exposes independent diagonal blocks and balanced
-sums, but the factorization produces columns of the triangular factor at
-different times. Substitution can overlap more effectively with it. Compare
-the complete graphs for the intended arithmetic and resource limits.
+In both recursive and hybrid modes, ``merge_method`` selects the
+:ref:`triangular merge at each level <triangular-merge-methods>`.
+The default A exposes independent diagonal blocks and balanced sums.
+B can start the forward solve before the trailing block inverse is ready,
+which can improve overlap with factorization. Compare complete graphs for
+the intended arithmetic and resource limits.
 The separate block and tiled generators retain their existing modes.
 
 Schur-complement matrix inversion
@@ -140,7 +187,8 @@ to override either at a particular terminal block::
 
 An inherited method also inherits global leaf options, with local options taking
 precedence. An explicitly selected method starts with that method's defaults.
-QR leaves accept ``method`` and ``mode``; LDLT and Cholesky accept ``mode``,
+QR leaves accept ``method`` and ``mode``; LDLT and Cholesky accept ``mode``
+and the corresponding ``merge_method`` and ``hybrid_split`` options,
 including ``leaf_options={"mode": "hybrid", "hybrid_split": 2}`` for triangular
 inversion inside each leaf. The split must fit each affected leaf. Omit
 it to choose half of each leaf independently, or override it in :class:`Leaf`.

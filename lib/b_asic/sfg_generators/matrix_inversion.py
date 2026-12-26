@@ -8,7 +8,8 @@ denote transpose and conjugate transpose, respectively.
 With ``data_type="complex"`` or ``data_type="split"``, the dense factorization
 generators invert Hermitian input matrices by default. Their default
 ``data_type="real"`` uses symmetric matrices.
-:func:`schur_matrix_inverse` additionally supports general
+:func:`gauss_jordan_matrix_inverse` uses general matrices with optional
+partial pivoting. :func:`schur_matrix_inverse` additionally supports general
 and complex symmetric matrices through its ``structure`` argument.
 Cholesky algorithms require positive definite input matrices.
 The QR generator supports symmetric or Hermitian nonsingular matrices, with
@@ -31,8 +32,8 @@ The upper triangle follows from :math:`A^T=A` for symmetric matrices or
 :math:`A^H=A` for Hermitian matrices. Split graphs store the real and imaginary
 parts at :math:`2p` and :math:`2p+1`, respectively, occupying :math:`N(N+1)`
 real locations. Dense block and tile algorithms use this same external
-layout regardless of their internal partitioning. Schur
-inversion with ``structure="general"`` instead uses full row-major interfaces.
+layout regardless of their internal partitioning. Gauss-Jordan and Schur
+inversion with ``structure="general"`` use full row-major interfaces.
 
 The specialized structured generators have compact interfaces. Toeplitz
 inversion takes the first column and, for general matrices, the remaining
@@ -55,6 +56,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
+from b_asic.comparison_operations import Equal, GreaterThan, Select
+from b_asic.core_operations import Constant, Max
 from b_asic.sfg import SFG
 from b_asic.sfg_generators._matrix_arithmetic import _MatrixArithmetic
 from b_asic.sfg_generators._validation import _positive_int, _validate_choice
@@ -67,9 +70,173 @@ from b_asic.sfg_generators.matrix_decomposition import (
     _qr_mac,
     _qr_reciprocal,
     _qr_rotate,
+    _select_scalar,
     _validate_decomposition_arguments,
     _validate_qr_arguments,
 )
+from b_asic.special_arithmetic_operations import SafeReciprocal
+from b_asic.special_operations import MemoryWrite, Output
+from b_asic.utility_operations import Sink
+
+
+def gauss_jordan_matrix_inverse(
+    N: int,
+    name: str | None = None,
+    *,
+    pivoting: Literal["tournament", "index", "none"] = "tournament",
+    singular_output: bool = False,
+    pe: Literal["addsub", "mads"] | None = None,
+    mem: bool = False,
+    data_type: Literal["real", "complex", "split"] = "real",
+    multiplication_method: Literal["four", "three", "threealt"] = "four",
+) -> SFG:
+    r"""
+    Invert a general square matrix by Gauss-Jordan elimination with fixed routing.
+
+    Reduce :math:`[A \mid I]` to :math:`[I \mid A^{-1}]` in N unrolled stages.
+    Partial pivoting selects the largest magnitude in the active column,
+    preferring the first current row on ties. Comparisons drive multiplexers,
+    not branches or indirect memory accesses.
+
+    Parameters
+    ----------
+    N : int
+        Positive matrix dimension.
+    name : str, optional
+        Graph name. Defaults to ``"Gauss-Jordan matrix-inversion"``.
+    pivoting : {"tournament", "index", "none"}, default: "tournament"
+        Tournament compare-exchanges route whole rows and may also reorder
+        nonwinning rows. Index reduction tracks the winning row number and
+        swaps only that row with the pivot position. Without pivoting, every
+        leading principal submatrix must be nonsingular.
+    singular_output : bool, default: False
+        Append one real output named ``singular``: 1 if any computed pivot
+        was exactly zero, otherwise 0. This detects breakdown, not poor
+        conditioning. Without pivoting a nonsingular matrix can also break
+        down. Zero pivots are guarded in all modes; discard the matrix
+        result on breakdown.
+    pe : {"addsub", "mads", None}, optional
+        Use AddSub, multiply-add/subtract, or separate arithmetic operations.
+    mem : bool, default: False
+        Use MemoryRead and MemoryWrite at consecutive addresses starting
+        at zero in the default unnamed memory. The optional flag follows
+        the last matrix output.
+    data_type : {"real", "complex", "split"}, default: "real"
+        Use real, native complex or interleaved real and imaginary signals.
+        Complex diagonal entries are allowed.
+    multiplication_method : {"four", "three", "threealt"}, default: "four"
+        Complex product implementation for split arithmetic.
+
+    Returns
+    -------
+    :class:`~b_asic.sfg.SFG`
+        Full row-major inputs ``A[i,j]`` and outputs ``res[i,j]`` with
+        :math:`N^2` signals each, or :math:`2N^2` in split mode, plus
+        the optional single status output.
+    """
+    _validate_decomposition_arguments(N, pe)
+    _validate_choice(pivoting, "pivoting", ("tournament", "index", "none"))
+    if not isinstance(singular_output, bool):
+        raise TypeError("singular_output must be a bool")
+    a = _MatrixArithmetic(data_type, multiplication_method, pe)
+    zero, one = a.constant(0), a.constant(1)
+    rows = [
+        [a.input(i, j, mem, address=i * N + j, real_valued=False) for j in range(N)]
+        + [one if i == j else zero for j in range(N)]
+        for i in range(N)
+    ]
+    singular = None
+    for k in range(N):
+        # Completed columns are known identity columns. Drop them, so the
+        # current pivot column is always at offset zero in every row.
+        rows[k:], divisor = _gauss_jordan_pivot(rows[k:], pivoting, a)
+        reciprocal, failed = SafeReciprocal(divisor, real_valued=True).outputs
+        if singular_output:
+            singular = failed if singular is None else Max(singular, failed)
+        else:
+            Sink(failed)
+        inv = a.from_components(reciprocal)
+        if data_type != "real":
+            # Scale twice rather than squaring the magnitude, which may overflow.
+            phase = _qr_mac(a, None, a.conjugate(rows[k][0]), inv)
+            inv = _qr_mac(a, None, phase, inv)
+
+        # Skip the identity entries that are still known at graph construction.
+        pivot = []
+        for value in rows[k][1:]:
+            if value is one:
+                value = inv
+            elif value is not zero:
+                value = _qr_mac(a, None, value, inv)
+            pivot.append(value)
+        for i, row in enumerate(rows):
+            if i == k:
+                rows[i] = pivot
+            else:
+                rows[i] = [
+                    value if entry is zero else _qr_mac(a, value, row[0], entry, False)
+                    for value, entry in zip(row[1:], pivot, strict=True)
+                ]
+
+    outputs = [
+        a.output(i, j, value, mem, address=i * N + j, real_valued=False)
+        for i, row in enumerate(rows)
+        for j, value in enumerate(row)
+    ]
+    if singular_output:
+        address = N * N * (2 if data_type == "split" else 1)
+        flag = (
+            MemoryWrite(
+                address=address, in0=singular, name="singular", real_valued=True
+            )
+            if mem
+            else Output(singular, name="singular", real_valued=True)
+        )
+        outputs.append((flag,))
+    return a.graph(outputs, "Gauss-Jordan matrix-inversion" if name is None else name)
+
+
+def _gauss_jordan_pivot(rows, pivoting, a):
+    """Route active rows and return the signed real pivot or complex magnitude."""
+    n = len(rows)
+    if n == 1 or pivoting == "none":
+        pivot = rows[0][0]
+        return rows, pivot if a.data_type == "real" else _magnitude(pivot, a)
+
+    def select_row(condition, yes, no):
+        return [
+            x if x is y else _select_scalar(condition, x, y, a)
+            for x, y in zip(yes, no, strict=True)
+        ]
+
+    winners = rows.copy()
+    scores = [_magnitude(row[0], a) for row in rows]
+    labels = [Constant(i) for i in range(n)] if pivoting == "index" else []
+    indices = labels.copy()
+    # Each subtree keeps its winner in the leftmost slot. Unpaired rows
+    # advance without padding. A strict comparison preserves ties on the left.
+    stride = 1
+    while stride < n:
+        for i in range(0, n - stride, 2 * stride):
+            j = i + stride
+            swap = GreaterThan(scores[j], scores[i])
+            left, right = winners[i], winners[j]
+            winners[i] = select_row(swap, right, left)
+            if pivoting == "index":
+                indices[i] = Select(swap, indices[j], indices[i])
+            else:
+                winners[j] = select_row(swap, left, right)
+            # Only complex normalization needs the final winning magnitude.
+            if 2 * stride < n or a.data_type != "real":
+                scores[i] = Select(swap, scores[j], scores[i])
+        stride *= 2
+
+    if pivoting == "index":
+        # The winner was routed in parallel with its index. Only the original
+        # row at that index must now be replaced by the old pivot row.
+        for i in range(1, n):
+            winners[i] = select_row(Equal(indices[0], labels[i]), rows[0], rows[i])
+    return winners, winners[0][0] if a.data_type == "real" else scores[0]
 
 
 def toeplitz_matrix_inverse(

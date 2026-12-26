@@ -28,7 +28,8 @@ For matrices without these patterns, see :doc:`dense_matrix_inversion`.
    * - :func:`bidiagonal_matrix_inverse`
      - Use product recurrences for a lower or upper bidiagonal matrix.
    * - :func:`triangular_matrix_inverse`
-     - Invert a lower or upper triangular matrix by substitution, recursion or both.
+     - Invert a lower or upper triangular matrix by substitution, recursion
+       or both, with configurable A, B and D recursive merges.
    * - :func:`block_toeplitz_matrix_inverse`
      - Apply block Levinson recurrences to a matrix with constant block
        diagonals.
@@ -116,7 +117,9 @@ These generators share ``pe``, ``mem``, ``data_type``, and
     )
     bidiagonal = bidiagonal_matrix_inverse(4, lower=False, pe="mads")
     triangular = triangular_matrix_inverse(4, lower=True, unit_diagonal=True)
-    recursive = triangular_matrix_inverse(7, lower=False, method="recursive")
+    recursive = triangular_matrix_inverse(
+        7, lower=False, method="recursive", merge_method="BA"
+    )
     hybrid = triangular_matrix_inverse(7, method="hybrid", hybrid_split=3)
 
 ``hankel_matrix_inverse`` takes ``h[0], ..., h[2*N-2]``, where
@@ -156,15 +159,39 @@ order for N=3 is
 
 The default ``method="substitution"`` solves one row at a time.
 ``method="recursive"`` halves the diagonal into independent blocks down to
-scalar entries, then forms the off-diagonal blocks using two triangular
-products per merge. Odd dimensions use blocks differing by one in size.
+scalar entries, then merges them. Odd dimensions use blocks differing
+by one in size.
 ``method="hybrid"`` inverts the leading block recursively, then solves
 the remaining rows by substitution (columns for upper input). Its
 ``hybrid_split`` is the leading block size, from 1 to N inclusive, and
 defaults to ``max(1, N // 2)``. It is only valid for the hybrid method.
-All methods use cubic work, but balanced sums in the fully recursive graph give
-:math:`O(\log^2 N)` arithmetic depth before resource constraints. The
-different summation orders can lead to different rounding errors.
+
+.. _triangular-merge-methods:
+
+For ``"recursive"`` and the recursive part of ``"hybrid"``, read
+``merge_method`` from the root down and repeat the last letter at deeper
+levels. For example, ``"BA"`` uses B at the root and A below. The same
+choices apply to LDLT and Cholesky inversion. For lower triangular blocks
+:math:`L=\begin{bmatrix}B&0\\C&D\end{bmatrix}`, the lower-left inverse
+block :math:`Z` can be computed in three ways:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 75
+
+   * - Merge
+     - Computation
+   * - A (default)
+     - Two products: :math:`Z=-D^{-1}(CB^{-1})`.
+   * - B
+     - Product and forward solve: :math:`DZ=-CB^{-1}`.
+   * - D
+     - Product and right solve: :math:`ZB=-D^{-1}C`.
+
+Upper triangular inputs use the transpose. All methods use cubic work.
+With A throughout, balanced sums in the fully recursive graph give
+:math:`O(\log^2 N)` arithmetic depth before resource constraints. B and D
+introduce substitution dependencies. Rounding can differ between methods.
 
 Both bidiagonal and triangular inversion accept ``unit_diagonal=True``:
 diagonals are assumed to be one, their inputs are omitted, and no reciprocals
@@ -228,7 +255,8 @@ block Toeplitz or block tridiagonal pattern.
 ``leaf_method`` selects the small block inverses: ``"qr"`` (default),
 ``"analytical"`` (block sizes 1 or 2), ``"ldlt"``, or ``"cholesky"``.
 ``leaf_options`` follows :func:`schur_matrix_inverse`: QR accepts ``method`` and
-``mode``; LDLT/Cholesky accept ``mode``; analytical accepts no options.
+``mode``; LDLT/Cholesky accept ``mode`` and, where applicable, ``merge_method``
+and ``hybrid_split``; analytical accepts no options.
 LDLT requires symmetric or Hermitian structure, while Cholesky requires real
 symmetric or Hermitian positive definite matrices. These algorithms share
 the leaf implementations with Schur inversion. Block pivots and all inner
