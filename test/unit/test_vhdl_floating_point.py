@@ -51,15 +51,22 @@ def make_printer(is_complex, vhdl_2008=False):
     )
 
 
-@pytest.mark.parametrize("cls", [Addition, AddSub, Subtraction, CopySign])
+@pytest.mark.parametrize("cls", [Addition, AddSub, Subtraction])
 def test_amd_backend_required(cls):
     printer = make_printer(False)
-    # No AMD arithmetic or sign-copy expression should appear without the backend.
     with pytest.warns(UserWarning, match=rf"{cls.__name__} .*'dut'.*empty") as warnings:
         code = printer.print_ProcessingElement(make_pe(cls))
     assert len(warnings) == 1
     assert "port map (" not in code
     assert "res_arith_0 <= " not in code
+
+
+@pytest.mark.parametrize("vhdl_2008", [False, True])
+def test_copy_sign_backend_independent(vhdl_2008):
+    printer = make_printer(False, vhdl_2008)
+    pe = make_pe(CopySign)
+    rtl = printer.print_ProcessingElement(pe)
+    assert "fp_sign_word(31) & fp_word(30 downto 0)" in rtl
 
 
 def test_complex_reciprocal_sqrt_warns_unless_real_valued():
@@ -253,9 +260,7 @@ def test_sign_bits_preserve_special_values(tmp_path, cls, wl):
     if is_complex:
         (tmp_path / "types.vhdl").write_text(printer.print_types())
         sources.append("types.vhdl")
-    (tmp_path / "dut.vhdl").write_text(
-        printer.print_ProcessingElement(make_pe(cls), fp_backend="amd")
-    )
+    (tmp_path / "dut.vhdl").write_text(printer.print_ProcessingElement(make_pe(cls)))
     sources.append("dut.vhdl")
     kind = "complex" if is_complex else f"std_logic_vector({bits - 1} downto 0)"
     second_input = ", p_1_in => b" if cls is CopySign else ""

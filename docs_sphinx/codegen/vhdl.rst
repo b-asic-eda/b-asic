@@ -1,24 +1,36 @@
-****************************
-``b_asic.code_printer.vhdl``
-****************************
+************
+VHDL printer
+************
 
-.. automodule:: b_asic.code_printer.vhdl
-   :members:
-   :undoc-members:
+:class:`~b_asic.code_printer.vhdl.vhdl_printer.VhdlPrinter` takes an
+:class:`~b_asic.architecture.Architecture` and a
+:class:`~b_asic.data_type.DataType` and writes a VHDL implementation.
+The architecture defines the processing elements (PEs), memories and their
+interconnections. The data type specifies the numeric formats for inputs,
+computations and outputs.
 
-``vhdl_printer`` module
------------------------
+Generating VHDL and testbenches
+===============================
 
-.. autoclass:: b_asic.code_printer.vhdl.vhdl_printer.VhdlPrinter
-   :members: print, print_cocotb, print_vhdl_tb, get_compile_order, print_vhdl_ls_toml
-   :undoc-members:
-   :no-index:
+Call ``print`` to write the design to the ``hdl`` directory, then use
+``get_compile_order`` to list the files in compilation order::
+
+    from b_asic.code_printer import VhdlPrinter
+
+    printer = VhdlPrinter(arch=architecture, dt=data_type, path="hdl")
+    printer.print()
+    files = printer.get_compile_order(architecture)
+
+The printer writes one VHDL file per memory and PE, plus a top-level file
+that connects them. Complex designs also include a shared ``types.vhdl``
+package, which must be compiled first.
 
 Reusing printer settings
------------------------
+------------------------
 
-Set shared generation options when constructing the printer, then override any
-of them for individual variants::
+See :meth:`~b_asic.code_printer.vhdl.vhdl_printer.VhdlPrinter.print` for the
+full list of generation options. Set defaults when constructing the printer,
+then override them for individual variants::
 
     printer = VhdlPrinter(
         arch=architecture, dt=data_type, path="hdl/default", vhdl_ls=True, ip_xact="2014",
@@ -41,8 +53,107 @@ All arguments to the constructor and ``print`` are keyword-only. The architectur
 and data type must each be supplied in at least one of the two calls; a printer
 can also be constructed without either and configured entirely in ``print``.
 
-Control ROM sharing
--------------------
+Generating testbenches
+----------------------
+
+For a synchronous design, simulate ``schedule.sfg`` and use the results to
+generate a matching cocotb or VHDL testbench::
+
+    printer = VhdlPrinter(
+        arch=architecture, dt=data_type, path="hdl", io_registers=True,
+    )
+    printer.print()
+    printer.print_cocotb(sim_results=sim.results, waves=True)
+    printer.print_vhdl_tb(sim_results=sim.results, vunit=True)
+
+The helpers reuse the architecture, data type (for VHDL), output directory,
+I/O register settings, and enable-pin setting from the most recent successful
+``print`` call. Before the first print, they use constructor defaults. Failed
+prints leave the previous successful settings available to the helpers.
+
+Only simulation results and testbench-specific options can be passed to these
+methods; design settings such as ``arch``, ``dt``, ``path``, and ``io_registers``
+cannot be overridden there. The helpers write testbench files without running
+a simulator.
+
+Supported operations and data formats
+=====================================
+
+**Both** means the printer supports real and complex data. **No** means
+there is no built-in PE implementation: rewrite the graph using supported
+operations or supply your own VHDL. For comparisons, use the operand format;
+for ``Select``, use the data inputs, not the condition.
+
+For entries marked **IP**, set ``fp_backend="amd"`` and supply the matching
+AMD floating-point cores. The printer generates the connections, not the cores.
+
+=========================================  ===========  ==============  =======  =======
+Operation                                  Fixed-point  Floating-point  Integer  Boolean
+=========================================  ===========  ==============  =======  =======
+Input, Output, Constant, DontCare, Select  Both         Both            Yes      Yes
+MemoryRead, MemoryWrite                    Both         Both            No       No
+Addition, Subtraction, AddSub              Both         Both (IP)       Yes      No
+Negation                                   Both         Both            Yes      No
+AbsNeg                                     Real         Real            Yes      No
+Absolute, Min, Max, Comparator             Real         Real            No       No
+CopySign                                   Real         Real            No       No
+ComplexConjugate                           Both         Both            No       No
+Equal, NotEqual                            Real         Real            Yes      Yes
+LessThan, LessThanOrEqual                  Real         Real            Yes      No
+GreaterThan, GreaterThanOrEqual            Real         Real            Yes      No
+AddSubMinMax                               Real         No              Yes      No
+Multiplication                             Both         Both (IP)       No       No
+ConstantMultiplication                     Both         No              No       No
+MAD                                        Complex      No              No       No
+MADS                                       Both         Real (IP)       No       No
+Reciprocal                                 Real         Real (IP)       No       No
+ReciprocalSquareRoot                       Real         Real (IP)       No       No
+ConditionalNegation, JacobiPivot           Real         Real            No       No
+ReplaceZeroWithIndicator                   Both         Both            No       No
+GivensRotation, ConstantGivensRotation     Both         No              No       No
+SymmetricTwoportAdaptor                    Real         No              No       No
+Division, SquareRoot, Hypot                No           No              No       No
+ImaginaryMultiplication                    No           No              No       No
+LeftShift, RightShift, Shift               No           No              No       No
+ReplaceZero, SafeReciprocal                No           No              No       No
+JacobiParameters, JacobiPivotParams        No           No              No       No
+ComplexToReal, RealToComplex               No           No              No       No
+Expansion, Compression                     No           No              No       No
+FFT rotations, butterflies and Winograd    No           No              No       No
+Other wave digital filter adaptors         No           No              No       No
+=========================================  ===========  ==============  =======  =======
+
+``Comparison`` follows the row for its predicate. Boolean operands support
+only equality and inequality. In a complex floating-point design, the AMD
+backend can also generate ``ReciprocalSquareRoot`` if every operation on the
+PE has ``real_valued=True``. It uses the real component and returns a zero
+imaginary component.
+
+Integer and Boolean columns refer to separate signal types, not to the
+algorithm's ``DataType``. Set ``integer_bits`` and ``integer_signed`` on the
+printer to configure integer signals. Boolean signals use ``std_logic``.
+Floating-point I/O format conversion requires ``vhdl_2008=True``.
+
+If no printer or operation hook is found, the printer warns and leaves the
+arithmetic body empty. Some invalid combinations are rejected outright.
+For a custom operation, define a static ``_vhdl(pe, dt, **kwargs)`` method
+to generate the body instead of editing the output after each print.
+
+Control ROMs
+============
+
+By default, each PE and memory generates its own control signals. Set
+``centralize_control=True`` to move schedule-dependent control into the
+top-level design, or pass a list of units or entity names to centralize
+only those units. Top-level interconnect multiplexers always share a ROM.
+
+With fully centralized control and one schedule counter, a single ROM holds
+the PE, memory and interconnect mux controls. With unfolded memory, PE
+controls use one ROM and memory and mux controls use a second. The printer
+compresses each ROM separately.
+
+Sharing columns
+---------------
 
 Control ROMs always share identical and complementary columns, such as
 ``01--`` and ``10--``. Bits that are constant across their specified cycles
@@ -67,6 +178,9 @@ the unit is centralized. If an exact match is shared across units, a single
 The optional ``"*"`` entry sets the default for unlisted units (otherwise
 ``True``).
 
+Compression strategies
+----------------------
+
 Choose how to search for don't-care merges with ``control_compression_strategy``:
 
 * ``"greedy"`` (default) visits columns in generation order. It tries a direct
@@ -78,13 +192,8 @@ Choose how to search for don't-care merges with ``control_compression_strategy``
   narrower packing, choosing the stored column and polarity together. It
   keeps the heuristic if no improvement is found.
 
-With fully centralized control and one schedule counter, a single search
-packs all PE, memory and interconnect mux controls together. With unfolded
-memory, PE controls use one ROM and memory and mux controls use a second.
-Each local ROM in a distributed design is packed separately. All searches
-respect the per-unit settings above.
-
-By default, ``control_compression_time_limit=None`` lets the hybrid search
+All strategies respect the per-unit settings. By default,
+``control_compression_time_limit=None`` lets the hybrid search
 run without a time limit. A positive value limits the search in seconds per
 ROM, including model construction. With a time limit, the result can vary
 and need not be optimal. Use ``0`` to keep just the heuristic. For example::
@@ -99,34 +208,16 @@ To trace merges, call ``b_asic.logger.getLogger("DEBUG")`` before printing.
 Each merge reports the two control bits, the shared ROM column, the polarity
 and whether the match was exact or relied on don't-cares.
 
-Generating testbenches
----------------------
-
-Generate a matching testbench directly from the VHDL printer::
-
-    printer = VhdlPrinter(
-        arch=architecture, dt=data_type, path="hdl", io_registers=True,
-    )
-    printer.print()
-    printer.print_cocotb(sim_results=sim.results, waves=True)
-    printer.print_vhdl_tb(sim_results=sim.results, vunit=True)
-
-The helpers reuse the architecture, data type (for VHDL), output directory,
-I/O register settings, and enable-pin setting from the most recent successful
-``print`` call. Before the first print, they use constructor defaults. Failed
-prints leave the previous successful settings available to the helpers.
-
-Only simulation results and testbench-specific options can be passed to these
-methods; design settings such as ``arch``, ``dt``, ``path``, and ``io_registers``
-cannot be overridden there. The helpers support synchronous interfaces and
-write testbench files without running a simulator. Simulation results must
-come from ``schedule.sfg``.
-
-Replacing PE arithmetic
------------------------
+Processing element arithmetic
+=============================
 
 Choose the hardware implementation through printer defaults or print options.
-Each operation reads only the generation keywords it knows::
+Each operation reads only the generation keywords it knows.
+
+Reciprocal and reciprocal square root
+-------------------------------------
+
+For real fixed-point inputs, select the two implementations independently::
 
     printer.print(
         arch=architecture, path="hdl",
@@ -135,12 +226,12 @@ Each operation reads only the generation keywords it knows::
         reciprocal_lut_bits=6,
     )
 
-These are real fixed-point options. Both methods accept ``"lut"``,
-``"digit_recurrence"``, ``"auto"``, or a custom callable. Auto uses a full
-lookup table up to the configured **total computation width** (six bits means
-at most 64 entries). Forcing a LUT above this limit raises an error. At larger
-widths auto selects the same shift-and-subtract recurrence as
-``"digit_recurrence"``.
+Both methods accept ``"lut"``, ``"digit_recurrence"``, ``"auto"``, or a custom
+callable. With ``"auto"``, the printer uses a full lookup table (LUT) when the
+**total computation width** is at most ``reciprocal_lut_bits`` (six bits means
+at most 64 entries). At larger widths, ``"auto"`` selects the same
+shift-and-subtract recurrence as ``"digit_recurrence"``. Forcing a LUT above
+the limit raises an error.
 
 At execution time one, the recurrence is unrolled and pipelined to accept a
 new sample on each enabled clock. For longer execution times, it automatically
@@ -157,6 +248,9 @@ Without an override, real fixed-point reciprocal retains the divider
 (``"divider"``) and real fixed-point reciprocal square root uses the automatic
 generator (eight-bit LUT threshold).
 
+Custom reciprocal cores
+~~~~~~~~~~~~~~~~~~~~~~~
+
 For your own IP, pass a function as ``reciprocal_method`` or
 ``reciprocal_sqrt_method``. Its signature is ``generate(pe, dt, input_registers)``.
 It can select an implementation for each PE using
@@ -167,6 +261,31 @@ budget. Return
 port-typed ``res_overflow_0``, etc.; the core owns quantization and overflow.
 Report only the pipeline stages moved inside the core from the input register
 budget. They must stall with ``en``; the wrapper emits the remaining registers.
+
+Conditional negation, zero detection and Jacobi pivots
+------------------------------------------------------
+
+The following operations generate fixed-point or floating-point VHDL
+directly, without a vendor arithmetic core:
+
+* ``ConditionalNegation(x, control)`` passes or negates a real input. A zero
+  or NaN control gives zero by default. With ``zero_at_zero=False``, only
+  the control sign bit matters, so negative zero negates the input.
+* ``ReplaceZeroWithIndicator(x)`` shares one zero test between two numeric
+  outputs. It returns ``(1, 1)`` at either signed zero and ``(x, 0)`` otherwise.
+  Complex inputs require both components to be zero unless ``real_valued=True``
+  discards the imaginary component. Choose a format that can represent one:
+  signed Q1.7 wraps it to -1 or saturates it to 127/128.
+* ``JacobiPivot(x, threshold=t)`` returns ``(0, abs(x))`` for real inputs with
+  magnitude at least ``t``. Smaller inputs give ``(x, 0)``, or ``(0, 0)`` with
+  ``retain_small_pivots=False``. The comparator uses the first representable
+  magnitude at or above the threshold, before output overflow handling.
+  A PE with only zero thresholds omits the comparator.
+
+Operations sharing a PE may use different parameter values but must have
+matching port offsets. Staggered inputs and distinct output latencies use
+enable-controlled registers. The two-output operations require separate
+physical outputs.
 
 Fixed-point Givens rotations
 ----------------------------
@@ -236,11 +355,16 @@ signals rather than a clock enable; keep ``en`` asserted while samples are
 in flight through internally pipelined IP.
 
 Streaming interfaces
---------------------
+====================
 
-Interface selection belongs to code generation. It does not change the SFG or
-its Input/Output operations. The default retains the fixed-interval synchronous
-ports. For example::
+The printer uses fixed-interval synchronous ports by default. To use
+AXI4-Stream or Avalon-ST instead, select the interface when generating VHDL.
+This leaves the SFG and its Input/Output operations unchanged.
+
+Stream configuration and port names
+-----------------------------------
+
+For example, to combine two input PEs into a single AXI4-Stream input::
 
     from b_asic.code_printer.vhdl.streaming import StreamInterface
 
@@ -273,6 +397,9 @@ latency is zero. AXI data is padded to whole bytes with zero high bits; input
 padding is ignored. Complex samples pack real bits below imaginary bits.
 The sample widths follow the printer's input/output data types.
 
+FIFO clocks and reset
+---------------------
+
 Each group gets its own input or output FIFO. A shared-clock interface uses a
 synchronous FIFO (any positive depth). Independent-clock interfaces add a
 ``<stream>_clk`` port per stream and use Gray-coded pointers with two-stage
@@ -286,6 +413,9 @@ inference is not guaranteed. Constrain Gray-pointer crossings with the target
 tool's bus-skew/max-delay constraints and mark clocks as asynchronous; the
 generator supplies synchronizer attributes, but does not generate device timing
 constraints.
+
+Startup and backpressure
+------------------------
 
 The core waits until **every input FIFO** reaches ``startup_threshold``. With
 ``stallable=True``, unavailable input samples or full output FIFOs disable the
@@ -304,6 +434,9 @@ guarantee operation through an unlimited stall or sustained rate mismatch.
 External ``en`` remains available for deliberate pauses; ``enable_pin=False``
 removes it while retaining internal startup/fault/stall control.
 
+Packet framing
+--------------
+
 Input TLAST/EOP is stored in the FIFO word. ``<stream>_core_last`` is meaningful
 when ``<stream>_core_valid`` is high, identifying the sample consumed on the next
 core rising edge. These signals expose framing to surrounding logic; the
@@ -313,51 +446,10 @@ It stays aligned with data under backpressure. When ``frame_length=None``, the
 output frame marker is always low; variable input packet boundaries are not
 automatically propagated through arithmetic transformations.
 
-``common`` module
------------------
+API reference
+=============
 
-.. automodule:: b_asic.code_printer.vhdl.common
-   :members:
-   :undoc-members:
+.. toctree::
+   :maxdepth: 1
 
-``memory_storage`` module
--------------------------
-
-.. automodule:: b_asic.code_printer.vhdl.memory_storage
-   :members:
-   :undoc-members:
-
-``processing_element`` module
------------------------------
-
-.. automodule:: b_asic.code_printer.vhdl.processing_element
-   :members:
-   :undoc-members:
-
-``register_storage`` module
----------------------------
-
-.. automodule:: b_asic.code_printer.vhdl.register_storage
-   :members:
-   :undoc-members:
-
-``test_bench`` module
----------------------
-
-.. automodule:: b_asic.code_printer.vhdl.test_bench
-   :members:
-   :undoc-members:
-
-``top_level`` module
---------------------
-
-.. automodule:: b_asic.code_printer.vhdl.top_level
-   :members:
-   :undoc-members:
-
-``util`` module
----------------
-
-.. automodule:: b_asic.code_printer.vhdl.util
-   :members:
-   :undoc-members:
+   vhdl_api

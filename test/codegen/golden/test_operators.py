@@ -44,6 +44,9 @@ from b_asic.special_arithmetic_operations import (
     AbsNegMode,
     AddSubMinMax,
     AddSubMinMaxMode,
+    ConditionalNegation,
+    JacobiPivot,
+    ReplaceZeroWithIndicator,
 )
 from b_asic.special_operations import Input, MemoryRead, MemoryWrite, Output
 from b_asic.utility_operations import DontCare
@@ -81,6 +84,7 @@ FIXED_OPERATORS = [
         ALL_FIXED,
     ),
     ("negation", Negation, ALL_FIXED),
+    ("replace_zero_with_indicator", ReplaceZeroWithIndicator, ALL_FIXED),
     ("conjugate", ComplexConjugate, ("cq2_6",)),
     ("complex_constant", partial(Constant, 0.5 - 0.25j), ("cq2_6",)),
     (
@@ -118,6 +122,7 @@ FLOAT_OPERATORS = [
     ("maximum", Max, ("fp16", "fp32")),
     ("comparator", Comparator, ("fp16", "fp32")),
     ("negation", Negation, tuple(FLOAT_FORMATS)),
+    ("replace_zero_with_indicator", ReplaceZeroWithIndicator, tuple(FLOAT_FORMATS)),
     ("constant", partial(Constant, 0.625), tuple(FLOAT_FORMATS)),
     ("conjugate", ComplexConjugate, ("cfp32_2008",)),
 ]
@@ -179,6 +184,33 @@ def test_absneg_operator(tmp_path, assert_golden, format_name):
     ops = [AbsNeg(mode, signal_type=kind) for mode in AbsNegMode]
     pe = make_pe(ops, start_times=range(len(ops)))
     check_pe(tmp_path, assert_golden, f"operators/absneg/{format_name}", printer, pe)
+
+
+@pytest.mark.parametrize("format_name", [*REAL_FIXED, "fp16", "fp32"])
+def test_conditional_negation_operator(tmp_path, assert_golden, format_name):
+    _, printer = _operand_format(format_name)
+    pe = make_pe([ConditionalNegation(), ConditionalNegation(zero_at_zero=False)])
+    check_pe(
+        tmp_path,
+        assert_golden,
+        f"operators/conditional_negation/{format_name}",
+        printer,
+        pe,
+    )
+
+
+@pytest.mark.parametrize("format_name", [*REAL_FIXED, "fp16", "fp32"])
+def test_jacobi_pivot_operator(tmp_path, assert_golden, format_name):
+    _, printer = _operand_format(format_name)
+    pe = make_pe(
+        [
+            JacobiPivot(threshold=0.5),
+            JacobiPivot(threshold=0.25, retain_small_pivots=False),
+        ]
+    )
+    check_pe(
+        tmp_path, assert_golden, f"operators/jacobi_pivot/{format_name}", printer, pe
+    )
 
 
 def test_addsubminmax_operator(tmp_path, assert_golden):
