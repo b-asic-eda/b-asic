@@ -31,6 +31,21 @@ dependencies, enable the hooks with::
 
    pre-commit install
 
+Updating the scheduler GUI
+--------------------------
+
+After editing ``lib/b_asic/scheduler_gui/main_window.ui`` in Qt Designer,
+regenerate the Python form with PySide6 or PyQt6 installed. Run this command
+from the repository root:
+
+.. code-block:: shell
+
+   python lib/b_asic/scheduler_gui/compile.py --ui lib/b_asic/scheduler_gui/main_window.ui
+
+The development helper rewrites the Qt imports to use QtPy. Review and commit
+the generated ``ui_main_window.py`` alongside the form. The scheduler imports
+this Python module at runtime, so users do not need to run the compiler.
+
 Running the tests
 -----------------
 

@@ -1,6 +1,4 @@
-"""
-Test helpers.
-"""
+"""Shared cocotb helpers for code generation tests."""
 
 import os
 

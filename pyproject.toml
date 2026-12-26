@@ -100,7 +100,8 @@ build-backend = 'mesonpy'
 requires = ['meson-python>=0.16', 'setuptools_scm>=8.1']
 
 [tool.meson-python.args]
-install = ['--skip-subprojects']
+# Keep the extension modules, not their development-only import libraries.
+install = ['--skip-subprojects', '--tags=runtime,python-runtime']
 
 [tool.setuptools_scm]
 write_to = "lib/b_asic/_version.py"

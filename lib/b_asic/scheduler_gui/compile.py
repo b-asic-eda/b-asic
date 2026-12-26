@@ -224,7 +224,7 @@ if __name__ == "__main__":
         description=f"{__doc__}", formatter_class=argparse.RawTextHelpFormatter
     )
 
-    version = get_version(root="../..", relative_to=__file__)
+    version = get_version(root="../../..", relative_to=__file__)
 
     parser.add_argument(
         "-v", "--version", action="version", version=f"%(prog)s v{version}"

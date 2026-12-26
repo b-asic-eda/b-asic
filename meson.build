@@ -45,6 +45,7 @@ apytypes_core_dep = apytypes_core.get_variable('apytypes_core_dep')
 install_data(
   apytypes_core.get_variable('apytypes_license'),
   install_dir: py3.get_install_dir() / 'b_asic' / 'licenses',
+  install_tag: 'python-runtime',
   rename: 'APyTypes.txt',
 )
 
