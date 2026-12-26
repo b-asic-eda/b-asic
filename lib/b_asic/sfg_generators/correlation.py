@@ -1,13 +1,17 @@
 """Finite-block linear auto- and cross-correlation signal flow graphs."""
 
-from b_asic.core_operations import Addition, ComplexConjugate, Multiplication
-from b_asic.port import SignalSourceProvider
+from typing import Literal
+
 from b_asic.sfg import SFG
-from b_asic.special_operations import Input, MemoryRead, MemoryWrite, Output
+from b_asic.sfg_generators._matrix_arithmetic import _MatrixArithmetic
 
 
 def cross_correlation(
-    points: int, points_y: int | None = None, *, mem: bool = False
+    points: int,
+    points_y: int | None = None,
+    *,
+    mem: bool = False,
+    data_type: Literal["real", "complex", "split"] = "real",
 ) -> SFG:
     r"""
     Generate the full linear cross-correlation of two input blocks.
@@ -27,6 +31,10 @@ def cross_correlation(
     mem : bool, default: False
         Use MemoryRead/MemoryWrite instead of Input/Output operations. Input
         addresses hold ``x`` followed by ``y``; output addresses start at zero.
+    data_type : {"real", "complex", "split"}, default: "real"
+        Use real samples, native complex samples, or complex samples with real
+        arithmetic. Split mode replaces each input and output with adjacent
+        ``_real`` and ``_imag`` ports, at memory addresses ``2*i`` and ``2*i+1``.
 
     Returns
     -------
@@ -44,14 +52,20 @@ def cross_correlation(
     if points_y is None:
         points_y = points
     _validate_points(points_y, "points_y")
-    x = _inputs(points, "x", 0, mem)
-    y = _inputs(points_y, "y", points, mem)
-    conjugates = [ComplexConjugate(source) for source in y]
+    arithmetic = _MatrixArithmetic(data_type, "four", None)
+    x = _inputs(arithmetic, points, "x", 0, mem)
+    y = _inputs(arithmetic, points_y, "y", points, mem)
+    conjugates = [arithmetic.conjugate(source) for source in y]
     values = [_sum_products(x, conjugates, lag) for lag in range(1 - points_y, points)]
-    return _graph(x + y, values, 1 - points_y, mem)
+    return _graph(arithmetic, values, 1 - points_y, mem)
 
 
-def auto_correlation(points: int, *, mem: bool = False) -> SFG:
+def auto_correlation(
+    points: int,
+    *,
+    mem: bool = False,
+    data_type: Literal["real", "complex", "split"] = "real",
+) -> SFG:
     r"""
     Generate the full linear autocorrelation of an input block.
 
@@ -67,6 +81,11 @@ def auto_correlation(points: int, *, mem: bool = False) -> SFG:
     mem : bool, default: False
         Use MemoryRead/MemoryWrite instead of Input/Output operations. Input
         and output addresses start at zero in their respective port order.
+    data_type : {"real", "complex", "split"}, default: "real"
+        Use real samples, native complex samples, or complex samples with real
+        arithmetic. Split mode replaces each input and output with adjacent
+        ``_real`` and ``_imag`` ports, at memory addresses ``2*i`` and ``2*i+1``.
+        The imaginary output at lag zero is always zero.
 
     Returns
     -------
@@ -75,18 +94,20 @@ def auto_correlation(points: int, *, mem: bool = False) -> SFG:
         outputs are named ``r[k]`` in increasing lag order, from
         ``-(points-1)`` to ``points-1``. Sums are unnormalized. Negative lags
         reuse positive lags through conjugate symmetry, requiring only
-        ``points * (points + 1) / 2`` products.
+        ``points * (points + 1) / 2`` sample products. In split mode the
+        zero-lag terms use two real squares each instead of a complex product.
 
     See Also
     --------
     cross_correlation
     """
     _validate_points(points, "points")
-    x = _inputs(points, "x", 0, mem)
-    conjugates = [ComplexConjugate(source) for source in x]
+    arithmetic = _MatrixArithmetic(data_type, "four", None)
+    x = _inputs(arithmetic, points, "x", 0, mem)
+    conjugates = [arithmetic.conjugate(source) for source in x]
     positive = [_sum_products(x, conjugates, lag) for lag in range(points)]
-    values = [ComplexConjugate(value) for value in reversed(positive[1:])]
-    return _graph(x, values + positive, 1 - points, mem)
+    negative = [arithmetic.conjugate(value) for value in reversed(positive[1:])]
+    return _graph(arithmetic, negative + positive, 1 - points, mem)
 
 
 def _validate_points(points: int, name: str) -> None:
@@ -96,36 +117,31 @@ def _validate_points(points: int, name: str) -> None:
         raise ValueError(f"{name} must be positive")
 
 
-def _inputs(points: int, name: str, offset: int, mem: bool) -> list[Input]:
+def _inputs(
+    arithmetic: _MatrixArithmetic, points: int, name: str, offset: int, mem: bool
+):
     return [
-        MemoryRead(address=offset + i, name=f"{name}[{i}]")
-        if mem
-        else Input(name=f"{name}[{i}]")
+        arithmetic.input(
+            i, 0, mem, name=f"{name}[{i}]", address=offset + i, real_valued=False
+        )
         for i in range(points)
     ]
 
 
-def _sum_products(
-    x: list[Input], y: list[ComplexConjugate], lag: int
-) -> SignalSourceProvider:
-    terms: list[SignalSourceProvider] = [
-        Multiplication(x[n + lag], y[n])
-        for n in range(max(0, -lag), min(len(y), len(x) - lag))
-    ]
+def _sum_products(x, y, lag: int):
+    terms = [x[n + lag] * y[n] for n in range(max(0, -lag), min(len(y), len(x) - lag))]
     while len(terms) > 1:
-        terms = [
-            Addition(terms[i], terms[i + 1]) for i in range(0, len(terms) - 1, 2)
-        ] + (terms[-1:] if len(terms) % 2 else [])
+        terms = [terms[i] + terms[i + 1] for i in range(0, len(terms) - 1, 2)] + (
+            terms[-1:] if len(terms) % 2 else []
+        )
     return terms[0]
 
 
-def _graph(
-    inputs: list[Input], values: list[SignalSourceProvider], first_lag: int, mem: bool
-) -> SFG:
+def _graph(arithmetic: _MatrixArithmetic, values, first_lag: int, mem: bool) -> SFG:
     outputs = [
-        MemoryWrite(address=i, in0=value, name=f"r[{first_lag + i}]")
-        if mem
-        else Output(value, name=f"r[{first_lag + i}]")
+        arithmetic.output(
+            i, 0, value, mem, name=f"r[{first_lag + i}]", address=i, real_valued=False
+        )
         for i, value in enumerate(values)
     ]
-    return SFG(inputs=inputs, outputs=outputs, _take_ownership=True)
+    return arithmetic.graph(outputs, name="")

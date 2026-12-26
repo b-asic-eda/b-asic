@@ -42,9 +42,17 @@ Block ordering and examples
 
 The Walsh-Hadamard generator accepts power-of-two block lengths and uses natural
 (Sylvester/Hadamard) ordering. Set ``normalize=True`` for an orthonormal transform.
-The correlation generators process complete blocks, support real and complex
-samples, and return unnormalized full linear correlations in increasing lag order,
-matching ``numpy.correlate(..., mode="full")``.
+
+The correlation generators return unnormalized full linear correlations in
+increasing lag order, matching ``numpy.correlate(..., mode="full")``. Choose
+the sample representation when building the graph:
+
+* ``data_type="real"`` (default) omits conjugations.
+* ``data_type="complex"`` uses one complex port per sample or lag. Select
+  this explicitly when passing complex values directly.
+* ``data_type="split"`` uses real arithmetic and two ports per sample or lag,
+  real part first. For example, ``x[0]`` becomes ``x[0]_real, x[0]_imag``.
+  With ``mem=True``, address ``i`` becomes addresses ``2*i`` and ``2*i+1``.
 
 .. code-block:: python
 
@@ -63,5 +71,11 @@ matching ``numpy.correlate(..., mode="full")``.
    cross = cross_correlation(3, 2)
    # Inputs contain the first block followed by the second block.
    cross.evaluate_outputs([1, 2, 3, 4, 5])  # [5, 14, 23, 12], lags -1 through 2
+
+   # The same two complex samples in native and split form.
+   native = auto_correlation(2, data_type="complex")
+   native.evaluate_outputs([1 + 2j, 3 + 4j])  # [11 + 2j, 30, 11 - 2j]
+   split = auto_correlation(2, data_type="split")
+   split.evaluate_outputs([1, 2, 3, 4])  # [11, 2, 30, 0, 11, -2]
 
 All four generators accept ``mem=True`` to use memory read/write ports.
