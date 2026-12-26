@@ -45,6 +45,51 @@ type LMSMethod = Literal[
 ]
 
 
+@dataclass(frozen=True)
+class _FilterArithmetic:
+    """Build split filters from the same recurrence as native complex filters."""
+
+    data_type: Literal["real", "complex", "split"]
+
+    def __post_init__(self) -> None:
+        if self.data_type not in ("real", "complex", "split"):
+            raise ValueError('data_type must be "real", "complex", or "split"')
+
+    @property
+    def real(self) -> bool:
+        return self.data_type == "real"
+
+    def conjugate(self, value: SignalSourceProvider) -> SignalSourceProvider:
+        return value if self.real else ComplexConjugate(value)
+
+    def input(self, name: str) -> Input:
+        return Input(name=name, real_valued=self.real)
+
+    def output(self, value: SignalSourceProvider, name: str) -> Output:
+        return Output(value, name=name, real_valued=self.real)
+
+    def graph(
+        self,
+        inputs: list[Input],
+        outputs: list[Output],
+        name: str,
+        *,
+        take_ownership: bool = True,
+    ) -> SFG:
+        graph = SFG(inputs, outputs, name=name, _take_ownership=take_ownership)
+        return graph.complex_to_real() if self.data_type == "split" else graph
+
+    def scalar_graph(
+        self,
+        x: Input,
+        d: Input,
+        y: SignalSourceProvider,
+        error: SignalSourceProvider,
+        name: str,
+    ) -> SFG:
+        return self.graph([x, d], [self.output(y, "y"), self.output(error, "e")], name)
+
+
 def _positive_int(value: int, label: str) -> None:
     if isinstance(value, bool) or not isinstance(value, int):
         raise TypeError(f"{label} must be an integer")
@@ -58,7 +103,7 @@ def _nonnegative(value: float, label: str) -> None:
 
 
 def _coefficients(
-    taps: int, initial_weights: Sequence[complex] | None
+    taps: int, initial_weights: Sequence[complex] | None, *, real: bool
 ) -> tuple[complex, ...]:
     _positive_int(taps, "taps")
     coefficients = (0,) * taps if initial_weights is None else tuple(initial_weights)
@@ -67,9 +112,12 @@ def _coefficients(
     for value in coefficients:
         if not isinstance(value, Number):
             raise TypeError("initial_weights must contain numbers")
-        if not (isfinite(complex(value).real) and isfinite(complex(value).imag)):
+        number = complex(value)
+        if not (isfinite(number.real) and isfinite(number.imag)):
             raise ValueError("initial_weights must contain finite values")
-    return coefficients
+        if real and number.imag:
+            raise ValueError('initial_weights must be real for data_type="real"')
+    return tuple(w.real for w in coefficients) if real else coefficients
 
 
 def _history(x: Input, length: int) -> list[OutputPort]:
@@ -89,6 +137,7 @@ def _dot(
 class _LMSUpdate:
     """One weight-update rule, independent of the FIR realization."""
 
+    arithmetic: _FilterArithmetic
     method: LMSMethod | WeightUpdate
     step_size: float
     epsilon: float
@@ -104,6 +153,8 @@ class _LMSUpdate:
             raise ValueError(
                 "Unknown update_method; expected an LMS method or a callable"
             )
+        if self.sign_update and not self.arithmetic.real:
+            raise ValueError('Sign updates require data_type="real"')
         _nonnegative(self.step_size, "step_size")
         _nonnegative(self.leakage, "leakage")
         _nonnegative(self.attraction, "attraction")
@@ -116,7 +167,7 @@ class _LMSUpdate:
                 raise ValueError(f"{label} must be finite and positive")
 
     @property
-    def real_only(self) -> bool:
+    def sign_update(self) -> bool:
         return self.method in ("sign_error", "sign_data", "sign_sign")
 
     def connect(
@@ -135,27 +186,34 @@ class _LMSUpdate:
         gains = None
         if self.method == "pnlms":
             floor = Constant(self.proportionate_floor)
-            raw = [Max(Absolute(w), floor) for w in weights]
-            inverse_sum = Reciprocal(reduce(add, raw))
+            raw = [
+                Max(Absolute(w, real_valued=self.arithmetic.real), floor)
+                for w in weights
+            ]
+            inverse_sum = Reciprocal(reduce(add, raw), real_valued=True)
             gains = [value * inverse_sum for value in raw]
 
         # Each normalized update sees the energy of its own tap vector.
         # Only the error is scaled before correlation; tap gains commute
         # with the block sum because the weights stay fixed within a block.
         if self.method in ("nlms", "pnlms"):
-            powers = [u * ComplexConjugate(u) for u in window]
+            powers = [u * self.arithmetic.conjugate(u) for u in window]
             normalized = []
             for i, error in enumerate(errors):
                 row = powers[i : i + taps]
                 power = reduce(add, row) if gains is None else _dot(gains, row[::-1])
-                normalized.append(error * Reciprocal(self.epsilon + power))
+                normalized.append(
+                    error * Reciprocal(self.epsilon + power, real_valued=True)
+                )
             errors = normalized
         elif self.method in ("vss", "lmf"):
             scaled = []
             for error in errors:
-                power = error * ComplexConjugate(error)
+                power = error * self.arithmetic.conjugate(error)
                 if self.method == "vss":
-                    power = power * Reciprocal(self.vss_threshold + power)
+                    power = power * Reciprocal(
+                        self.vss_threshold + power, real_valued=True
+                    )
                 scaled.append(error * power)
             errors = scaled
 
@@ -177,10 +235,10 @@ class _LMSUpdate:
             elif self.method == "za_lms":
                 # A tiny FFT roundoff residual in a zero tap must not
                 # turn into a full attraction step on the next block.
-                magnitude = Absolute(weight)
+                magnitude = Absolute(weight, real_valued=self.arithmetic.real)
                 phase = Select(
                     GreaterThan(magnitude, Constant(self.epsilon)),
-                    weight / ReplaceZero(1, magnitude),
+                    weight / ReplaceZero(1, magnitude, real_valued=True),
                     Constant(0),
                 )
                 base = weight - (len(errors) * self.step_size * self.attraction) * phase
@@ -200,8 +258,8 @@ class _LMSUpdate:
             window = [self.step_size * u for u in window]
         else:
             scaled = [self.step_size * e for e in errors]
-        if not self.real_only:
-            conjugates = [ComplexConjugate(u) for u in window]
+        if not self.sign_update:
+            conjugates = [self.arithmetic.conjugate(u) for u in window]
             return [
                 _dot(scaled, conjugates[i : i + len(errors)])
                 for i in reversed(range(taps))
@@ -236,12 +294,18 @@ class _LMSUpdate:
         if self.method in ("sign_error", "sign_sign"):
             errors = [ConditionalNegation(Constant(1), e) for e in errors]
         error_fft = _fft([Constant(0)] * (taps - 1) + list(errors), size)
+        # A real window has conjugate-symmetric bins, even after a block delay.
+        conjugates = (
+            [spectrum[0], *spectrum[:0:-1]]
+            if self.arithmetic.real
+            else [ComplexConjugate(a) for a in spectrum]
+        )
         gradient = _ifft_slice(
-            [ComplexConjugate(a) * b for a, b in zip(spectrum, error_fft, strict=True)],
+            [a * b for a, b in zip(conjugates, error_fft, strict=True)],
             0,
             taps,
         )
-        if self.real_only:
+        if self.arithmetic.real:
             return [ComplexToReal(g).output(0) for g in gradient]
         return gradient
 
@@ -288,6 +352,7 @@ def lms(
     vss_threshold: float = 1.0,
     proportionate_floor: float = 0.01,
     attraction: float = 0.001,
+    data_type: Literal["real", "complex", "split"] = "real",
 ) -> SFG:
     r"""
     Generate a sample-wise, delayed, block or delayed block LMS filter.
@@ -357,13 +422,18 @@ def lms(
         Positive lower bound on tap magnitudes before normalizing PNLMS gains.
     attraction : float, default: 0.001
         Nonnegative L1 penalty for ``"za_lms"``.
+    data_type : {"real", "complex", "split"}, default: "real"
+        Use real samples, native complex samples, or complex samples with
+        real arithmetic and adjacent ``_real``, ``_imag`` ports for each sample.
+        Sign updates require real mode. In real mode the initial weights
+        must also be real.
 
     Returns
     -------
     SFG
         Inputs ``x`` then ``d``; outputs ``y`` then ``e``. With multiple samples,
         each group uses indexed ports in oldest-to-newest order. Each
-        coefficient is stored in a delay named ``w[k]``.
+        coefficient is stored in a delay named ``w[k]`` (a pair in split mode).
 
     Examples
     --------
@@ -377,9 +447,10 @@ def lms(
     ...         0.999 * w + step_size * error * ComplexConjugate(x)
     ...         for w, x in zip(weights, samples)
     ...     ]
-    >>> sfg = lms(4, update_method=leaky_lms)
+    >>> sfg = lms(4, update_method=leaky_lms, data_type="complex")
     """
     update = _LMSUpdate(
+        _FilterArithmetic(data_type),
         update_method,
         step_size,
         epsilon,
@@ -407,6 +478,7 @@ def frequency_domain_lms(
     vss_threshold: float = 1.0,
     proportionate_floor: float = 0.01,
     attraction: float = 0.001,
+    data_type: Literal["real", "complex", "split"] = "real",
 ) -> SFG:
     """
     Generate a constrained frequency-domain block LMS filter.
@@ -446,14 +518,21 @@ def frequency_domain_lms(
         Positive lower bound on tap magnitudes before normalizing PNLMS gains.
     attraction : float, default: 0.001
         Nonnegative L1 penalty for ``"za_lms"``.
+    data_type : {"real", "complex", "split"}, default: "real"
+        Use real samples, native complex samples, or complex samples with
+        real arithmetic and adjacent ``_real``, ``_imag`` ports for each sample.
+        Sign updates require real mode. In real mode the initial weights
+        must also be real.
 
     Returns
     -------
     SFG
         Blocks of ``x, d`` in and ``y, e`` out, oldest first within each
-        block. Real inputs may produce small imaginary roundoff errors.
+        block. In real mode only the internal spectra are complex; the
+        inverse transforms return real predictions and weight corrections.
     """
     update = _LMSUpdate(
+        _FilterArithmetic(data_type),
         update_method,
         step_size,
         epsilon,
@@ -501,16 +580,15 @@ def _lms_filter(
         raise TypeError("delay must be an integer")
     if delay < 0:
         raise ValueError("delay must be nonnegative")
-    coefficients = _coefficients(taps, initial_weights)
-    if update.real_only and any(complex(w).imag for w in coefficients):
-        raise ValueError("initial_weights must be real for sign updates")
+    arithmetic = update.arithmetic
+    coefficients = _coefficients(taps, initial_weights, real=arithmetic.real)
     scalar = block_size == 1 and not fft
 
     def port_name(label: str, i: int) -> str:
         return label if scalar else f"{label}[{i}]"
 
-    x = [Input(name=port_name("x", i)) for i in range(block_size)]
-    d = [Input(name=port_name("d", i)) for i in range(block_size)]
+    x = [arithmetic.input(port_name("x", i)) for i in range(block_size)]
+    d = [arithmetic.input(port_name("d", i)) for i in range(block_size)]
     weights = [
         Delay(initial_value=v, name=f"w[{k}]") for k, v in enumerate(coefficients)
     ]
@@ -531,8 +609,7 @@ def _lms_filter(
             taps - 1,
             block_size,
         )
-        if update.real_only:
-            # Remove FFT roundoff in the imaginary component before comparing.
+        if arithmetic.real:
             y = [ComplexToReal(value).output(0) for value in y]
     elif scalar:
         products = [
@@ -569,14 +646,16 @@ def _lms_filter(
                 _delay_blocks(v, delay, f"X[{i}]") for i, v in enumerate(spectrum)
             ]
     update.connect(weights, window, update_errors, spectrum)
-    outputs = [Output(v, name=port_name("y", i)) for i, v in enumerate(y)]
-    outputs.extend(Output(v, name=port_name("e", i)) for i, v in enumerate(errors))
+    outputs = [arithmetic.output(v, port_name("y", i)) for i, v in enumerate(y)]
+    outputs.extend(
+        arithmetic.output(v, port_name("e", i)) for i, v in enumerate(errors)
+    )
     default_name = "Frequency-domain LMS" if fft else "Adaptive FIR filter"
-    return SFG(
+    return arithmetic.graph(
         x + d,
         outputs,
         name=default_name if name is None else name,
-        _take_ownership=not callable(update.method),
+        take_ownership=not callable(update.method),
     )
 
 
@@ -587,21 +666,6 @@ def _check_rls(forgetting_factor: float, delta: float) -> None:
         raise ValueError("delta must be finite and positive")
 
 
-def _outputs(
-    x: Input,
-    d: Input,
-    y: SignalSourceProvider,
-    error: SignalSourceProvider,
-    name: str,
-) -> SFG:
-    return SFG(
-        [x, d],
-        [Output(y, name="y"), Output(error, name="e")],
-        name=name,
-        _take_ownership=True,
-    )
-
-
 def rls(
     taps: int,
     forgetting_factor: float = 0.99,
@@ -609,6 +673,7 @@ def rls(
     *,
     delta: float = 1.0,
     initial_weights: Sequence[complex] | None = None,
+    data_type: Literal["real", "complex", "split"] = "real",
 ) -> SFG:
     r"""
     Generate a recursive least-squares FIR filter for real or complex data.
@@ -631,6 +696,10 @@ def rls(
         Positive regularization. The initial inverse covariance is I / delta.
     initial_weights : sequence of numbers, optional
         Prior coefficients, newest tap first. Defaults to zero.
+    data_type : {"real", "complex", "split"}, default: "real"
+        Use real samples, native complex samples, or complex samples with
+        real arithmetic and adjacent ``_real``, ``_imag`` ports for each sample.
+        Initial weights must be real in real mode.
 
     Returns
     -------
@@ -638,8 +707,9 @@ def rls(
         Inputs ``x, d``; outputs prediction ``y`` and a priori error ``e``.
     """
     _check_rls(forgetting_factor, delta)
-    coefficients = _coefficients(taps, initial_weights)
-    x, d = Input(name="x"), Input(name="d")
+    arithmetic = _FilterArithmetic(data_type)
+    coefficients = _coefficients(taps, initial_weights, real=arithmetic.real)
+    x, d = arithmetic.input("x"), arithmetic.input("d")
     u = _history(x, taps)
     weights = [
         Delay(initial_value=v, name=f"w[{i}]") for i, v in enumerate(coefficients)
@@ -651,22 +721,22 @@ def rls(
         for i in range(taps)
         for j in range(i, taps)
     }
-    conjugates = [ComplexConjugate(v) for v in u]
+    conjugates = [arithmetic.conjugate(v) for v in u]
     v = []
     for i in range(taps):
         row = [
-            ComplexConjugate(covariance[j, i]) if j < i else covariance[i, j]
+            arithmetic.conjugate(covariance[j, i]) if j < i else covariance[i, j]
             for j in range(taps)
         ]
         v.append(_dot(row, conjugates))
-    scale = Reciprocal(forgetting_factor + _dot(u, v))
+    scale = Reciprocal(forgetting_factor + _dot(u, v), real_valued=True)
     gain = [scale * value for value in v]
     for w, g in zip(weights, gain, strict=True):
         w.input(0).connect(w + g * error)
-    vh = [ComplexConjugate(value) for value in v]
+    vh = [arithmetic.conjugate(value) for value in v]
     for (i, j), p in covariance.items():
         p.input(0).connect((1 / forgetting_factor) * (p - gain[i] * vh[j]))
-    return _outputs(x, d, y, error, "RLS" if name is None else name)
+    return arithmetic.scalar_graph(x, d, y, error, "RLS" if name is None else name)
 
 
 def qrd_rls(
@@ -676,7 +746,7 @@ def qrd_rls(
     *,
     delta: float = 1.0,
     initial_weights: Sequence[complex] | None = None,
-    data_type: Literal["real", "complex"] = "real",
+    data_type: Literal["real", "complex", "split"] = "real",
 ) -> SFG:
     r"""
     Generate a square-root RLS filter using incremental QR decomposition.
@@ -698,8 +768,11 @@ def qrd_rls(
         Positive regularization. The initial triangular factor is sqrt(delta) I.
     initial_weights : sequence of numbers, optional
         Prior coefficients, newest tap first. Defaults to zero.
-    data_type : {"real", "complex"}, default: "real"
-        Use real Givens rotation operations or complex unitary rotations.
+    data_type : {"real", "complex", "split"}, default: "real"
+        Use real samples, native complex samples, or complex samples with
+        real arithmetic and adjacent ``_real``, ``_imag`` ports for each sample.
+        Real mode requires real initial weights and uses Givens rotations.
+        Both complex modes use unitary rotations.
 
     Returns
     -------
@@ -707,13 +780,10 @@ def qrd_rls(
         Inputs ``x, d``; outputs prediction ``y`` and a priori error ``e``.
     """
     _check_rls(forgetting_factor, delta)
-    coefficients = _coefficients(taps, initial_weights)
-    if data_type not in ("real", "complex"):
-        raise ValueError("data_type must be 'real' or 'complex'")
-    real = data_type == "real"
-    if real and any(complex(w).imag for w in coefficients):
-        raise ValueError("initial_weights must be real for real QRD-RLS")
-    x, d = Input(name="x", real_valued=real), Input(name="d", real_valued=real)
+    arithmetic = _FilterArithmetic(data_type)
+    real = arithmetic.real
+    coefficients = _coefficients(taps, initial_weights, real=real)
+    x, d = arithmetic.input("x"), arithmetic.input("d")
     samples = _history(x, taps)
     row: list[SignalSourceProvider] = [*samples, d]
     root = sqrt(delta)
@@ -725,13 +795,11 @@ def qrd_rls(
             factor[i, j] = Delay(
                 initial_value=root if i == j else 0, name=f"R[{i},{j}]"
             )
-        factor[i, taps] = Delay(
-            initial_value=root * (complex(w).real if real else w), name=f"z[{i}]"
-        )
+        factor[i, taps] = Delay(initial_value=root * w, name=f"z[{i}]")
         a, b = scale * factor[i, i], row[i]
         radius = Hypot(a, b if real else Absolute(b))
         factor[i, i].input(0).connect(radius)
-        inv = Reciprocal(radius)
+        inv = Reciprocal(radius, real_valued=True)
         c, s = a * inv, b * inv
         conjugate_s = None if real else ComplexConjugate(s)
         for j in range(i + 1, taps + 1):
@@ -750,7 +818,7 @@ def qrd_rls(
             rhs = rhs - factor[i, j] * weights[j]
         weights[i] = rhs / factor[i, i]
     y = _dot([weights[i] for i in range(taps)], samples)
-    return _outputs(x, d, y, d - y, "QRD-RLS" if name is None else name)
+    return arithmetic.scalar_graph(x, d, y, d - y, "QRD-RLS" if name is None else name)
 
 
 def _predictor(
@@ -788,6 +856,7 @@ def lattice_lms(
     name: str | None = None,
     *,
     reflection_step_size: float | None = None,
+    data_type: Literal["real", "complex", "split"] = "real",
 ) -> SFG:
     r"""
     Generate an unnormalized gradient adaptive lattice with an LMS ladder.
@@ -809,6 +878,9 @@ def lattice_lms(
         Graph name.
     reflection_step_size : float, optional
         Nonnegative reflection adaptation step. Defaults to ``step_size``.
+    data_type : {"real", "complex", "split"}, default: "real"
+        Use real samples, native complex samples, or complex samples with
+        real arithmetic and adjacent ``_real``, ``_imag`` ports for each sample.
 
     Returns
     -------
@@ -819,24 +891,27 @@ def lattice_lms(
     _nonnegative(step_size, "step_size")
     mu = step_size if reflection_step_size is None else reflection_step_size
     _nonnegative(mu, "reflection_step_size")
-    x, d = Input(name="x"), Input(name="d")
+    arithmetic = _FilterArithmetic(data_type)
+    x, d = arithmetic.input("x"), arithmetic.input("d")
     forward = backward = x
     prediction = None
     for i in range(taps):
         prediction, error = _ladder(
-            prediction, d, backward, step_size * ComplexConjugate(backward), i
+            prediction, d, backward, step_size * arithmetic.conjugate(backward), i
         )
         if i < taps - 1:
             previous = Delay(backward, name=f"b[{i}]")
             backward = _predictor(
-                previous, forward, mu * ComplexConjugate(forward), f"kb[{i}]"
+                previous, forward, mu * arithmetic.conjugate(forward), f"kb[{i}]"
             )
             # The last ladder section needs only the backward error.
             if i < taps - 2:
                 forward = _predictor(
-                    forward, previous, mu * ComplexConjugate(previous), f"kf[{i}]"
+                    forward, previous, mu * arithmetic.conjugate(previous), f"kf[{i}]"
                 )
-    return _outputs(x, d, prediction, error, "Lattice LMS" if name is None else name)
+    return arithmetic.scalar_graph(
+        x, d, prediction, error, "Lattice LMS" if name is None else name
+    )
 
 
 def lattice_rls(
@@ -845,6 +920,7 @@ def lattice_rls(
     name: str | None = None,
     *,
     delta: float = 1.0,
+    data_type: Literal["real", "complex", "split"] = "real",
 ) -> SFG:
     r"""
     Generate an order-recursive least-squares lattice with a prediction ladder.
@@ -867,6 +943,9 @@ def lattice_rls(
         Graph name.
     delta : float, default: 1
         Positive initial forward prediction energy.
+    data_type : {"real", "complex", "split"}, default: "real"
+        Use real samples, native complex samples, or complex samples with
+        real arithmetic and adjacent ``_real``, ``_imag`` ports for each sample.
 
     Returns
     -------
@@ -875,17 +954,18 @@ def lattice_rls(
     """
     _positive_int(taps, "taps")
     _check_rls(forgetting_factor, delta)
-    x, d = Input(name="x"), Input(name="d")
+    arithmetic = _FilterArithmetic(data_type)
+    x, d = arithmetic.input("x"), arithmetic.input("d")
     forward = backward = x
     prediction = None
     gamma = Constant(1)
     for i in range(taps):
         energy = Delay(initial_value=delta / forgetting_factor**i, name=f"B[{i}]")
         prior = forgetting_factor * energy
-        scaled_b = gamma * ComplexConjugate(backward)
+        scaled_b = gamma * arithmetic.conjugate(backward)
         updated = prior + scaled_b * backward
         energy.input(0).connect(updated)
-        inv = Reciprocal(updated)
+        inv = Reciprocal(updated, real_valued=True)
         prediction, error = _ladder(prediction, d, backward, scaled_b * inv, i)
         if i < taps - 1:
             # Both predictions condition on the intervening samples, so use
@@ -895,7 +975,7 @@ def lattice_rls(
                 Delay(gamma, initial_value=1, name=f"gamma[{i}]") if i else gamma
             )
             f_energy = Delay(initial_value=delta, name=f"F[{i}]")
-            scaled_f = old_gamma * ComplexConjugate(forward)
+            scaled_f = old_gamma * arithmetic.conjugate(forward)
             new_f_energy = forgetting_factor * f_energy + scaled_f * forward
             f_energy.input(0).connect(new_f_energy)
             backward = _predictor(
@@ -905,8 +985,10 @@ def lattice_rls(
                 forward = _predictor(
                     forward,
                     previous,
-                    old_gamma * ComplexConjugate(previous) / energy,
+                    old_gamma * arithmetic.conjugate(previous) / energy,
                     f"kf[{i}]",
                 )
             gamma = gamma * prior * inv
-    return _outputs(x, d, prediction, error, "Lattice RLS" if name is None else name)
+    return arithmetic.scalar_graph(
+        x, d, prediction, error, "Lattice RLS" if name is None else name
+    )

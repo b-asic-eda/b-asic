@@ -18,6 +18,7 @@ from b_asic.signal_generator import ZeroPad
 from b_asic.simulation import Simulation
 from b_asic.special_arithmetic_operations import ConditionalNegation
 from b_asic.special_operations import Delay
+from b_asic.utility_operations import ComplexToReal, RealToComplex
 
 
 @pytest.mark.parametrize("method", ["lms", "nlms"])
@@ -53,6 +54,7 @@ def test_lms_reference(method, taps, complex_data):
         update_method=method,
         initial_weights=initial_weights,
         epsilon=0.001,
+        data_type="complex" if complex_data else "real",
     )
     sim = Simulation(graph, [ZeroPad(x), ZeroPad(desired)])
     sim.run_for(len(x))
@@ -154,16 +156,31 @@ def test_lms_invalid_custom_sources():
         lms(1, update_method=lambda *args: [1])
 
 
-def _check_outputs(graph, x, d, expected, block_size=1):
+def _check_outputs(graph, x, d, expected, block_size=1, *, data_type="real"):
     """Run one graph iteration per block and reconstruct the two streams."""
     streams = [v for data in (x, d) for v in data.reshape(-1, block_size).T]
+    split = data_type == "split"
+    if split:
+        streams = [part for v in streams for part in (v.real, v.imag)]
+        assert not graph.find_by_type(ComplexToReal)
+        assert not graph.find_by_type(RealToComplex)
+        assert not graph.find_by_type(ComplexConjugate)
+    for port in (*graph.input_operations, *graph.output_operations):
+        assert port.real_valued is (data_type != "complex")
+    assert graph.input_count == graph.output_count == len(streams)
     sim = Simulation(graph, [ZeroPad(v) for v in streams])
     sim.run_for(len(x) // block_size)
-    assert graph.input_count == graph.output_count == 2 * block_size
-    for offset, reference in [(0, expected), (block_size, d - expected)]:
-        actual = np.column_stack(
-            [sim.results[f"out{offset + i}"] for i in range(block_size)]
-        ).ravel()
+    outputs = np.column_stack(
+        [sim.results[f"out{i}"] for i in range(graph.output_count)]
+    )
+    if data_type != "complex":
+        np.testing.assert_array_equal(outputs.imag, 0)
+    if split:
+        outputs = outputs[:, ::2] + 1j * outputs[:, 1::2]
+    for actual, reference in zip(
+        np.hsplit(outputs, 2), (expected, d - expected), strict=True
+    ):
+        actual = actual.ravel()
         np.testing.assert_allclose(actual, reference, rtol=1e-10, atol=1e-11)
 
 
@@ -234,25 +251,27 @@ def _custom_lms(weights, samples, error, step_size):
     ],
 )
 @pytest.mark.parametrize(
-    "method",
+    ("method", "data_type"),
     [
-        "lms",
-        "nlms",
-        "leaky",
-        "sign_error",
-        "sign_data",
-        "sign_sign",
-        "vss",
-        "pnlms",
-        "za_lms",
-        "lmf",
-        _custom_lms,
-    ],
+        (method, data_type)
+        for method in (
+            "lms",
+            "nlms",
+            "leaky",
+            "vss",
+            "pnlms",
+            "za_lms",
+            "lmf",
+            _custom_lms,
+        )
+        for data_type in ("real", "complex", "split")
+    ]
+    + [(method, "real") for method in ("sign_error", "sign_data", "sign_sign")],
 )
-def test_shared_lms_updates(generator, block, delay, method):
+def test_shared_lms_updates(generator, block, delay, method, data_type):
     """Compare every realization with a sample-wise NumPy reference."""
     lag = delay * block
-    real = method in ("sign_error", "sign_data", "sign_sign")
+    real = data_type == "real"
     x, d = _signals(24, not real)
     x *= 0.4
     d *= 0.5
@@ -273,9 +292,12 @@ def test_shared_lms_updates(generator, block, delay, method):
         attraction=0.03,
         block_size=block,
         delay=delay,
+        data_type=data_type,
     )
-    if real:
+    if method in ("sign_error", "sign_data", "sign_sign"):
         assert graph.find_by_type(ConditionalNegation)
+    if real and not callable(method):
+        assert not graph.find_by_type(ComplexConjugate)
     u = _regressors(x, taps)
     expected = np.zeros_like(d)
     for start in range(0, len(x), block):
@@ -309,7 +331,7 @@ def test_shared_lms_updates(generator, block, delay, method):
                 correction -= 0.01 * w
             delta += correction
         w += delta
-    _check_outputs(graph, x, d, expected, block)
+    _check_outputs(graph, x, d, expected, block, data_type=data_type)
 
 
 @pytest.mark.parametrize("method", ["nlms", "pnlms", "za_lms", "vss", "lmf"])
@@ -341,37 +363,47 @@ def test_shared_lms_invalid_parameters(generator, key, value):
 def test_lms_adaptation_delay(delay):
     x, d = _signals(32, True)
     w = np.array([0.3j, 0.1, -0.1])
-    graph = lms(3, 0.02, delay=delay, initial_weights=w)
+    graph = lms(3, 0.02, delay=delay, initial_weights=w, data_type="complex")
     expected, gradients = [], []
     for target, u in zip(d, _regressors(x, 3), strict=True):
         expected.append(w @ u)
         gradients.append((target - expected[-1]) * u.conj())
         if len(gradients) > delay:
             w += 0.02 * gradients[-delay - 1]
-    _check_outputs(graph, x, d, expected)
+    _check_outputs(graph, x, d, expected, data_type="complex")
     assert len(graph.find_by_type(Delay)) == 5 + 2 * delay
 
 
 @pytest.mark.parametrize("generator", [lms, frequency_domain_lms])
 @pytest.mark.parametrize(("taps", "size"), [(1, 1), (2, 5), (4, 4), (7, 2)])
-@pytest.mark.parametrize("complex_data", [False, True])
-def test_block_filters(generator, taps, size, complex_data):
-    x, d = _signals(10 * size, complex_data)
+@pytest.mark.parametrize("data_type", ["real", "complex", "split"])
+def test_block_filters(generator, taps, size, data_type):
+    x, d = _signals(10 * size, data_type != "real")
     w = np.linspace(-0.2, 0.1, taps).astype(x.dtype)
-    graph = generator(taps, step_size=0.01, block_size=size, initial_weights=w)
-    if generator is frequency_domain_lms and taps + size > 2:
+    graph = generator(
+        taps, step_size=0.01, block_size=size, initial_weights=w, data_type=data_type
+    )
+    if generator is frequency_domain_lms and taps + size > 2 and data_type != "split":
         assert graph.find_by_type(R2Butterfly)
-    labels = [f"{v}[{i}]" for v in ("x", "d") for i in range(size)]
-    if generator is lms and size == 1:
-        labels = ["x", "d"]
-    assert [op.name for op in graph.input_operations] == labels
+    for ports, names in [
+        (graph.input_operations, ("x", "d")),
+        (graph.output_operations, ("y", "e")),
+    ]:
+        labels = [f"{v}[{i}]" for v in names for i in range(size)]
+        if generator is lms and size == 1:
+            labels = list(names)
+        if data_type == "split":
+            labels = [
+                f"{label}_{part}" for label in labels for part in ("real", "imag")
+            ]
+        assert [op.name for op in ports] == labels
     expected = np.empty_like(x)
     u = _regressors(x, taps)
     for i in range(0, len(x), size):
         block = slice(i, i + size)
         expected[block] = u[block] @ w
         w += 0.01 * u[block].conj().T @ (d[block] - expected[block])
-    _check_outputs(graph, x, d, expected, size)
+    _check_outputs(graph, x, d, expected, size, data_type=data_type)
 
 
 def test_fft_zero_attraction_does_not_amplify_roundoff():
@@ -391,9 +423,10 @@ def test_fft_zero_attraction_does_not_amplify_roundoff():
 
 
 @pytest.mark.parametrize("generator", [rls, qrd_rls, lattice_rls])
-@pytest.mark.parametrize("complex_data", [False, True])
+@pytest.mark.parametrize("data_type", ["real", "complex", "split"])
 @pytest.mark.parametrize(("taps", "lam"), [(1, 0.99), (4, 1.0), (5, 0.92)])
-def test_rls_against_weighted_least_squares(generator, complex_data, taps, lam):
+def test_rls_against_weighted_least_squares(generator, data_type, taps, lam):
+    complex_data = data_type != "real"
     x, d = _signals(32, complex_data)
     u = _regressors(x, taps)
     delta = 0.3
@@ -405,9 +438,7 @@ def test_rls_against_weighted_least_squares(generator, complex_data, taps, lam):
     else:
         initial[:] = 0.2 + 0.1j if complex_data else 0.2
         kwargs["initial_weights"] = initial
-    if generator is qrd_rls:
-        kwargs["data_type"] = "complex" if complex_data else "real"
-    graph = generator(taps, lam, delta=delta, **kwargs)
+    graph = generator(taps, lam, delta=delta, data_type=data_type, **kwargs)
     if generator is qrd_rls and not complex_data:
         assert len(graph.find_by_type(GivensRotation)) == taps * (taps + 1) // 2
     # Refit using all earlier observations, independently of the recursions.
@@ -418,13 +449,13 @@ def test_rls_against_weighted_least_squares(generator, complex_data, taps, lam):
         design = np.vstack((np.diag(ridge), scale[:, None] * u[:n]))
         targets = np.concatenate((ridge * initial, scale * d[:n]))
         expected.append(row @ np.linalg.lstsq(design, targets, rcond=None)[0])
-    _check_outputs(graph, x, d, expected)
+    _check_outputs(graph, x, d, expected, data_type=data_type)
 
 
 @pytest.mark.parametrize("taps", [1, 4])
-@pytest.mark.parametrize("complex_data", [False, True])
-def test_lattice_lms(taps, complex_data):
-    x, d = _signals(32, complex_data)
+@pytest.mark.parametrize("data_type", ["real", "complex", "split"])
+def test_lattice_lms(taps, data_type):
+    x, d = _signals(32, data_type != "real")
     w, kf, kb, previous = np.zeros((4, taps), dtype=x.dtype)
     expected = []
     for sample, target in zip(x, d, strict=True):
@@ -439,7 +470,39 @@ def test_lattice_lms(taps, complex_data):
         kf[1:] += 0.02 * f[1:] * previous[:-1].conj()
         kb[1:] += 0.02 * b[1:] * f[:-1].conj()
         previous = b
-    _check_outputs(lattice_lms(taps, 0.03, reflection_step_size=0.02), x, d, expected)
+    graph = lattice_lms(taps, 0.03, reflection_step_size=0.02, data_type=data_type)
+    _check_outputs(graph, x, d, expected, data_type=data_type)
+
+
+@pytest.mark.parametrize(
+    "generator", [lms, frequency_domain_lms, rls, qrd_rls, lattice_lms, lattice_rls]
+)
+def test_filter_data_type(generator):
+    kwargs = {"block_size": 1} if generator is frequency_domain_lms else {}
+    graph = generator(2, **kwargs)
+    assert all(
+        port.real_valued for port in (*graph.input_operations, *graph.output_operations)
+    )
+    assert not graph.find_by_type(ComplexConjugate)
+    with pytest.raises(ValueError, match="data_type"):
+        generator(2, data_type="invalid", **kwargs)
+
+
+@pytest.mark.parametrize("generator", [lms, frequency_domain_lms, rls, qrd_rls])
+def test_real_initial_weights(generator):
+    kwargs = {"block_size": 1} if generator is frequency_domain_lms else {}
+    with pytest.raises(ValueError, match="initial_weights"):
+        generator(2, initial_weights=[1j, 0], **kwargs)
+    graph = generator(2, initial_weights=[1 + 0j, 0], **kwargs)
+    assert all(np.isrealobj(delay.initial_value) for delay in graph.find_by_type(Delay))
+
+
+@pytest.mark.parametrize("generator", [lms, frequency_domain_lms])
+@pytest.mark.parametrize("method", ["sign_error", "sign_data", "sign_sign"])
+@pytest.mark.parametrize("data_type", ["complex", "split"])
+def test_sign_updates_require_real_data(generator, method, data_type):
+    with pytest.raises(ValueError, match="data_type"):
+        generator(2, block_size=2, update_method=method, data_type=data_type)
 
 
 @pytest.mark.parametrize("generator", [rls, qrd_rls, lattice_rls])
@@ -473,8 +536,6 @@ def test_invalid_rls(generator, kwargs):
         (lattice_lms, {"reflection_step_size": -1}, "reflection_step_size"),
         (lms, {"block_size": 0}, "block_size"),
         (frequency_domain_lms, {"block_size": 1.5}, "block_size"),
-        (qrd_rls, {"data_type": "invalid"}, "data_type"),
-        (qrd_rls, {"initial_weights": [1j, 0]}, "initial_weights"),
     ],
 )
 def test_invalid_filter_parameters(generator, kwargs, parameter):
