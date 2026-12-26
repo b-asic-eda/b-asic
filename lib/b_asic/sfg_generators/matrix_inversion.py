@@ -1,7 +1,9 @@
 r"""
-B-ASIC signal flow graph generators.
+Signal flow graph generators for matrix inversion.
 
-This module contains a number of functions generating SFGs for matrix inversion.
+Each graph computes :math:`X=A^{-1}` for an :math:`N \times N` matrix
+:math:`A`. Indices start at zero. The superscripts :math:`T` and :math:`H`
+denote transpose and conjugate transpose, respectively.
 
 With ``data_type="complex"`` or ``data_type="split"``, the dense factorization
 generators invert Hermitian input matrices by default. Their default
@@ -12,8 +14,8 @@ Cholesky algorithms require positive definite input matrices.
 The QR generator supports symmetric or Hermitian nonsingular matrices, with
 ``method="householder"`` or ``method="givens"`` selecting the decomposition.
 Scalar inverses use explicit :class:`~b_asic.core_operations.Reciprocal`
-operations marked real-valued: Hermitian LDLT pivots and block determinants
-are real, while other complex pivots use conjugates and reciprocal magnitudes.
+operations marked real-valued: Hermitian LDLT pivots and Hermitian block
+determinants are real, while complex pivots use :math:`z^{-1}=\bar z/|z|^2`.
 Real matrices have real-valued input and output interfaces; Hermitian
 matrices have real-valued diagonal interfaces, including memory interfaces.
 When only the real part of a product is needed, including diagonal inverse
@@ -22,16 +24,16 @@ complex multiplication method.
 
 When ``mem=True``, dense symmetric and Hermitian input matrices and their
 inverses use the same packed lower-triangular layout in the default unnamed
-memory. For zero-based row and
-column indices :math:`i \ge j`, the address is :math:`\frac{i(i+1)}{2} + j`. Thus addresses
-0, 1, 2, 3, 4, 5 correspond to entries (0, 0), (1, 0), (1, 1), (2, 0), (2, 1),
-(2, 2), respectively. Each matrix occupies :math:`\frac{N(N+1)}{2}` locations;
-upper-triangular entries follow by symmetry, or conjugate symmetry when
-``data_type="complex"`` or ``data_type="split"``. Split graphs store each real
-component at twice the packed address and its imaginary component at the next
-address, occupying :math:`N(N+1)` real locations. Block and tile algorithms use
-this same external layout regardless of their internal partitioning. Schur
+memory. Entry :math:`(i,j)` with :math:`i \ge j` has packed address
+:math:`p=i(i+1)/2+j`. The first six entries are :math:`(0,0), (1,0), (1,1),
+(2,0), (2,1), (2,2)`. Each matrix occupies :math:`N(N+1)/2` scalar locations.
+The upper triangle follows from :math:`A^T=A` for symmetric matrices or
+:math:`A^H=A` for Hermitian matrices. Split graphs store the real and imaginary
+parts at :math:`2p` and :math:`2p+1`, respectively, occupying :math:`N(N+1)`
+real locations. Dense block and tile algorithms use this same external
+layout regardless of their internal partitioning. Schur
 inversion with ``structure="general"`` instead uses full row-major interfaces.
+
 The specialized structured generators have compact interfaces. Toeplitz
 inversion takes the first column and, for general matrices, the remaining
 first-row entries; Hankel inversion takes the anti-diagonal values.
@@ -82,6 +84,26 @@ def toeplitz_matrix_inverse(
     r"""
     Generate an SFG for inversion of a Toeplitz matrix.
 
+    A Toeplitz matrix has constant diagonals. Its first column :math:`c`
+    and first row :math:`r` determine every entry:
+
+    .. math::
+
+        T_{ij} = \begin{cases}
+            c_{i-j}, & i \ge j, \\
+            r_{j-i}, & i < j.
+        \end{cases}
+
+    The inverse :math:`X=T^{-1}` need not be Toeplitz. Levinson recurrences
+    compute its first and last columns, :math:`f` and :math:`b`. The first
+    row is :math:`X_{0j}=b_{N-1-j}`. The remaining entries follow along
+    diagonals from the Gohberg--Semencul identity, for :math:`i,j \ge 1`:
+
+    .. math::
+
+        X_{ij} = X_{i-1,j-1}
+            + \frac{f_i b_{N-1-j} - b_{i-1} f_{N-j}}{f_0}.
+
     Parameters
     ----------
     N : int
@@ -89,18 +111,17 @@ def toeplitz_matrix_inverse(
     name : str, optional
         Graph name, defaulting to "Toeplitz matrix-inversion".
     method : {"levinson", "qr"}, default: "levinson"
-        Levinson recurrences compute the first and last inverse columns;
-        a displacement recurrence fills the inverse in O(N**2) operations.
-        All leading principal submatrices must be nonsingular. "qr" expands
-        the Toeplitz matrix and uses Householder QR, allowing zero leading
-        principal minors in a nonsingular matrix at greater arithmetic cost.
+        ``"levinson"`` uses :math:`O(N^2)` operations and requires every
+        leading principal submatrix of :math:`T` to be nonsingular.
+        ``"qr"`` expands :math:`T` and uses Householder QR in :math:`O(N^3)`
+        operations. Only :math:`T` itself must be nonsingular in this case.
     structure : {"general", "symmetric", "hermitian"}, default: "general"
-        General inputs are the first column c[0], ..., c[N-1], followed by
-        the first row r[1], ..., r[N-1] (the common diagonal is supplied once).
-        Symmetric and Hermitian inputs supply only the first column; the
-        first row follows by transpose or conjugate transpose, respectively.
-        A Hermitian diagonal is real. General outputs are the full inverse
-        in row-major order; structured outputs use packed lower row order.
+        Supply :math:`c_0,\ldots,c_{N-1}` followed by :math:`r_1,\ldots,r_{N-1}`
+        since :math:`r_0=c_0`. Supply only the column for symmetric
+        (:math:`r_k=c_k`) or Hermitian (:math:`r_k=\overline{c_k}`) inputs.
+        Hermitian matrices require real :math:`c_0`. General outputs give
+        the full inverse in row-major order; structured outputs use packed
+        lower-triangular row order.
     pe : {"addsub", "mads", None}, optional
         AddSub, multiply-add/subtract, or separate arithmetic operations.
     mem : bool, default: False
@@ -218,21 +239,30 @@ def hankel_matrix_inverse(
     r"""
     Generate an SFG inverting a Hankel matrix by reduction to Toeplitz form.
 
+    A Hankel matrix has constant anti-diagonals: :math:`H_{ij}=h_{i+j}`.
+    Let :math:`J` reverse the order of the columns when applied on the
+    right. Since :math:`J^2=I`, reversing the rows of the Toeplitz inverse
+    recovers the Hankel inverse:
+
+    .. math::
+
+        T = HJ, \qquad T_{ij}=h_{N-1+i-j}, \qquad H^{-1}=JT^{-1}.
+
     Parameters
     ----------
     N : int
-        Positive matrix dimension. Supply 2*N-1 inputs h[k], with
-        H[i,j] = h[i+j]. These are the first column followed by the remaining
-        last-row entries. The inverse is symmetric, including for complex
-        inputs, and outputs use packed lower-triangular row order.
+        Positive matrix dimension. The :math:`2N-1` inputs
+        :math:`h_0,\ldots,h_{2N-2}` give the first column followed by the
+        remaining last-row entries. The inverse is symmetric even for complex
+        inputs, so outputs use packed lower-triangular row order.
     name : str, optional
         Graph name, defaulting to "Hankel matrix-inversion".
     method : {"levinson", "qr"}, default: "levinson"
-        Reverse columns to obtain the Toeplitz matrix T = H*J. Use quadratic
-        Levinson inversion, or Householder QR. Levinson requires every leading
-        principal submatrix of T to be nonsingular, which is a condition on
-        the reversed matrix, not H. QR requires only nonsingularity of H.
-        Reverse rows of T inverse to obtain H inverse.
+        Select the method for :func:`toeplitz_matrix_inverse`. Levinson
+        inversion takes :math:`O(N^2)` operations and requires nonsingular
+        leading principal submatrices of :math:`T`, not :math:`H`.
+        Householder QR takes :math:`O(N^3)` operations and requires only
+        that :math:`H` be nonsingular.
     pe : {"addsub", "mads", None}, optional
         AddSub, multiply-add/subtract, or separate arithmetic operations.
     mem : bool, default: False
@@ -279,6 +309,25 @@ def tridiagonal_matrix_inverse(
     r"""
     Generate an SFG using continuant recurrences for tridiagonal inversion.
 
+    A tridiagonal matrix has :math:`A_{ij}=0` for :math:`|i-j|>1`. Its
+    three diagonals are
+
+    .. math::
+
+        A_{ii}=d_i, \qquad A_{i+1,i}=\ell_i, \qquad A_{i,i+1}=u_i.
+
+    Let :math:`p_i` be the determinant of the first :math:`i` rows and
+    columns and :math:`q_i` that of the last :math:`N-i` rows and columns,
+    with :math:`p_0=q_N=1`. For :math:`i \le j`, the lower triangle is
+
+    .. math::
+
+        (A^{-1})_{ji} = \frac{p_i q_{j+1}}{p_N}
+            \prod_{k=i}^{j-1}(-\ell_k).
+
+    The empty product is one. Replacing :math:`\ell_k` by :math:`u_k`
+    gives :math:`(A^{-1})_{ij}`.
+
     Parameters
     ----------
     N : int
@@ -286,13 +335,13 @@ def tridiagonal_matrix_inverse(
     name : str, optional
         Graph name, defaulting to "Tridiagonal matrix-inversion".
     structure : {"general", "symmetric", "hermitian"}, default: "general"
-        Inputs are the main diagonal d[0:N], subdiagonal l[0:N-1], and,
-        for general matrices, superdiagonal u[0:N-1], in that order.
-        A[i+1,i] = l[i] and A[i,i+1] = u[i]. For symmetric or Hermitian
-        matrices, infer u from l by identity or conjugation. Hermitian main
-        diagonals are real. General outputs are the full, generally dense
-        inverse in row-major order; structured outputs use packed lower
-        row order. Complex symmetric diagonals may be complex.
+        Supply :math:`d_0,\ldots,d_{N-1}`, then :math:`\ell_0,\ldots,\ell_{N-2}`,
+        then :math:`u_0,\ldots,u_{N-2}`. Omit the superdiagonal for symmetric
+        (:math:`u_i=\ell_i`) or Hermitian (:math:`u_i=\overline{\ell_i}`)
+        matrices. The :math:`d_i` must be real for Hermitian matrices but
+        may be complex for symmetric matrices. General outputs give the
+        full inverse in row-major order; structured outputs use packed
+        lower-triangular row order. The inverse is generally dense.
     pe : {"addsub", "mads", None}, optional
         AddSub, multiply-add/subtract, or separate arithmetic operations.
     mem : bool, default: False
@@ -306,10 +355,12 @@ def tridiagonal_matrix_inverse(
 
     Notes
     -----
-    Leading and trailing principal determinants (continuants) and products of
-    off-diagonal entries give the inverse in O(N**2) arithmetic. Only the full
-    determinant is inverted, so zero intermediate principal minors and zero
-    off-diagonal entries are supported. The matrix must be nonsingular.
+    The leading determinants (continuants) start at :math:`p_1=d_0` and
+    satisfy :math:`p_{i+1}=d_i p_i-\ell_{i-1}u_{i-1}p_{i-1}` for
+    :math:`1 \le i < N`. The trailing determinants follow in reverse order.
+    The :math:`O(N^2)` algorithm inverts only :math:`p_N=\det A`, so zero
+    intermediate principal minors and zero off-diagonal entries are allowed.
+    The matrix itself must be nonsingular.
     Determinant recurrences are unscaled and can overflow or underflow.
     """
     _validate_qr_arguments(N, "householder", pe)
@@ -425,21 +476,42 @@ def block_toeplitz_matrix_inverse(
     r"""
     Generate a block Toeplitz inverse using block Levinson recurrences.
 
+    With :math:`M=N/B` blocks of size :math:`B \times B` per row, each
+    block diagonal is constant:
+
+    .. math::
+
+        T_{ij} = \begin{cases}
+            C_{i-j}, & i \ge j, \\
+            R_{j-i}, & i < j.
+        \end{cases}
+
+    Block Levinson recurrences compute the first and last block rows and
+    columns of :math:`X=T^{-1}`. With :math:`m=M-1`, the remaining blocks
+    follow from the displacement identity for :math:`1 \le i,j \le m`:
+
+    .. math::
+
+        X_{ij} - X_{i-1,j-1}
+        = X_{i0} X_{00}^{-1} X_{0j}
+        - X_{i-1,m} X_{mm}^{-1} X_{m,j-1}.
+
+    The order of the factors matters because the blocks need not commute.
+
     Parameters
     ----------
     N : int
-        Total scalar matrix dimension, a positive multiple of block_size.
+        Total scalar matrix dimension, a positive multiple of :math:`B`.
     name : str, optional
         Graph name, defaulting to "Block Toeplitz matrix-inversion".
     block_size : int, default: 2
-        Positive dimension of each square block. Write M = N // block_size.
+        Positive dimension :math:`B` of each square block.
     structure : {"general", "symmetric", "hermitian"}, default: "general"
-        Supply first-column blocks C[0], ..., C[M-1], followed, for general
-        matrices, by first-row blocks R[1], ..., R[M-1]. Block (i,j) is
-        C[i-j] for i >= j and R[j-i] otherwise. Each block uses scalar row
-        order. For symmetric or Hermitian matrices, only C[0]'s lower triangle
-        is supplied, and R[k] = C[k].T or C[k].H is inferred. Other C blocks
-        remain full, with no internal symmetry assumption. General outputs
+        Supply :math:`C_0,\ldots,C_{M-1}` followed, for general matrices,
+        by :math:`R_1,\ldots,R_{M-1}`. Each block uses scalar row order.
+        For symmetric or Hermitian matrices, supply only the lower triangle
+        of :math:`C_0` and infer :math:`R_k=C_k^T` or :math:`R_k=C_k^H`,
+        respectively. Other :math:`C_k` blocks remain full. General outputs
         use full scalar row-major order; structured outputs use the scalar
         packed lower triangle, rather than block-by-block order.
     leaf_method : {"analytical", "ldlt", "cholesky", "qr"}, default: "qr"
@@ -448,8 +520,9 @@ def block_toeplitz_matrix_inverse(
         Hermitian structure; Cholesky requires real symmetric or Hermitian
         positive definite matrices.
     leaf_options : mapping, optional
-        Block inverse options, as for schur_matrix_inverse: QR accepts method
-        and mode; LDLT and Cholesky accept mode. Analytical accepts no options.
+        Block inverse options, as for :func:`schur_matrix_inverse`. QR accepts
+        ``method`` and ``mode``; LDLT and Cholesky accept ``mode``.
+        Analytical inversion accepts no options.
     pe : {"addsub", "mads", None}, optional
         Arithmetic selection, propagated to all block operations and inverses.
     mem : bool, default: False
@@ -463,10 +536,8 @@ def block_toeplitz_matrix_inverse(
 
     Notes
     -----
-    Ordered block Levinson recurrences compute the first and last block rows
-    and columns. A block displacement identity fills the inverse. For M blocks
-    of size B, arithmetic costs O(M**2 * B**3). No block commutativity is
-    assumed. Every leading block principal submatrix must be nonsingular;
+    The algorithm uses :math:`O(M^2 B^3)` arithmetic operations.
+    Every leading block principal submatrix must be nonsingular;
     there is no dynamic block pivoting. Leaf methods impose their additional
     pivot assumptions. Levinson recurrences can be numerically unstable.
     """
@@ -594,31 +665,59 @@ def block_tridiagonal_matrix_inverse(
     r"""
     Generate a block tridiagonal inverse by block Thomas elimination.
 
+    Each block row contains :math:`M=N/B` blocks of size :math:`B \times B`.
+    Only the main and adjacent block diagonals can be nonzero:
+
+    .. math::
+
+        A_{ii}=D_i, \qquad A_{i+1,i}=L_i, \qquad A_{i,i+1}=U_i.
+
+    The forward sweep eliminates each lower block and forms the next
+    Schur complement:
+
+    .. math::
+
+        S_0=D_0, \qquad S_{i+1}=D_{i+1}-L_i S_i^{-1} U_i.
+
+    The backward sweep starts with :math:`X_{M-1,M-1}=S_{M-1}^{-1}` for
+    :math:`X=A^{-1}`. For decreasing :math:`i`, it computes the blocks
+    below and to the right of the diagonal before updating :math:`X_{ii}`:
+
+    .. math::
+
+        \begin{aligned}
+        X_{ji} &= -X_{j,i+1} L_i S_i^{-1}, && j>i, \\
+        X_{ij} &= -S_i^{-1} U_i X_{i+1,j}, && j>i, \\
+        X_{ii} &= S_i^{-1} - S_i^{-1} U_i X_{i+1,i}.
+        \end{aligned}
+
     Parameters
     ----------
     N : int
-        Total scalar matrix dimension, a positive multiple of block_size.
+        Total scalar matrix dimension, a positive multiple of :math:`B`.
     name : str, optional
         Graph name, defaulting to "Block tridiagonal matrix-inversion".
     block_size : int, default: 2
-        Positive dimension of square blocks. Write M = N // block_size.
+        Positive dimension :math:`B` of each square block.
     structure : {"general", "symmetric", "hermitian"}, default: "general"
-        Supply main-diagonal blocks D[0:M], subdiagonal blocks L[0:M-1], and,
-        for general matrices, superdiagonal blocks U[0:M-1]. Block (i+1,i)
-        is L[i] and block (i,i+1) is U[i]. Each block uses scalar row order.
-        For symmetric or Hermitian matrices, supply only the lower triangle
-        within each D block, and infer U[i] = L[i].T or L[i].H. L blocks remain
-        full, including their internal upper triangles. General outputs use
+        Supply :math:`D_0,\ldots,D_{M-1}`, then :math:`L_0,\ldots,L_{M-2}`,
+        then, for general matrices, :math:`U_0,\ldots,U_{M-2}`. Each block
+        uses scalar row order. For symmetric or Hermitian matrices, supply
+        only the lower triangle of each :math:`D_i` and infer
+        :math:`U_i=L_i^T` or :math:`U_i=L_i^H`, respectively. The
+        :math:`L_i` blocks remain full. General outputs use
         full scalar row-major order; structured outputs use scalar packed
         lower-triangular row order. The inverse is generally dense.
     leaf_method : {"analytical", "ldlt", "cholesky", "qr"}, default: "qr"
-        Block Schur inverse method, as for block_toeplitz_matrix_inverse.
+        Method for inverting :math:`S_i`, as in
+        :func:`block_toeplitz_matrix_inverse`.
         Analytical supports block sizes 1 and 2; QR supports every structure.
         LDLT requires symmetric or Hermitian matrices; Cholesky requires
         real symmetric or Hermitian positive definite matrices.
     leaf_options : mapping, optional
-        Block inverse options, as for schur_matrix_inverse. QR accepts method
-        and mode, LDLT/Cholesky accept mode, and analytical accepts no options.
+        Block inverse options, as for :func:`schur_matrix_inverse`. QR accepts
+        ``method`` and ``mode``; LDLT and Cholesky accept ``mode``.
+        Analytical inversion accepts no options.
     pe : {"addsub", "mads", None}, optional
         Arithmetic selection, propagated to all block operations and inverses.
     mem : bool, default: False
@@ -632,10 +731,8 @@ def block_tridiagonal_matrix_inverse(
 
     Notes
     -----
-    Block Thomas factorization computes S[0] = D[0] and
-    S[i+1] = D[i+1] - L[i]*inv(S[i])*U[i]. Backward inverse recurrences
-    generate all requested entries in O(M**2 * B**3) arithmetic. Each S block
-    must be nonsingular; no dynamic block pivoting is performed. QR or
+    The algorithm uses :math:`O(M^2 B^3)` arithmetic operations. Each
+    :math:`S_i` must be nonsingular; there is no dynamic block pivoting. QR or
     analytical block inverses allow zero scalar pivots inside nonsingular
     blocks. Leaf methods impose their own numerical assumptions.
     """
@@ -893,6 +990,19 @@ def triangular_matrix_inverse(
     r"""
     Generate an SFG inverting a triangular matrix by substitution.
 
+    For a lower triangular matrix :math:`A`, entries above the diagonal
+    vanish: :math:`A_{ij}=0` for :math:`i<j`. Solving :math:`AX=I` one
+    row at a time gives
+
+    .. math::
+
+        X_{ii}=\frac{1}{A_{ii}}, \qquad
+        X_{ij}=-\frac{1}{A_{ii}}\sum_{k=j}^{i-1} A_{ik}X_{kj},
+        \quad j<i.
+
+    For upper triangular input, the graph applies the same recurrence to
+    :math:`A^T` and transposes the result, since :math:`(A^T)^{-1}=X^T`.
+
     Parameters
     ----------
     N : int
@@ -906,7 +1016,7 @@ def triangular_matrix_inverse(
     unit_diagonal : bool, default: False
         Assume all diagonal entries are one and omit them from the inputs.
         Outputs still include the diagonal ones. No reciprocals are needed.
-        For N=1 this gives a constant graph with no inputs.
+        For :math:`N=1` this gives a constant graph with no inputs.
     pe : {"addsub", "mads", None}, optional
         AddSub, multiply-add/subtract, or separate arithmetic operations.
     mem : bool, default: False
@@ -920,8 +1030,8 @@ def triangular_matrix_inverse(
 
     Notes
     -----
-    All diagonal entries must be nonzero unless unit_diagonal is True.
-    Substitution uses O(N**3) arithmetic and one scalar inverse per diagonal.
+    Substitution uses :math:`O(N^3)` operations. Unless ``unit_diagonal=True``,
+    each :math:`A_{ii}` must be nonzero and is inverted once.
     """
     return _triangular_matrix_inverse(
         N,
@@ -950,6 +1060,19 @@ def bidiagonal_matrix_inverse(
     r"""
     Generate an SFG inverting a bidiagonal matrix by product recurrences.
 
+    A lower bidiagonal matrix has :math:`A_{ii}=d_i` and
+    :math:`A_{i+1,i}=e_i`, with all other entries zero. Only one term
+    remains in the substitution sum for :math:`X=A^{-1}`:
+
+    .. math::
+
+        X_{ii}=\frac{1}{d_i}, \qquad
+        X_{ij}=-\frac{e_{i-1}}{d_i}X_{i-1,j}, \quad j<i.
+
+    The graph reuses the factor :math:`-e_{i-1}/d_i` across row :math:`i`.
+    For upper bidiagonal input, :math:`A_{i,i+1}=e_i` and the recurrence
+    applies to the transpose.
+
     Parameters
     ----------
     N : int
@@ -958,13 +1081,12 @@ def bidiagonal_matrix_inverse(
         Graph name, defaulting to "Bidiagonal matrix-inversion".
     lower : bool, default: True
         Select the lower bidiagonal form; False selects upper bidiagonal.
-        Inputs are the main diagonal d[0:N] followed by the selected adjacent
-        diagonal e[0:N-1], ordered by increasing row. Thus e[i] is A[i+1,i]
-        for lower and A[i,i+1] for upper bidiagonal matrices. Outputs are the
-        generally full selected triangle, packed in row order.
+        Supply :math:`d_0,\ldots,d_{N-1}` followed by :math:`e_0,\ldots,e_{N-2}`.
+        The inverse generally fills the selected triangle, which is output
+        in packed row order.
     unit_diagonal : bool, default: False
         Assume a unit main diagonal and omit its inputs. Outputs still include
-        the diagonal ones. For N=1 this gives a constant graph with no inputs.
+        the diagonal ones. For :math:`N=1` the graph has no inputs.
     pe : {"addsub", "mads", None}, optional
         AddSub, multiply-add/subtract, or separate arithmetic operations.
     mem : bool, default: False
@@ -978,9 +1100,9 @@ def bidiagonal_matrix_inverse(
 
     Notes
     -----
-    All main-diagonal entries must be nonzero unless unit_diagonal is True.
-    Off-diagonal zeros are supported. Product recurrences use O(N**2)
-    arithmetic and one scalar inverse per non-unit main-diagonal entry.
+    The recurrence uses :math:`O(N^2)` operations and permits :math:`e_i=0`.
+    Unless ``unit_diagonal=True``, each :math:`d_i` must be nonzero and is
+    inverted once.
     """
     return _triangular_matrix_inverse(
         N,
@@ -1082,21 +1204,34 @@ def vandermonde_matrix_inverse(
     r"""
     Generate an SFG inverting a Vandermonde matrix from its distinct nodes.
 
+    By default, :math:`V_{ij}=x_i^j`, so multiplying by :math:`V` evaluates
+    a polynomial at the nodes :math:`x_i`. Column :math:`j` of :math:`V^{-1}`
+    therefore contains the coefficients of the polynomial that is one at
+    :math:`x_j` and zero at every other node:
+
+    .. math::
+
+        \sum_{i=0}^{N-1} (V^{-1})_{ij} t^i
+        = \prod_{\substack{0 \le k < N \\ k \ne j}}
+          \frac{t-x_k}{x_j-x_k}.
+
     Parameters
     ----------
     N : int
-        Positive matrix dimension. Inputs are nodes x[0], ..., x[N-1].
+        Positive matrix dimension. Inputs are :math:`x_0,\ldots,x_{N-1}`.
     name : str, optional
         Graph name, defaulting to "Vandermonde matrix-inversion".
     method : {"lagrange", "newton"}, default: "lagrange"
-        "lagrange" forms the node polynomial, uses synthetic division and
-        evaluates each quotient at its node to normalize the Lagrange basis
-        (O(N**2) operations). "newton" uses divided differences followed by
-        conversion from Newton to monomial coefficients for each unit
-        right-hand side (O(N**3) operations).
+        ``"lagrange"`` forms :math:`p(t)=\prod_k(t-x_k)`, divides by
+        :math:`t-x_j` using synthetic division and normalizes each quotient
+        by its value at :math:`x_j`. This takes :math:`O(N^2)` operations.
+        ``"newton"`` computes divided differences for each unit vector
+        :math:`e_j` and converts the Newton basis to monomial coefficients
+        in :math:`O(N^3)` operations overall.
     increasing : bool, default: True
-        Invert V[i,j] = x[i]**j. With False, invert
-        V[i,j] = x[i]**(N-1-j), matching numpy.vander's default convention.
+        Use increasing powers. With ``False``, :math:`V_{ij}=x_i^{N-1-j}`,
+        matching the default of ``numpy.vander``. This reverses the rows
+        of :math:`V^{-1}` relative to the increasing-power convention.
         Outputs are the full inverse in row-major order.
     pe : {"addsub", "mads", None}, optional
         AddSub, multiply-add/subtract, or separate arithmetic operations.
@@ -1104,8 +1239,8 @@ def vandermonde_matrix_inverse(
         Use MemoryRead/MemoryWrite with consecutive node input and row-major
         output addresses, starting at zero in the default unnamed memory.
     data_type : {"real", "complex", "split"}, default: "real"
-        Node representation. Split interfaces interleave real and imaginary
-        components at twice each scalar address.
+        Node representation. Split interfaces store the real and imaginary
+        parts of entry :math:`p` at :math:`2p` and :math:`2p+1`, respectively.
     multiplication_method : {"four", "three", "threealt"}, default: "four"
         Complex multiplication implementation for split arithmetic.
 
@@ -1202,9 +1337,10 @@ def qr_matrix_inverse(
     r"""
     Generate an SFG for symmetric or Hermitian inversion using QR decomposition.
 
-    Factor the input as :math:`A=QR`, then compute :math:`A^{-1}=R^{-1}Q^H`
-    using the selected mode. The matrix must be nonsingular; positive definiteness is
-    unnecessary. Column norms use :class:`~b_asic.core_operations.Hypot` to
+    Factor :math:`A=QR` with :math:`Q^H Q=I` and upper triangular :math:`R`.
+    The inverse :math:`X=A^{-1}` then satisfies :math:`RX=Q^H`. The matrix
+    must be nonsingular but need not be positive definite.
+    Column norms use :class:`~b_asic.core_operations.Hypot` to
     avoid overflow and underflow from squaring the entries.
     Givens rotations use :class:`~b_asic.special_arithmetic_operations.SafeReciprocal`
     to guard intermediate zero norms. The final rotation in each
@@ -1219,18 +1355,18 @@ def qr_matrix_inverse(
         Graph name. Defaults to "Householder QR matrix-inversion" or
         "Givens QR matrix-inversion".
     mode : {"eqs", "mult", "implicitq", "implicitq_eqs"}, default: "eqs"
-        "eqs" forms Q conjugate transpose and solves RX = Q conjugate transpose
-        by back substitution. "mult" forms Q conjugate transpose, inverts R,
-        and multiplies R inverse by Q conjugate transpose. "implicitq" inverts R and applies the stored
-        Householder reflections or Givens rotations from the right in reverse
-        factorization order, without forming Q conjugate transpose or a general matrix
-        product. "implicitq_eqs" applies the stored transformations from the
-        left to each unit right-hand side, then solves the triangular system
-        for that inverse column. It forms neither Q conjugate transpose as a
-        matrix nor R inverse. Only the lower triangle of the inverse is output;
-        implicit updates can also require upper-triangular intermediate entries.
-        Computing every right-hand side in an unrolled SFG can yield the same
-        arithmetic as "eqs" despite the different construction order.
+        ``"eqs"`` forms :math:`Q^H` and solves :math:`RX=Q^H` by back
+        substitution. ``"mult"`` forms both factors of :math:`X=R^{-1}Q^H`
+        explicitly and multiplies them.
+
+        ``"implicitq"`` applies the stored reflections or rotations to
+        :math:`R^{-1}` from the right in reverse factorization order.
+        ``"implicitq_eqs"`` instead applies them from the left to each unit
+        vector :math:`e_j` and solves :math:`R x_j=Q^H e_j` for column
+        :math:`j` of :math:`X`. Neither implicit mode forms :math:`Q^H`.
+        Unrolling all columns can give the same arithmetic as ``"eqs"``.
+        Only the lower triangle of :math:`X` is output, though implicit
+        updates can require upper-triangular intermediate entries.
     method : {"householder", "givens"}, optional
         Default to Householder reflections unless ``pe="givens"`` is selected.
         Householder uses
@@ -1239,7 +1375,7 @@ def qr_matrix_inverse(
     pe : {"addsub", "mads", "givens", None}, optional
         Use AddSub, multiply-add/subtract, or separate arithmetic operations.
         With ``"givens"``, use :class:`~b_asic.core_operations.GivensRotation`
-        for both factorization and implicit Q updates, and separate arithmetic
+        for factorization and implicit :math:`Q` updates, and separate arithmetic
         elsewhere. This option requires the Givens method.
     mem : bool, default: False
         Use MemoryRead/MemoryWrite interfaces in the default unnamed memory.
@@ -1251,8 +1387,8 @@ def qr_matrix_inverse(
         Symmetric real, Hermitian complex, or Hermitian split real arithmetic.
         Split interfaces interleave real/imaginary components
         of every packed entry. Diagonal imaginary inputs are ignored and
-        outputs are zero. Split memory components use addresses ``2*p`` and
-        ``2*p+1`` for packed entry address ``p``.
+        outputs are zero. Packed entry :math:`p` uses split memory addresses
+        :math:`2p` and :math:`2p+1`.
     multiplication_method : {"four", "three", "threealt"}, default: "four"
         Split complex product implementation, matching the other inverses.
 
@@ -1348,7 +1484,7 @@ def _qr_inverse(matrix, arithmetic, method, mode, *, lower_only=True):
 
 
 def _qr_apply_left(vector, transformations, arithmetic, method):
-    """Apply implicit Q conjugate transpose to one right-hand side."""
+    """Apply :math:`Q^H` to one right-hand side without forming :math:`Q`."""
     result = vector.copy()
     # R = T_m ... T_1 A, so a right-hand side first encounters T_1.
     for transformation in transformations:
@@ -1390,7 +1526,7 @@ def _qr_upper_inverse(R, arithmetic, pivot_inverses):
 
 
 def _qr_apply_right(matrix, transformations, arithmetic, method):
-    """Apply implicit Q conjugate transpose to a matrix from the right."""
+    """Apply :math:`Q^H` from the right without forming :math:`Q`."""
     result = [row.copy() for row in matrix]
     for transformation in reversed(transformations):
         if method == "householder":
@@ -1430,7 +1566,11 @@ def ldlt_matrix_inverse(
     multiplication_method: Literal["four", "three", "threealt"] = "four",
 ) -> SFG:
     r"""
-    Generate an SFG for the LDLT matrix inverse algorithm.
+    Generate an SFG for inversion by unpivoted LDLT factorization.
+
+    Factor :math:`A=LDL^H` with unit lower triangular :math:`L` and real
+    diagonal :math:`D`. Each pivot :math:`D_{ii}` must be nonzero but may
+    be negative. The inverse is :math:`X=(L^{-1})^H D^{-1} L^{-1}`.
 
     Parameters
     ----------
@@ -1439,7 +1579,11 @@ def ldlt_matrix_inverse(
     name : str, optional
         The name of the SFG. If None, "LDLT matrix-inversion".
     mode : {"eqs", "mult"}, default: "eqs"
-        The mode of operation, either "mult" or "eqs".
+        ``"eqs"`` computes the lower triangle of :math:`X` by working
+        backwards from :math:`XL=(L^{-1})^H D^{-1}`. The right-hand side
+        is upper triangular with diagonal :math:`D_{ii}^{-1}`, so no
+        explicit :math:`L^{-1}` is needed. ``"mult"`` forms :math:`L^{-1}`
+        and evaluates the inverse product directly.
     pe : {"addsub", "mads", None}, optional
         Processing element to use. None means separate Addition and Subtraction.
     mem : bool, default: False
@@ -1456,8 +1600,8 @@ def ldlt_matrix_inverse(
         real and imaginary components for Hermitian matrices. Split interfaces
         are ordered ``real0, imag0, real1, imag1, ...``. Diagonal imaginary inputs
         are unused and diagonal imaginary outputs are zero. With ``mem=True``,
-        components of packed entry address ``p`` use addresses ``2*p`` and
-        ``2*p + 1`` in the same memory.
+        the real and imaginary parts of packed entry :math:`p` use addresses
+        :math:`2p` and :math:`2p+1` in the same memory.
     multiplication_method : {"four", "three", "threealt"}, default: "four"
         Complex product implementation for ``data_type="split"``, matching
         :meth:`~b_asic.sfg.SFG.complex_to_real` and :meth:`~b_asic.sfg.SFG.transform`.
@@ -1680,7 +1824,11 @@ def cholesky_matrix_inverse(
     multiplication_method: Literal["four", "three", "threealt"] = "four",
 ) -> SFG:
     r"""
-    Generate an SFG for the Cholesky matrix inverse algorithm.
+    Generate an SFG for inversion by Cholesky factorization.
+
+    For a positive definite symmetric or Hermitian matrix :math:`A`,
+    factor :math:`A=LL^H` with lower triangular :math:`L` and positive
+    real diagonal. The inverse is :math:`X=(L^{-1})^H L^{-1}`.
 
     Parameters
     ----------
@@ -1689,7 +1837,10 @@ def cholesky_matrix_inverse(
     name : str, optional
         The name of the SFG. If None, "Cholesky matrix-inversion".
     mode : {"eqs", "mult"}, default: "eqs"
-        The mode of operation, either "mult" or "eqs".
+        ``"eqs"`` uses the lower triangle of :math:`XL=(L^{-1})^H` to
+        compute :math:`X` by backward substitution. Only the diagonal of
+        :math:`L^{-1}` is needed. ``"mult"`` forms :math:`L^{-1}` and
+        multiplies it on the left by its conjugate transpose.
     pe : {"addsub", "mads", None}, optional
         Processing element to use. None means separate Addition and Subtraction.
     mem : bool, default: False
@@ -1706,8 +1857,8 @@ def cholesky_matrix_inverse(
         real and imaginary components for Hermitian matrices. Split interfaces
         are ordered ``real0, imag0, real1, imag1, ...``. Diagonal imaginary inputs
         are unused and diagonal imaginary outputs are zero. With ``mem=True``,
-        components of packed entry address ``p`` use addresses ``2*p`` and
-        ``2*p + 1`` in the same memory.
+        the real and imaginary parts of packed entry :math:`p` use addresses
+        :math:`2p` and :math:`2p+1` in the same memory.
     multiplication_method : {"four", "three", "threealt"}, default: "four"
         Complex product implementation for ``data_type="split"``, matching
         :meth:`~b_asic.sfg.SFG.complex_to_real` and :meth:`~b_asic.sfg.SFG.transform`.
@@ -1961,16 +2112,24 @@ def block_ldlt_matrix_inverse(
     multiplication_method: Literal["four", "three", "threealt"] = "four",
 ) -> SFG:
     r"""
-    Generate an SFG for the block LDLT matrix inverse algorithm.
+    Generate an SFG for inversion by block LDLT factorization.
+
+    Factor :math:`A=LDL^H` with unit block lower triangular :math:`L` and
+    block diagonal :math:`D`. Each :math:`2 \times 2` pivot block
+    :math:`D_{jj}` is inverted analytically. It must be nonsingular, but
+    its first diagonal entry may be zero, unlike a scalar LDLT pivot.
 
     Parameters
     ----------
     N : int
-        Dimension of the square input matrix.
+        Even dimension of the square input matrix.
     name : str, optional
         The name of the SFG. If None, "Block LDLT matrix-inversion".
     mode : {"eqs", "mult"}, default: "eqs"
-        The mode of operation, either "mult" or "eqs".
+        ``"eqs"`` computes the lower blocks of :math:`X=A^{-1}` from
+        :math:`XL=(L^{-1})^H D^{-1}` by backward block substitution.
+        ``"mult"`` forms the block inverse of :math:`L` and evaluates
+        :math:`X=(L^{-1})^H D^{-1} L^{-1}`.
     pe : {"addsub", "mads", None}, optional
         Processing element to use. None means separate Addition and Subtraction.
     mem : bool, default: False
@@ -1987,8 +2146,8 @@ def block_ldlt_matrix_inverse(
         real and imaginary components for Hermitian matrices. Split interfaces
         are ordered ``real0, imag0, real1, imag1, ...``. Diagonal imaginary inputs
         are unused and diagonal imaginary outputs are zero. With ``mem=True``,
-        components of packed entry address ``p`` use addresses ``2*p`` and
-        ``2*p + 1`` in the same memory.
+        the real and imaginary parts of packed entry :math:`p` use addresses
+        :math:`2p` and :math:`2p+1` in the same memory.
     multiplication_method : {"four", "three", "threealt"}, default: "four"
         Complex product implementation for ``data_type="split"``, matching
         :meth:`~b_asic.sfg.SFG.complex_to_real` and :meth:`~b_asic.sfg.SFG.transform`.
@@ -2362,16 +2521,29 @@ def block_cholesky_matrix_inverse(
     multiplication_method: Literal["four", "three", "threealt"] = "four",
 ) -> SFG:
     r"""
-    Generate an SFG for the block Cholesky matrix inverse algorithm.
+    Generate an SFG for inversion by block Cholesky factorization.
+
+    Factor the positive definite matrix :math:`A=LL^H` in :math:`2 \times 2`
+    blocks. At step :math:`j`, the graph computes the inverse of the
+    triangular factor :math:`L_{jj}` satisfying
+
+    .. math::
+
+        L_{jj} L_{jj}^H = A_{jj} - \sum_{k<j} L_{jk} L_{jk}^H.
+
+    It reuses :math:`L_{jj}^{-1}` to compute the blocks below it.
 
     Parameters
     ----------
     N : int
-        Dimension of the square input matrix.
+        Even dimension of the square input matrix.
     name : str, optional
         The name of the SFG. If None, "Block Cholesky matrix-inversion".
     mode : {"eqs", "mult"}, default: "eqs"
-        The mode of operation, either "mult" or "eqs".
+        ``"eqs"`` computes the lower blocks of :math:`X=A^{-1}` from
+        :math:`XL=(L^{-1})^H` by backward block substitution. ``"mult"``
+        forms :math:`L^{-1}` block by block and computes
+        :math:`X=(L^{-1})^H L^{-1}`.
     pe : {"addsub", "mads", None}, default: None
         Processing element to use.
     mem : bool, default: False
@@ -2388,8 +2560,8 @@ def block_cholesky_matrix_inverse(
         real and imaginary components for Hermitian matrices. Split interfaces
         are ordered ``real0, imag0, real1, imag1, ...``. Diagonal imaginary inputs
         are unused and diagonal imaginary outputs are zero. With ``mem=True``,
-        components of packed entry address ``p`` use addresses ``2*p`` and
-        ``2*p + 1`` in the same memory.
+        the real and imaginary parts of packed entry :math:`p` use addresses
+        :math:`2p` and :math:`2p+1` in the same memory.
     multiplication_method : {"four", "three", "threealt"}, default: "four"
         Complex product implementation for ``data_type="split"``, matching
         :meth:`~b_asic.sfg.SFG.complex_to_real` and :meth:`~b_asic.sfg.SFG.transform`.
@@ -2786,16 +2958,29 @@ def tile_ldlt_matrix_inverse(
     multiplication_method: Literal["four", "three", "threealt"] = "four",
 ) -> SFG:
     r"""
-    Generate an SFG for the tile LDLT matrix inverse algorithm.
+    Generate an SFG for inversion by tiled LDLT factorization.
+
+    The graph factors :math:`A=LDL^H` in :math:`2 \times 2` tiles.
+    Unlike :func:`block_ldlt_matrix_inverse`, it factors each diagonal
+    tile using two nonzero scalar pivots. Thus :math:`D` is diagonal,
+    not just block diagonal. After factoring tile :math:`k`, the graph
+    updates each remaining lower-triangular tile by
+
+    .. math::
+
+        A_{ij} \gets A_{ij} - L_{ik} D_{kk} L_{jk}^H, \qquad i \ge j > k.
 
     Parameters
     ----------
     N : int
-        Dimension of the square input matrix.
+        Even dimension of the square input matrix.
     name : str, optional
         The name of the SFG. If None, "Tile LDLT matrix-inversion".
     mode : {"eqs", "mult"}, default: "eqs"
-        The mode of operation, either "mult" or "eqs".
+        ``"eqs"`` computes :math:`X=A^{-1}` by backward substitution,
+        reusing the inverses of the diagonal tiles of :math:`L`.
+        ``"mult"`` completes :math:`L^{-1}` and evaluates
+        :math:`X=(L^{-1})^H D^{-1} L^{-1}`.
     pe : {"addsub", "mads", None}, default: None
         Processing element to use.
     mem : bool, default: False
@@ -2812,8 +2997,8 @@ def tile_ldlt_matrix_inverse(
         real and imaginary components for Hermitian matrices. Split interfaces
         are ordered ``real0, imag0, real1, imag1, ...``. Diagonal imaginary inputs
         are unused and diagonal imaginary outputs are zero. With ``mem=True``,
-        components of packed entry address ``p`` use addresses ``2*p`` and
-        ``2*p + 1`` in the same memory.
+        the real and imaginary parts of packed entry :math:`p` use addresses
+        :math:`2p` and :math:`2p+1` in the same memory.
     multiplication_method : {"four", "three", "threealt"}, default: "four"
         Complex product implementation for ``data_type="split"``, matching
         :meth:`~b_asic.sfg.SFG.complex_to_real` and :meth:`~b_asic.sfg.SFG.transform`.
@@ -3387,9 +3572,22 @@ def schur_matrix_inverse(
     r"""
     Generate a recursively partitioned Schur-complement matrix inverse.
 
-    All partitions are fixed at graph generation. For a block matrix
-    :math:`M=[A,B;C,D]`, invert A, form :math:`S=D-CA^{-1}B`, and invert S.
-    Both selected pivot blocks must be nonsingular at every recursion level.
+    At each partition, invert the leading block :math:`A` and then its
+    Schur complement :math:`S=D-CA^{-1}B`. With :math:`X=CA^{-1}` and
+    :math:`Y=A^{-1}B`, the inverse is
+
+    .. math::
+
+        \begin{bmatrix} A & B \\ C & D \end{bmatrix}^{-1}
+        = \begin{bmatrix}
+            A^{-1}+YS^{-1}X & -YS^{-1} \\
+            -S^{-1}X & S^{-1}
+          \end{bmatrix}.
+
+    For symmetric or Hermitian inputs, :math:`Y=X^T` or :math:`Y=X^H`,
+    respectively, so the graph can reuse :math:`X`. Partitions are fixed
+    at graph generation. Both :math:`A` and :math:`S` must be nonsingular
+    at every recursion level.
     There is no dynamic pivoting. Positive definite Hermitian matrices satisfy
     these conditions for every contiguous principal partition. Cholesky leaves
     additionally require positive definiteness; LDLT leaves require nonzero
@@ -3408,11 +3606,12 @@ def schur_matrix_inverse(
         size; "bot" repeatedly leaves a trailing block of that size.
         A list gives exact leaf sizes, eliminated left to right, e.g.
         ``[2, 3, 3]`` means ``(2, (3, 3))``. Nested pairs specify the complete
-        recursion tree. In each pair, the left child inverts A and the right
-        child inverts S, not the original D. Integers denote terminal blocks;
-        :class:`Leaf` additionally overrides their method and options.
-        Explicit leaf sizes must sum to N. A single integer or Leaf selects
-        an unpartitioned inverse. All blocks use contiguous indices.
+        recursion tree. In each pair, the left child inverts :math:`A` and
+        the right child inverts :math:`S`, not the original :math:`D`.
+        Integers denote terminal blocks; :class:`Leaf` also lets you
+        override their method and options. Explicit leaf sizes must sum to
+        :math:`N`. A single integer or :class:`Leaf` selects an unpartitioned
+        inverse. All blocks use contiguous indices.
     block_size : int, default: 2
         Maximum leaf size for presets only. Explicit partitions determine
         their own leaf sizes; a final remainder need not equal this size.
@@ -3427,7 +3626,7 @@ def schur_matrix_inverse(
         override these defaults. Arithmetic settings always come from the
         outer generator. Leaves have no separate input/output memory interface.
     structure : {"general", "symmetric", "hermitian"}, default: "hermitian"
-        Mathematical assumption, independent of data_type. General matrices
+        Mathematical assumption, independent of ``data_type``. General matrices
         use full row-major interfaces. Symmetric and Hermitian matrices use
         packed lower-triangular row order. Symmetric matrices use transpose
         symmetry, including complex diagonals; Hermitian matrices use conjugate
@@ -3436,11 +3635,12 @@ def schur_matrix_inverse(
         AddSub, multiply-add/subtract, or separate arithmetic operations.
     mem : bool, default: False
         Use MemoryRead/MemoryWrite in the default unnamed memory. Addresses
-        follow the interface order: ``i*N+j`` for general matrices and
-        ``i*(i+1)//2+j`` for packed matrices. Both input and output use this layout.
+        follow the interface order: :math:`p=iN+j` for general matrices and
+        :math:`p=i(i+1)/2+j` for packed matrices. Input and output use the
+        same layout.
     data_type : {"real", "complex", "split"}, default: "real"
         Native real, native complex, or split real arithmetic. Split interfaces
-        interleave real/imaginary components, at addresses ``2*p`` and ``2*p+1``.
+        interleave real and imaginary parts at :math:`2p` and :math:`2p+1`.
         Only Hermitian (and real) diagonals ignore imaginary inputs and output zero.
     multiplication_method : {"four", "three", "threealt"}, default: "four"
         Split complex product implementation, matching the other generators.
@@ -3563,7 +3763,19 @@ def analytical_block_matrix_inverse(
     multiplication_method: Literal["four", "three", "threealt"] = "four",
 ) -> SFG:
     r"""
-    Generate an SFG for the analytical block matrix inverse algorithm.
+    Generate an SFG for recursive block inversion with analytical leaves.
+
+    As in :func:`schur_matrix_inverse`, each step inverts the leading
+    block and its Schur complement. Recursion stops at a scalar reciprocal
+    or the following :math:`2 \times 2` inverse for real :math:`a,d`:
+
+    .. math::
+
+        \begin{bmatrix} a & \bar b \\ b & d \end{bmatrix}^{-1}
+        = \frac{1}{ad-|b|^2}
+          \begin{bmatrix} d & -\bar b \\ -b & a \end{bmatrix}.
+
+    Every selected pivot must be nonsingular. No pivoting is performed.
 
     Parameters
     ----------
@@ -3572,7 +3784,9 @@ def analytical_block_matrix_inverse(
     name : str, optional
         The name of the SFG. If None, "Analytical block matrix-inversion".
     mode : {"top", "bot", "mid"}, default: "mid"
-        The mode of operation, either "top", "bot", or "mid".
+        For a current block of order :math:`n>2`, ``"top"`` selects a
+        leading block of order :math:`2`, ``"bot"`` one of order :math:`n-2`,
+        and ``"mid"`` one of order :math:`\lfloor n/2 \rfloor`.
     pe : {"addsub", "mads", None}, default: None
         Processing element to use.
     mem : bool, default: False
@@ -3589,8 +3803,8 @@ def analytical_block_matrix_inverse(
         real and imaginary components for Hermitian matrices. Split interfaces
         are ordered ``real0, imag0, real1, imag1, ...``. Diagonal imaginary inputs
         are unused and diagonal imaginary outputs are zero. With ``mem=True``,
-        components of packed entry address ``p`` use addresses ``2*p`` and
-        ``2*p + 1`` in the same memory.
+        the real and imaginary parts of packed entry :math:`p` use addresses
+        :math:`2p` and :math:`2p+1` in the same memory.
     multiplication_method : {"four", "three", "threealt"}, default: "four"
         Complex product implementation for ``data_type="split"``, matching
         :meth:`~b_asic.sfg.SFG.complex_to_real` and :meth:`~b_asic.sfg.SFG.transform`.
