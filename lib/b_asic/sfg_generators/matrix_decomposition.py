@@ -1,13 +1,16 @@
 r"""
 Signal flow graph generators for matrix decompositions.
 
-Cholesky, LDLT and dense eigenvalue decomposition accept packed lower-triangular
-inputs for symmetric (real) or Hermitian (complex/split) matrices. QR and SVD
-accept general matrices in row-major order. Complex matrices can use native
-complex signals or pairs of real signals.
+Cholesky, LDLT, tridiagonalization and dense eigenvalue decomposition read
+the packed lower triangle of a real symmetric (:math:`A^T=A`) or complex
+Hermitian (:math:`A^H=A`) matrix. The superscript :math:`H` denotes the
+conjugate transpose. QR and SVD accept general matrices in row-major order.
 
-With memory interfaces, each output factor uses its own named memory, starting
-at address zero. Split components occupy consecutive real/imaginary addresses.
+Indices start at zero. Entry :math:`(i,j)` has address :math:`p=i(i+1)/2+j`
+in the packed lower triangle (:math:`i\ge j`) or :math:`p=i\,n+j` in a full
+matrix with :math:`n` columns. Each output factor uses its own named memory
+starting at zero. Split complex entries store their real and imaginary parts
+at :math:`2p` and :math:`2p+1`, respectively.
 """
 
 import math
@@ -78,6 +81,15 @@ def cholesky_decomposition(
     r"""
     Generate a Cholesky factorization :math:`A=LL^H`.
 
+    The lower triangular factor :math:`L` has a positive real diagonal.
+    For each column :math:`j`, the graph computes
+
+    .. math::
+
+        L_{jj} = \sqrt{A_{jj}-\sum_{k<j}|L_{jk}|^2}, \qquad
+        L_{ij} = \frac{A_{ij}-\sum_{k<j}L_{ik}\overline{L_{jk}}}{L_{jj}},
+        \quad i>j.
+
     Parameters
     ----------
     N : int
@@ -88,23 +100,23 @@ def cholesky_decomposition(
         Select AddSub, multiply-add/subtract, or separate arithmetic operations.
     mem : bool, default: False
         Use MemoryRead/MemoryWrite rather than Input/Output interfaces. Input
-        uses the default unnamed memory; output uses memory "L". Both use
-        packed lower-triangular row order, with address ``i*(i+1)//2+j``.
+        uses the default unnamed memory; output uses memory ``"L"``. Both use
+        packed lower-triangular row order, with address :math:`p=i(i+1)/2+j`.
     data_type : {"real", "complex", "split"}, default: "real"
         Symmetric real, Hermitian complex, or Hermitian split real arithmetic.
         Split interfaces interleave real/imaginary components for every entry,
         including diagonals. Diagonal imaginary inputs are ignored and outputs
-        are zero. Split memory addresses are twice the packed address for the
-        real part and the next address for the imaginary part.
+        are zero. Split memory addresses are :math:`2p` for the real part
+        and :math:`2p+1` for the imaginary part.
     multiplication_method : {"four", "three", "threealt"}, default: "four"
         Split complex product implementation, matching the inverse generators.
 
     Returns
     -------
     SFG
-        Outputs the lower triangle of L in packed row order, including its
-        positive real diagonal. Output names are ``L[i,j]`` (with ``_real`` and
-        ``_imag`` suffixes for split arithmetic).
+        Outputs the :math:`N(N+1)/2` lower-triangular entries of :math:`L`
+        in packed row order, including the diagonal. Output names are
+        ``L[i,j]`` (with ``_real`` and ``_imag`` suffixes for split arithmetic).
     """
     _validate_decomposition_arguments(N, pe)
     arithmetic = _MatrixArithmetic(data_type, multiplication_method, pe)
@@ -132,6 +144,16 @@ def ldlt_decomposition(
     r"""
     Generate an unpivoted LDLT factorization :math:`A=LDL^H`.
 
+    The lower triangular factor :math:`L` has :math:`L_{jj}=1`. The real
+    diagonal factor :math:`D` holds the pivots :math:`d_j=D_{jj}`, which
+    may be negative. Each column uses the recurrences
+
+    .. math::
+
+        d_j = A_{jj}-\sum_{k<j}d_k |L_{jk}|^2, \qquad
+        L_{ij} = \frac{A_{ij}-\sum_{k<j}L_{ik}d_k\overline{L_{jk}}}{d_j},
+        \quad i>j.
+
     Parameters
     ----------
     N : int
@@ -144,24 +166,25 @@ def ldlt_decomposition(
         Select AddSub, multiply-add/subtract, or separate arithmetic operations.
     mem : bool, default: False
         Use MemoryRead/MemoryWrite interfaces. Input uses the default unnamed
-        memory in packed lower-triangular row order, address ``i*(i+1)//2+j``.
-        Factors use separate memories "L" (same packed layout) and "D"
-        (diagonal entries at addresses ``0, ..., N-1``).
+        memory in packed lower-triangular row order, with address
+        :math:`p=i(i+1)/2+j`. Memory ``"L"`` uses the same layout;
+        memory ``"D"`` stores :math:`d_j` at address :math:`p=j`.
     data_type : {"real", "complex", "split"}, default: "real"
         Symmetric real, Hermitian complex, or Hermitian split real arithmetic.
         Split interfaces interleave real/imaginary components for every entry,
-        including diagonals of L and D. Diagonal imaginary inputs are ignored
-        and outputs are zero. Real/imaginary memory addresses are twice the
-        entry address and twice the entry address plus one, respectively.
+        including the diagonals of :math:`L` and :math:`D`. Diagonal imaginary
+        inputs are ignored and outputs are zero. Split memory addresses are
+        :math:`2p` for the real part and :math:`2p+1` for the imaginary part.
     multiplication_method : {"four", "three", "threealt"}, default: "four"
         Split complex product implementation, matching the inverse generators.
 
     Returns
     -------
     SFG
-        Outputs all of L's lower triangle in packed row order (including unit
-        diagonal), followed by D's real diagonal. Names are ``L[i,j]`` and
-        ``D[i]``, with ``_real``/``_imag`` suffixes for split arithmetic.
+        Outputs the lower triangle of :math:`L` in packed row order, including
+        the unit diagonal, followed by :math:`d_0,\ldots,d_{N-1}`. Names are
+        ``L[i,j]`` and ``D[i]``, with ``_real``/``_imag`` suffixes for split
+        arithmetic.
     """
     _validate_decomposition_arguments(N, pe)
     arithmetic = _MatrixArithmetic(data_type, multiplication_method, pe)
@@ -199,6 +222,18 @@ def qr_decomposition(
     r"""
     Generate a QR factorization :math:`A=QR` of a general square matrix.
 
+    The orthogonal or unitary factor :math:`Q` satisfies :math:`Q^H Q=I`.
+    Both methods apply transformations from the left to obtain the upper
+    triangular factor :math:`R=Q^H A`. A Householder reflector
+    :math:`H=I-\beta vv^H` eliminates the entries below a diagonal element
+    in one step. A Givens rotation eliminates one entry at a time:
+
+    .. math::
+
+        \begin{bmatrix} c & s \\ -\bar{s} & \bar{c} \end{bmatrix}
+        \begin{bmatrix} a \\ b \end{bmatrix}
+        = \begin{bmatrix} \sqrt{|a|^2+|b|^2} \\ 0 \end{bmatrix}.
+
     Parameters
     ----------
     N : int
@@ -210,32 +245,34 @@ def qr_decomposition(
         Default to Householder reflections unless ``pe="givens"`` is selected.
         Both methods use :class:`~b_asic.core_operations.Hypot` for column norms.
         Givens rotations use :class:`~b_asic.special_arithmetic_operations.SafeReciprocal`
-        to select the identity rotation when both entries are zero.
+        to select the identity rotation when :math:`a=b=0`.
     pe : {"addsub", "mads", "givens", None}, optional
         Select AddSub, multiply-add/subtract, or separate arithmetic operations.
         With ``"givens"``, use :class:`~b_asic.core_operations.GivensRotation`
         for the rotations and separate arithmetic elsewhere.
     mem : bool, default: False
         Use MemoryRead/MemoryWrite interfaces. Matrices use named memories
-        "A", "Q", and "R", each starting at zero. A and Q occupy N*N entries
-        in row-major order, address ``i*N+j``. R occupies N*(N+1)//2 entries
-        in packed upper-triangular row order, address
-        ``i*(2*N-i+1)//2+j-i`` for ``i <= j``.
+        ``"A"``, ``"Q"`` and ``"R"``, each starting at zero. Both :math:`A` and
+        :math:`Q` occupy :math:`N^2` entries in row-major order, with address
+        :math:`p=iN+j`. The :math:`N(N+1)/2` entries of :math:`R` use packed
+        upper-triangular row order, with address :math:`p=i(2N-i+1)/2+j-i`
+        for :math:`i \le j`.
     data_type : {"real", "complex", "split"}, default: "real"
         Real arithmetic, native complex arithmetic, or separate real/imaginary
-        arithmetic. Complex Q is unitary. Split interfaces interleave real and
-        imaginary parts of every entry, including diagonals of A, Q, and R.
-        Split memory addresses are twice the entry address and the next address.
+        arithmetic. Split interfaces interleave real and imaginary parts of
+        every entry, including the diagonals of :math:`A`, :math:`Q` and
+        :math:`R`. Split memory addresses are :math:`2p` and :math:`2p+1`.
     multiplication_method : {"four", "three", "threealt"}, default: "four"
         Split complex product implementation, matching the inverse generators.
 
     Returns
     -------
     SFG
-        N*N row-major inputs ``A[i,j]``; outputs are all N*N entries of Q in
-        row-major order followed by R's packed upper triangle. Outputs are
-        named ``Q[i,j]`` and ``R[i,j]``, with ``_real``/``_imag`` suffixes for
-        split arithmetic. Complex diagonal components are preserved.
+        :math:`N^2` row-major inputs ``A[i,j]``. Outputs are all :math:`N^2`
+        entries of :math:`Q` in row-major order followed by the packed
+        upper triangle of :math:`R`. Output names are ``Q[i,j]`` and ``R[i,j]``,
+        with ``_real``/``_imag`` suffixes for split arithmetic. Complex diagonal
+        components are preserved.
     """
     method = _validate_qr_arguments(N, method, pe)
     arithmetic = _MatrixArithmetic(data_type, multiplication_method, pe)
@@ -308,6 +345,17 @@ def eigenvalue_decomposition(
     r"""
     Generate a fixed-iteration eigendecomposition :math:`A \approx V D V^H`.
 
+    Each column :math:`v_j` of :math:`V` approximates an eigenvector of
+    :math:`A` with real eigenvalue :math:`\lambda_j=D_{jj}`:
+
+    .. math::
+
+        A v_j \approx \lambda_j v_j, \qquad
+        D = \operatorname{diag}(\lambda_0,\ldots,\lambda_{N-1}).
+
+    The graph unrolls a fixed number of sweeps or iterations rather than
+    testing for convergence.
+
     Parameters
     ----------
     N : int
@@ -315,44 +363,54 @@ def eigenvalue_decomposition(
     name : str, optional
         Graph name. Defaults to the method family and "eigenvalue decomposition".
     method : str, default: "jacobi_two_sided"
-        Use ``"jacobi_two_sided"`` for general symmetric/Hermitian inputs.
-        For positive-definite inputs, ``"jacobi_one_sided"`` recomputes
+        ``"jacobi_two_sided"`` applies rotations :math:`A \gets J^H A J` to
+        symmetric or Hermitian inputs, preserving eigenvalue signs.
+
+        For positive definite inputs, ``"jacobi_one_sided"`` recomputes
         column norms and ``"jacobi_one_sided_tracked"`` updates their squares
-        incrementally (Hestenes). Both return normalized final columns as V
-        and cannot recover eigenvalue signs for indefinite matrices.
-        ``"block_power"`` uses Cholesky QR and final Rayleigh quotients on
-        an already shifted positive-definite input.
-        ``"divide_and_conquer"`` uses Givens similarity transformations
-        followed by :func:`tridiagonal_eigenvalue_decomposition` and an
-        optional eigenvector back-transform. See :ref:`svd-evd-methods`.
+        incrementally (Hestenes). Both use the final column norms as
+        :math:`\lambda_j` and the normalized columns as :math:`v_j`. Norms
+        cannot recover eigenvalue signs for indefinite matrices.
+
+        ``"block_power"`` uses Cholesky QR to orthonormalize the columns of
+        :math:`BV` at each iteration, where :math:`B` is the shifted
+        positive definite input. See ``shift`` below.
+
+        ``"divide_and_conquer"`` reduces :math:`A` to :math:`T=Q^H A Q`
+        using Givens rotations, applies
+        :func:`tridiagonal_eigenvalue_decomposition` and optionally transforms
+        the eigenvectors back with :math:`Q`. See :ref:`svd-evd-methods`.
     ordering : {"lexicographic", "round_robin", "systolic"}, default: "lexicographic"
         Jacobi pivot order. Round-robin uses a fixed index and a rotating
         ring. Systolic uses alternating odd/even nearest-neighbor exchanges.
         Disjoint pairs in a round have independent rotation parameters.
         Non-Jacobi methods accept only the default.
     sweeps : int, default: 6
-        Positive number of unrolled sweeps over all p < q (Jacobi only).
+        Positive number of unrolled sweeps over all pairs
+        :math:`0 \le p < q < N` (Jacobi only).
     eps_safe : float, default: 1e-30
-        Positive finite absolute threshold. Pivots with magnitude strictly
-        below this value use the identity rotation. Choose a threshold
-        representable in the target arithmetic. For divide and conquer this
-        is the absolute deflation tolerance floor. Not used by block power.
+        Positive finite absolute threshold :math:`\varepsilon`. By default,
+        Jacobi uses the identity rotation for pivot magnitudes
+        :math:`r<\varepsilon`. Choose a threshold representable in the target
+        arithmetic. Divide and conquer uses :math:`\varepsilon` as a floor
+        on the deflation tolerance. Block power does not use it.
     iterations : int, default: 20
         Positive number of unrolled block-power iterations or rational
         corrections per secular root for divide and conquer.
     shift : float, default: 0.0
-        For block power, supply :math:`A + \mathrm{shift}\,I` and specify
-        the same shift here. It is subtracted from the Rayleigh quotients.
+        For block power, supply :math:`B=A+sI` and set ``shift`` to
+        :math:`s`. The graph subtracts the shift from each final Rayleigh
+        quotient: :math:`\lambda_j=v_j^H B v_j-s` for unit :math:`v_j`.
     values_only : bool, default: False
-        If True, output only the N real eigenvalues. No "V" memory is used
-        in this mode. With the default method and N=2, only the first
-        sweep is needed. Block power still needs its internal basis.
+        If ``True``, output only the :math:`N` real eigenvalues and omit
+        memory ``"V"``. With the default method and :math:`N=2`, only the
+        first sweep is needed. Block power still needs its internal basis.
     double_with_addition : bool, default: False
-        Double the guarded pivot magnitude using ``r + r`` instead of
-        constant multiplication by two. With ``pe="addsub"``, use AddSub.
+        Compute :math:`2r` as :math:`r+r` instead of multiplying the guarded
+        pivot magnitude :math:`r` by two. With ``pe="addsub"``, use AddSub.
     use_jacobi_parameters : bool, default: False
         Use :class:`~b_asic.special_arithmetic_operations.JacobiParameters`
-        for Jacobi pivots and 2-by-2 divide-and-conquer leaves.
+        for Jacobi pivots and :math:`2 \times 2` divide-and-conquer leaves.
         The fused operation handles doubling internally. The surrounding
         arithmetic still uses ``pe``.
     use_jacobi_pivot : bool, default: False
@@ -377,8 +435,9 @@ def eigenvalue_decomposition(
         :class:`~b_asic.core_operations.GivensRotation` for paired updates,
         including constant inputs and updates with only one required output.
     mem : bool, default: False
-        Use the unnamed input memory and separate "D" and "V" output
-        memories. Addresses start at zero in each memory.
+        Use the unnamed input memory and separate ``"D"`` and ``"V"`` output
+        memories. Store :math:`\lambda_j` at address :math:`j` and
+        :math:`V_{ij}` at row-major address :math:`iN+j` before splitting.
     data_type : {"real", "complex", "split"}, default: "real"
         Read the lower triangle in packed row order. Complex mode uses
         one signal per entry, split mode interleaves real and imaginary
@@ -390,10 +449,11 @@ def eigenvalue_decomposition(
     Returns
     -------
     SFG
-        N real eigenvalues ``D[i]`` in unsorted diagonal order, followed by
-        the optional eigenvector matrix ``V[i,j]`` in row-major order. Column j
-        corresponds to ``D[j]``. Only V is interleaved into ``_real`` and
-        ``_imag`` outputs in split mode, including its diagonal.
+        :math:`N` real eigenvalues ``D[i]`` in unsorted diagonal order,
+        followed by the optional eigenvector matrix ``V[i,j]`` in row-major
+        order. Column :math:`j` corresponds to ``D[j]``. Only :math:`V` is
+        interleaved into ``_real`` and ``_imag`` outputs in split mode,
+        including its diagonal.
     """
     _validate_decomposition_arguments(N, pe, allow_givens=method in _JACOBI_METHODS)
     if method not in (*_JACOBI_METHODS, "block_power", "divide_and_conquer"):
@@ -552,14 +612,36 @@ def tridiagonal_eigenvalue_decomposition(
     multiplication_method: Literal["four", "three", "threealt"] = "four",
 ) -> SFG:
     r"""
-    Generate a divide-and-conquer eigensolver for a symmetric tridiagonal matrix.
+    Generate a divide-and-conquer eigensolver for a tridiagonal matrix.
+
+    The real symmetric or complex Hermitian input :math:`T` has
+    :math:`T_{ij}=0` for :math:`|i-j|>1`. Its remaining entries are
+
+    .. math::
+
+        T_{ii}=d_i, \qquad T_{i+1,i}=\ell_i, \qquad
+        T_{i,i+1}=\overline{\ell_i}.
+
+    After removing any subdiagonal phases, the graph solves a real
+    symmetric problem. Each merge combines two smaller eigensystems
+    through a rank-one update :math:`\operatorname{diag}(\mu)+\rho zz^T`.
+    Here :math:`\mu_k` are the child eigenvalues, :math:`\rho` is the
+    magnitude of the coupling at the split, and :math:`z` is formed from
+    the boundary rows of the child eigenvector matrices. After deflation,
+    the remaining eigenvalues solve the secular equation over the set
+    :math:`\mathcal{I}` of active indices:
+
+    .. math::
+
+        1 + \rho \sum_{k \in \mathcal{I}}
+            \frac{z_k^2}{\mu_k-\lambda} = 0.
 
     Parameters
     ----------
     N : int
-        Positive matrix dimension. Inputs are the N diagonal entries
-        ``d[i]`` followed by the N-1 lower off-diagonal entries ``l[i]``
-        at positions (i+1, i). No dense reduction is performed.
+        Positive matrix dimension. Supply the :math:`N` diagonal entries
+        ``d[i]`` followed by the :math:`N-1` subdiagonal entries ``l[i]``
+        in increasing order of :math:`i`. No dense reduction is performed.
     name : str, optional
         Graph name, defaulting to "Tridiagonal eigenvalue decomposition".
     iterations : int, default: 20
@@ -571,21 +653,23 @@ def tridiagonal_eigenvalue_decomposition(
         Omit the final eigenvectors. Child boundary rows are still needed.
     use_jacobi_parameters : bool, default: False
         Use :class:`~b_asic.special_arithmetic_operations.JacobiParameters`
-        to solve the 2-by-2 leaves of the divide-and-conquer tree.
+        to solve the :math:`2 \times 2` leaves of the divide-and-conquer tree.
     use_jacobi_pivot : bool, default: False
         Use :class:`~b_asic.special_arithmetic_operations.JacobiPivot` with
-        zero threshold in 2-by-2 leaves. The merge tolerance is unchanged.
+        zero threshold in :math:`2 \times 2` leaves. The merge tolerance
+        is unchanged.
     use_jacobi_pivot_params : bool, default: False
         Use :class:`~b_asic.special_arithmetic_operations.JacobiPivotParams`
-        in 2-by-2 leaves instead of separate pivot and parameter operations.
+        in :math:`2 \times 2` leaves instead of separate pivot and parameter
+        operations.
     retain_small_pivots : bool, default: True
         Set the retention parameter of the optional pivot operations.
         The leaves only consume the magnitude, so results are unchanged.
     pe : {"addsub", "mads", None}, optional
         Select AddSub, multiply-add/subtract, or separate arithmetic operations.
     mem : bool, default: False
-        Read consecutive addresses in unnamed memory; write D and V in
-        separate memories starting at address zero.
+        Read consecutive addresses in unnamed memory; write :math:`D` and
+        :math:`V` in separate memories starting at address zero.
     data_type : {"real", "complex", "split"}, default: "real"
         Hermitian tridiagonals use native complex entries or interleaved
         real and imaginary parts in split mode. Imaginary diagonals are ignored.
@@ -595,8 +679,9 @@ def tridiagonal_eigenvalue_decomposition(
     Returns
     -------
     SFG
-        N unsorted real eigenvalues followed, unless ``values_only``, by
-        the row-major eigenvector matrix with corresponding vectors as columns.
+        :math:`N` unsorted real eigenvalues :math:`\lambda_j=D_{jj}` followed,
+        unless ``values_only=True``, by :math:`V` in row-major order. Column
+        :math:`v_j` of :math:`V` satisfies :math:`Tv_j\approx\lambda_j v_j`.
 
     Notes
     -----
@@ -649,7 +734,20 @@ def tridiagonalization(
     multiplication_method: Literal["four", "three", "threealt"] = "four",
 ) -> SFG:
     r"""
-    Reduce a symmetric or Hermitian matrix to tridiagonal form :math:`A = Q T Q^H`.
+    Reduce a symmetric or Hermitian matrix to tridiagonal form :math:`A=QTQ^H`.
+
+    The transformation satisfies :math:`Q^H Q=I` and preserves the
+    eigenvalues of :math:`A`. Only the diagonal and subdiagonal of
+    :math:`T=Q^H A Q` need to be stored:
+
+    .. math::
+
+        T_{ij}=\begin{cases}
+            d_i, & i=j, \\
+            \ell_j, & i=j+1, \\
+            \overline{\ell_i}, & j=i+1, \\
+            0, & |i-j|>1.
+        \end{cases}
 
     Parameters
     ----------
@@ -660,24 +758,28 @@ def tridiagonalization(
     method : {"householder", "givens"}, default: "householder"
         Use rank-two Householder updates or adjacent Givens rotations.
     form_q : bool, default: True
-        Append the orthogonal or unitary Q. If False, omit its arithmetic.
+        Append the orthogonal or unitary factor :math:`Q`. If ``False``,
+        omit the arithmetic for forming :math:`Q`.
     pe : {"addsub", "mads", None}, optional
         Select AddSub, multiply-add/subtract, or separate arithmetic operations.
     mem : bool, default: False
-        Read unnamed memory and write T and Q separately, starting at zero.
+        Read unnamed memory and write :math:`T` and :math:`Q` separately,
+        starting at zero.
     data_type : {"real", "complex", "split"}, default: "real"
         Complex mode uses native complex entries. Split mode interleaves
-        real and imaginary components. Both modes use real diagonals.
+        real and imaginary components. The diagonals of :math:`A` and :math:`T`
+        are real; :math:`\ell_i` and the entries of :math:`Q` may be complex.
     multiplication_method : {"four", "three", "threealt"}, default: "four"
         Complex product implementation for split arithmetic.
 
     Returns
     -------
     SFG
-        Diagonal ``d[i]`` followed by lower off-diagonal ``l[i]``, in the input
-        order of :func:`tridiagonal_eigenvalue_decomposition`. The subdiagonal
-        may be complex for Hermitian inputs. Optional Q follows in row-major
-        order. Multiply eigenvectors of T by Q to recover those of A.
+        The :math:`N` entries ``d[i]`` followed by the :math:`N-1` entries
+        ``l[i]``, in the input order of
+        :func:`tridiagonal_eigenvalue_decomposition`. Optional :math:`Q`
+        follows in row-major order. If :math:`Ty=\lambda y`, then
+        :math:`Qy` is an eigenvector of :math:`A` with eigenvalue :math:`\lambda`.
     """
     _validate_decomposition_arguments(N, pe)
     if method not in ("householder", "givens"):
@@ -732,7 +834,7 @@ def tridiagonalization(
 
 
 def _householder_tridiagonalize(matrix, Q, a):
-    """Apply H B H to the trailing Hermitian block B using a rank-two update."""
+    r"""Apply :math:`B \gets H B H` to the trailing block via a rank-two update."""
     n = len(matrix)
     reflectors = []
     for k in range(1, n - 1):
@@ -784,7 +886,7 @@ def _undo_givens(vectors, rotations, a):
 
 
 def _givens_tridiagonalize(matrix, a):
-    """Apply G A G^H to the packed trailing block and record G for recovery."""
+    r"""Apply :math:`A \gets G A G^H` and record :math:`G` for recovery."""
     n = len(matrix)
     rotations = []
     for k in range(n - 2):
@@ -1100,34 +1202,56 @@ def singular_value_decomposition(
     r"""
     Generate a fixed-sweep cyclic Jacobi SVD :math:`A \approx U \Sigma V^H`.
 
+    For an :math:`m \times n` matrix :math:`A`, the diagonal entries
+    :math:`\sigma_j=\Sigma_{jj}\ge 0` are the estimated singular values.
+    The corresponding columns :math:`u_j` and :math:`v_j` of :math:`U`
+    and :math:`V` satisfy
+
+    .. math::
+
+        A v_j \approx \sigma_j u_j, \qquad
+        A \approx \sum_{j=0}^{n-1} \sigma_j u_j v_j^H.
+
     Parameters
     ----------
     m, n : int
-        Positive row and column counts. Omit n for a square matrix.
-        Hestenes requires m >= n; two-sided Jacobi requires m == n.
+        Positive row and column counts. Omit ``n`` for a square matrix.
+        One-sided Jacobi requires :math:`m \ge n`; two-sided Jacobi requires
+        :math:`m=n`.
     name : str, optional
         Graph name. Defaults to "Jacobi singular value decomposition".
     method : str, default: "jacobi_one_sided"
-        ``"jacobi_one_sided"`` recomputes norms for each pair of columns.
+        One-sided Jacobi rotates pairs of columns of :math:`B=AV` to make
+        them orthogonal. For column :math:`b_j` of :math:`B`, the graph
+        estimates :math:`\sigma_j=\lVert b_j\rVert_2` and normalizes
+        :math:`u_j=b_j/\sigma_j` subject to ``eps_safe``.
+        ``"jacobi_one_sided"`` recomputes norms for each pair of columns;
         ``"jacobi_one_sided_tracked"`` updates their squares incrementally
-        (Hestenes). ``"jacobi_two_sided"`` diagonalizes each 2-by-2 block
-        from both sides. See :ref:`svd-evd-methods`.
+        (Hestenes).
+
+        ``"jacobi_two_sided"`` applies left and right rotations to diagonalize
+        each :math:`2 \times 2` pivot block of :math:`B=U^H A V`.
+        See :ref:`svd-evd-methods`.
     ordering : {"lexicographic", "round_robin", "systolic"}, default: "lexicographic"
         Jacobi pivot order. Round-robin uses a fixed index and a rotating
         ring. Systolic uses alternating odd/even nearest-neighbor exchanges.
         Disjoint pairs in a round have independent rotation parameters.
     sweeps : int, default: 6
-        Positive number of unrolled sweeps over all p < q.
-        For a two-sided 2-by-2 block, only the first sweep is needed.
+        Positive number of unrolled sweeps over all pairs
+        :math:`0 \le p < q < n`. For two-sided Jacobi with :math:`n=2`,
+        only the first sweep is needed.
     eps_safe : float, default: 1e-30
-        Positive finite absolute threshold for column inner products (one-sided
-        methods) or off-diagonal magnitudes (two-sided). One-sided methods
-        return zero U columns for singular values strictly below this guard.
+        Positive finite absolute threshold :math:`\varepsilon`. By default,
+        the graph skips a rotation if :math:`|b_q^H b_p|<\varepsilon`
+        (one-sided) or :math:`\max(|B_{pq}|,|B_{qp}|)<\varepsilon`
+        (two-sided). One-sided methods return :math:`u_j=0` when
+        :math:`\sigma_j<\varepsilon`.
     values_only : bool, default: False
-        Output only the n real singular values. Omit singular vector
-        accumulation, normalization, phase correction and memories U and V.
+        Output only the :math:`n` real singular values. Omit singular vector
+        accumulation, normalization, phase correction and memories ``"U"``
+        and ``"V"``.
     double_with_addition : bool, default: False
-        Double Gram pivot magnitudes by addition rather than multiplication.
+        Compute :math:`2r` as :math:`r+r` for Gram pivot magnitude :math:`r`.
     use_jacobi_parameters : bool, default: False
         Use :class:`~b_asic.special_arithmetic_operations.JacobiParameters`
         for Jacobi pivots, including both half angles in real two-sided SVD.
@@ -1155,25 +1279,32 @@ def singular_value_decomposition(
         for paired updates, including constant inputs and updates with only
         one required output.
     mem : bool, default: False
-        Use separate memories "A", "sigma", "U" and "V" starting at zero.
+        Use separate memories ``"A"``, ``"sigma"``, ``"U"`` and ``"V"`` starting
+        at zero. Store :math:`\sigma_j` at address :math:`j` and matrix entries
+        at row-major address :math:`i\,n+j` before splitting.
     data_type : {"real", "complex", "split"}, default: "real"
         Use real signals, native complex signals, or interleaved real and
-        imaginary signals for A, U and V. Singular values are always real.
-        Split entries occupy consecutive addresses, including on the diagonal.
+        imaginary signals for :math:`A`, :math:`U` and :math:`V`. Singular
+        values are always real. Split entries occupy consecutive addresses,
+        including on the diagonal.
     multiplication_method : {"four", "three", "threealt"}, default: "four"
         Split complex product implementation.
 
     Returns
     -------
     SFG
-        Row-major inputs A (m by n). Outputs are n real unsorted ``sigma[j]``,
-        optionally followed by U (m by n) and V (n by n) in row-major order.
-        Column j corresponds to ``sigma[j]``. V is not conjugate-transposed.
+        Row-major inputs for :math:`A` of size :math:`m \times n`. Outputs
+        are :math:`n` real unsorted values ``sigma[j]``, optionally followed
+        by :math:`U` of size :math:`m \times n` and :math:`V` of size
+        :math:`n \times n`, both in row-major order. Column :math:`j` of
+        each factor corresponds to ``sigma[j]``. The graph returns :math:`V`,
+        not :math:`V^H`.
 
     Notes
     -----
     Tracked norms can lose relative accuracy near rank deficiency. Use
-    "jacobi_one_sided" to compute the final norms directly with hypot.
+    ``"jacobi_one_sided"`` to compute the final norms directly with
+    :class:`~b_asic.core_operations.Hypot`.
     """
     if isinstance(m, bool) or not isinstance(m, int) or m < 1:
         raise ValueError("m must be a positive integer")
@@ -1274,7 +1405,7 @@ def singular_value_decomposition(
 
 
 def _jacobi_rounds(n, ordering):
-    """Yield disjoint pivot pairs in logical column indices, always p < q."""
+    """Yield disjoint pivot pairs in logical column indices with :math:`p < q`."""
     if ordering == "lexicographic":
         for p in range(n - 1):
             for q in range(p + 1, n):
@@ -1460,7 +1591,7 @@ def _column_norm(arithmetic, leading, tail):
 
 
 def _svd_normalize(U, norms, threshold, a, *, values_only):
-    """Extract column lengths only after the last sweep and scale U in place."""
+    """Extract final column lengths and scale :math:`U` in place."""
     sigma = []
     for j in range(len(U[0])):
         if norms is None:
@@ -1489,7 +1620,12 @@ def _jacobi_ratio(numerator, denominator, real, kernel):
 
 
 def _svd_half_angle(num, den, active, real, kernel):
-    """Return cosine and sine of half atan(num / den), including the 0/0 case."""
+    r"""
+    Return the cosine and sine of the half angle :math:`\tfrac12\arctan(x/y)`.
+
+    Here :math:`x` and :math:`y` are ``num`` and ``den``. A zero pair
+    gives the identity rotation.
+    """
     if kernel.use_jacobi_pivot_params:
         # The block test already gated both angles. Pass the signed half
         # numerator so the operation can apply its sign to the sine.
@@ -1513,7 +1649,12 @@ def _svd_half_angle(num, den, active, real, kernel):
 
 
 def _svd_real_rotations(x, y, z, w, active, real, kernel):
-    """Find L and R for L.T @ [[x, y], [z, w]] @ R with identical J conventions."""
+    r"""
+    Find rotations :math:`L,R` that diagonalize a real pivot block.
+
+    The transformed block is :math:`L^T B R`, with
+    :math:`B=\begin{bmatrix} x & y \\ z & w \end{bmatrix}`.
+    """
     cm, sm = _svd_half_angle(
         _qr_addsub(real, z, y, False), _qr_addsub(real, x, w), active, real, kernel
     )
@@ -1568,7 +1709,7 @@ def _svd_complex_left(x, y, z, w, active, a, real):
 
 
 def _two_sided_step(matrix, U, V, p, q, threshold, a, real, keep_p, keep_q, kernel):
-    """Diagonalize a local block, applying the same left/right factors to U/V."""
+    """Diagonalize a block and update :math:`U` and :math:`V` accordingly."""
     x, y = matrix[p][p], matrix[p][q]
     z, w = matrix[q][p], matrix[q][q]
     if kernel.use_jacobi_pivot:
@@ -1637,7 +1778,7 @@ def _two_sided_step(matrix, U, V, p, q, threshold, a, real, keep_p, keep_q, kern
 
 
 def _svd_diagonal(matrix, U, a):
-    """Move the phase of each diagonal entry into U, preserving zero columns."""
+    """Move diagonal phases into :math:`U`, preserving zero columns."""
     sigma = []
     for j, row in enumerate(matrix):
         value = row[j]
@@ -1721,7 +1862,7 @@ def _jacobi_parameters(
     need_shift=True,
     keep_pivot=False,
 ):
-    """Return c, signed sine, shift, phase divisor and retained pivot."""
+    """Return :math:`c`, signed sine, shift, phase divisor and retained pivot."""
     complex_pivot = a.has_imaginary(pivot)
     need_phase = complex_pivot and need_rotation
     if kernel.use_jacobi_pivot_params:
@@ -1841,7 +1982,7 @@ def _jacobi_rotation(pivot, c, s_mag, safe_r, a, kernel):
 
 
 def _jacobi_update(a, cosine, x, sine, y, add=True, *, conjugate=False):
-    """Build c*x +/- s*y, omitting products with structural zeros."""
+    r"""Form :math:`cx \pm sy` or :math:`cx \pm s\bar y`, skipping zeros."""
     result = None if x is None else _qr_mac(a, None, cosine, x)
     if y is None:
         return result
@@ -1884,7 +2025,12 @@ def _jacobi_rotate_pair(
 
 
 def _jacobi_rotate_columns(rows, p, q, rotation, a, *, keep_p=True, keep_q=True):
-    """Right multiply by [[c, upper], [-lower, conj(c)]]."""
+    r"""
+    Right-multiply the selected columns by a Jacobi rotation.
+
+    For upper and lower sine coefficients :math:`u` and :math:`\ell`, the
+    rotation is :math:`\begin{bmatrix} c & u \\ -\ell & \bar c \end{bmatrix}`.
+    """
     cosine, cosine_conj, lower, upper = rotation
     # With an implicit identity, an untouched row contributes the rotation
     # coefficients directly. Givens PEs always receive explicit signals.
@@ -1919,7 +2065,7 @@ def _jacobi_step(
     keep_q,
     kernel,
 ):
-    """Apply one plane rotation, storing only the lower triangle of A."""
+    """Apply a plane rotation, storing only the lower triangle of :math:`A`."""
     # The stored pivot is A[q,p], so its phase gives the lower sine.
     pivot = matrix[q][p]
     delta = _qr_addsub(real, diagonal[q], diagonal[p], False)
@@ -2196,7 +2342,12 @@ def _qr_reciprocal(arithmetic, value):
 
 
 def _qr_rotate(arithmetic, x, y, c, s):
-    """Apply [[c, s], [-conj(s), conj(c)]] to a pair of rows."""
+    r"""
+    Apply a Givens rotation to two rows.
+
+    The rotation matrix is
+    :math:`\begin{bmatrix} c & s \\ -\bar s & \bar c \end{bmatrix}`.
+    """
     # Preserve structural zeros before lowering to any PE, so later rotations
     # can skip the same pair without first propagating constants through it.
     if arithmetic.is_zero(x) and arithmetic.is_zero(y):
@@ -2273,13 +2424,18 @@ def _givens_coefficients(arithmetic, a, b, *, nonzero=False):
 
 
 def _qr_decomposition(matrix, arithmetic, method):
-    """Return R and Q conjugate transpose, applying every unitary update to both."""
+    """Return :math:`R` and :math:`Q^H` after applying the same unitary updates."""
     R, QH, _, _ = _qr_factorization(matrix, arithmetic, method)
     return R, QH
 
 
 def _householder_reflector(column, arithmetic):
-    """Return alpha, v, beta for H = I - beta v v^H with H x = alpha e_1."""
+    r"""
+    Return :math:`\alpha,v,\beta` for the reflector :math:`H=I-\beta vv^H`.
+
+    For the input column :math:`x`, :math:`Hx=\alpha e_0`, where
+    :math:`e_0` is the first coordinate vector.
+    """
     leading = _magnitude(column[0], arithmetic)
     magnitude = arithmetic.from_components(
         _column_norm(arithmetic, leading, column[1:])
@@ -2327,7 +2483,7 @@ def _apply_reflector(target, k, columns, vector, beta, arithmetic):
 
 
 def _qr_factorization(matrix, arithmetic, method, *, form_q=True, for_inverse=False):
-    """Return R, optional Q conjugate transpose, implicit Q parameters and pivot inverses."""
+    """Return :math:`R`, optional :math:`Q^H`, transformations and pivot inverses."""
     N = len(matrix)
     R = [row.copy() for row in matrix]
     QH = (
