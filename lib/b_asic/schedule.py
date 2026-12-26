@@ -78,7 +78,7 @@ def _y_locations_default() -> None:
 
 class Schedule:
     """
-    Schedule of an SFG with scheduled Operations.
+    Assign start times to the operations in an SFG.
 
     Parameters
     ----------
@@ -86,7 +86,8 @@ class Schedule:
         The signal flow graph to schedule. Probes and computations used only by
         probes are removed from an internal copy before scheduling.
     scheduler : :class:`~b_asic.scheduler.Scheduler`, optional
-        The automatic scheduler to be used.
+        The scheduler to use. If omitted, use the supplied start times and
+        laps, or schedule as soon as possible if neither is supplied.
     schedule_time : int, optional
         The schedule time. With ``minimize_schedule_time=True`` on a CP or ILP
         scheduler, this is an upper bound instead. If omitted, the scheduler
@@ -94,11 +95,10 @@ class Schedule:
     cyclic : bool, default: False
         If the schedule is cyclic.
     start_times : dict, optional
-        Dictionary with GraphIDs as keys and start times as values.
-        Used when *algorithm* is 'provided'.
+        Start times keyed by operation ID. Supply together with *laps* and
+        omit *scheduler* to use an existing schedule.
     laps : dict, optional
-        Dictionary with GraphIDs as keys and laps as values.
-        Used when *algorithm* is 'provided'.
+        Lap counts keyed by signal ID for the supplied *start_times*.
     """
 
     _sfg: SFG
@@ -293,7 +293,7 @@ class Schedule:
 
     def start_time_of_operation(self, graph_id: GraphID) -> int:
         """
-        Return the start time of the operation with the specified by *graph_id*.
+        Return the start time of the specified operation.
 
         Parameters
         ----------
@@ -652,7 +652,7 @@ class Schedule:
 
     def swap_io_of_operation(self, operation_id: GraphID) -> None:
         """
-        Swap the inputs (and outputs) of operation.
+        Swap the specified operation's inputs and, where applicable, outputs.
 
         Parameters
         ----------
@@ -684,27 +684,27 @@ class Schedule:
     @property
     def laps(self) -> dict[GraphID, int]:
         """
-        The number of laps for the start times of the operations in the schedule.
+        Lap counts keyed by signal ID.
         """
         return self._laps
 
     @property
     def schedule_time(self) -> int:
         """
-        The schedule time of the current schedule.
+        The schedule duration, or the iteration period for a cyclic schedule.
         """
         return self._schedule_time
 
     @property
     def cyclic(self) -> bool:
         """
-        If the current schedule is cyclic.
+        Whether the schedule is cyclic.
         """
         return self._cyclic
 
     def edit(self, inplace=False) -> "Schedule":
         """
-        Edit schedule in GUI and return new schedule.
+        Open the graphical editor and return the edited schedule.
 
         Parameters
         ----------
@@ -891,7 +891,7 @@ class Schedule:
         self, graph_id: GraphID, new_y: int, insert: bool = False
     ) -> None:
         """
-        Move operation in y-direction and remove any empty rows.
+        Move an operation to another row and remove empty rows.
 
         Parameters
         ----------
@@ -917,7 +917,7 @@ class Schedule:
 
     def get_y_location(self, graph_id: GraphID) -> int:
         """
-        Get the y-location of the Operation with GraphID *graph_id*.
+        Return the display row of the specified operation.
 
         Parameters
         ----------
@@ -933,7 +933,7 @@ class Schedule:
 
     def set_y_location(self, graph_id: GraphID, y_location: int) -> None:
         """
-        Set the y-location of the Operation with GraphID *graph_id* to *y_location*.
+        Set the display row of the specified operation.
 
         Parameters
         ----------
@@ -1018,7 +1018,7 @@ class Schedule:
 
     def move_operation(self, graph_id: GraphID, time: int) -> "Schedule":
         """
-        Move an operation in the schedule.
+        Shift an operation's start time within its available slack.
 
         Parameters
         ----------
@@ -1319,7 +1319,7 @@ class Schedule:
             delay_list = self._sfg.find_by_type(Delay)
 
     def remove_delays(self) -> None:
-        """Remove delay elements and update laps. Used after scheduling algorithm."""
+        """Remove delay elements and update the affected signals' lap counts."""
         delay_list = self._sfg.find_by_type(Delay)
         while delay_list:
             delay_op = cast(Delay, delay_list[0])
@@ -1385,7 +1385,7 @@ class Schedule:
 
     def get_memory_variables(self) -> ProcessCollection:
         """
-        Return a ProcessCollection containing all memory variables.
+        Return the memory variables derived from scheduled signal transfers.
 
         Returns
         -------
@@ -1400,7 +1400,7 @@ class Schedule:
 
     def get_operations(self) -> ProcessCollection:
         """
-        Return a ProcessCollection containing all operations.
+        Return the scheduled operations as a collection of operator processes.
 
         Returns
         -------
@@ -1421,12 +1421,12 @@ class Schedule:
         )
 
     def get_used_type_names(self) -> list[TypeName]:
-        """Get a list of all TypeNames used in the Schedule."""
+        """List the distinct operation type names in the schedule."""
         return self._sfg.get_used_type_names()
 
     def get_io_latency(self) -> dict[GraphID, dict[GraphID, int]]:
         """
-        Return the latency between each Input/Output pair.
+        Return the latency from each input to each output.
 
         The latency is the minimum number of :class:`~b_asic.special_operations.Delay`
         elements on any path from a :class:`~b_asic.special_operations.Input`
@@ -1484,7 +1484,7 @@ class Schedule:
 
     def sort_y_locations_on_start_times(self, *, pack_rows: bool = False) -> None:
         """
-        Sort the y-locations of the schedule based on start times of the operations.
+        Order display rows by operation start time.
 
         Inputs, constants, dontcares, outputs, probes, and sinks are placed next
         to the operations they are connected to.
@@ -1998,7 +1998,7 @@ class Schedule:
         )
 
     def reset_y_locations(self) -> None:
-        """Reset all the y-locations in the schedule to None."""
+        """Clear all display row assignments."""
         self._y_locations = defaultdict(_y_locations_default)
 
     def plot(self, ax: Axes, operation_gap: float = OPERATION_GAP) -> None:

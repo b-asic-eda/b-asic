@@ -1,7 +1,8 @@
 Scheduling
 ==========
 
-Modules for scheduling operations in an SFG.
+Use :class:`~b_asic.schedule.Schedule` to schedule the operations in an SFG,
+inspect timing and slack, and adjust operation start times.
 
 Scheduling with a PE budget
 ---------------------------
