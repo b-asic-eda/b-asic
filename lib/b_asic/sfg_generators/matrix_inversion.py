@@ -1206,6 +1206,10 @@ def qr_matrix_inverse(
     using the selected mode. The matrix must be nonsingular; positive definiteness is
     unnecessary. Column norms use :class:`~b_asic.core_operations.Hypot` to
     avoid overflow and underflow from squaring the entries.
+    Givens rotations use :class:`~b_asic.special_arithmetic_operations.SafeReciprocal`
+    to guard intermediate zero norms. The final rotation in each
+    column uses the nonzero diagonal pivot of :math:`R` and shares its reciprocal
+    with the triangular solve or inversion.
 
     Parameters
     ----------
@@ -1285,14 +1289,13 @@ def qr_matrix_inverse(
 def _qr_inverse(matrix, arithmetic, method, mode, *, lower_only=True):
     """Invert matrix sources, optionally retaining the full inverse."""
     N = len(matrix)
-    R, QH, transformations = _qr_factorization(
-        matrix, arithmetic, method, form_q=mode in ("eqs", "mult")
+    R, QH, transformations, pivot_inverses = _qr_factorization(
+        matrix, arithmetic, method, form_q=mode in ("eqs", "mult"), for_inverse=True
     )
-    pivot_inverses = []
-    for i in range(N):
+    # Givens supplies all but the last pivot inverse; Householder supplies none.
+    for i in range(len(pivot_inverses), N):
         pivot = R[i][i]
-        if arithmetic.data_type == "real" or (method == "givens" and i < N - 1):
-            # Eliminated Givens pivots are real column lengths.
+        if arithmetic.data_type == "real":
             inverse_pivot = arithmetic.reciprocal(pivot, real_valued=True)
         else:
             # Evaluate (conj(z) / |z|) / |z| without squaring either scale.

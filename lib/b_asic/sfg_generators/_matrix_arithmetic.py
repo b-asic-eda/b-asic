@@ -44,6 +44,7 @@ class _Expression:
     """Emit a real expression once, and only if an output needs it."""
 
     build: Callable[[], SignalSourceProvider]
+    is_zero: bool = False
 
     @cached_property
     def source(self) -> SignalSourceProvider:
@@ -289,7 +290,18 @@ class _MatrixArithmetic:
         """Build a real constant in the selected arithmetic representation."""
         if self.data_type != "split":
             return Constant(value)
-        return _SplitValue(self, _Expression(lambda: Constant(value)))
+        return _SplitValue(
+            self, _Expression(lambda: Constant(value), is_zero=value == 0)
+        )
+
+    @staticmethod
+    def is_zero(value) -> bool:
+        """Recognize literal zeros without materializing lazy split arithmetic."""
+        if isinstance(value, _SplitValue):
+            return value.re.is_zero and (value.im is None or value.im.is_zero)
+        if isinstance(value, OutputPort):
+            value = value.operation
+        return isinstance(value, Constant) and value.value == 0
 
     def real_part(self, value):
         """Extract a real signal, including for native complex expressions."""
@@ -325,8 +337,10 @@ class _MatrixArithmetic:
             return RealToComplex(real, imag) if imag is not None else real
         return _SplitValue(
             self,
-            _Expression(lambda: real),
-            None if imag is None else _Expression(lambda: imag),
+            _Expression(lambda: real, is_zero=self.is_zero(real)),
+            None
+            if imag is None
+            else _Expression(lambda: imag, is_zero=self.is_zero(imag)),
         )
 
     def copy_sign(self, magnitude, sign):

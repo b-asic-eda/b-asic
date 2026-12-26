@@ -18,6 +18,7 @@ from b_asic import (
     ConditionalNegation,
     Constant,
     CopySign,
+    Equal,
     FastSimulation,
     GreaterThan,
     Input,
@@ -33,12 +34,62 @@ from b_asic import (
     Output,
     ProcessCollection,
     ProcessingElement,
+    Reciprocal,
+    ReplaceZeroWithIndicator,
+    SafeReciprocal,
     Select,
     SignalType,
     Simulation,
     Subtraction,
 )
 from b_asic.data_type import DataType
+
+
+@pytest.mark.parametrize("kind", [ReplaceZeroWithIndicator, SafeReciprocal])
+@pytest.mark.parametrize("real_valued", [None, True])
+def test_zero_guard(kind, real_valued):
+    source = Input()
+    op = kind(source, real_valued=real_valued, latency=3, latency_offsets={"out1": 1})
+    assert (op.input_count, op.output_count) == (1, 2)
+    assert not op.is_linear
+    copied = op.copy()
+    assert copied.real_valued is real_valued
+    assert [port.latency_offset for port in copied.outputs] == [3, 1]
+    graph = SFG(source, [Output(port) for port in op.outputs])
+    expanded = graph.expand(kind)
+    if kind is SafeReciprocal:
+        assert len(expanded.find_by_type(Reciprocal)) == 1
+        assert len(expanded.find_by_type(ReplaceZeroWithIndicator)) == 1
+        expanded = expanded.expand(ReplaceZeroWithIndicator)
+    assert len(expanded.find_by_type(Equal)) == 1
+    assert not expanded.find_by_type(Subtraction)
+    for sample in (0, -0.0, 1e-300, -2, 1j, 3 + 4j, math.inf):
+        x = sample.real if real_valued else sample
+        safe = 1 if x == 0 else x
+        expected = [1 / safe if kind is SafeReciprocal else safe, int(x == 0)]
+        assert graph.evaluate(sample) == expected
+        assert expanded.evaluate(sample) == expected
+    for g in (graph, expanded):
+        result, indicator = g.evaluate(math.nan)
+        assert math.isnan(result)
+        assert indicator == 0
+    converted = graph.complex_to_real()
+    for x in (0j, 2j, 3 - 4j):
+        result, indicator = graph.evaluate(x)
+        assert converted.evaluate(x.real, x.imag) == pytest.approx(
+            [result.real, result.imag, indicator, 0]
+        )
+
+
+@pytest.mark.parametrize("kind", [ReplaceZeroWithIndicator, SafeReciprocal])
+@pytest.mark.parametrize("simulator", [Simulation, FastSimulation])
+def test_zero_guard_fixed_point(kind, simulator):
+    source = Input()
+    op = kind(source, real_valued=True)
+    graph = SFG(source, [Output(port) for port in op.outputs])
+    sim = simulator(graph, [[0, -2]], data_type=DataType(wl=(4, 8)))
+    assert sim.step() == [1, 1]
+    assert sim.step() == ([-0.5, 0] if kind is SafeReciprocal else [-2, 0])
 
 
 def test_conditional_negation():

@@ -5,14 +5,14 @@ import math
 import apytypes as apy
 import pytest
 
-from b_asic import ReplaceZero, ops
+from b_asic import ReplaceZero, ReplaceZeroWithIndicator, SafeReciprocal, ops
 from b_asic.core_operations import CopySign
 from b_asic.data_type import DataType
 from b_asic.save_load_structure import sfg_to_python
 from b_asic.sfg import SFG
 from b_asic.sfg_generators import qr_decomposition, qr_matrix_inverse
 from b_asic.sfg_generators._matrix_arithmetic import _MatrixArithmetic
-from b_asic.sfg_generators.matrix_decomposition import _qr_safe_norm
+from b_asic.sfg_generators.matrix_decomposition import _safe_norm_reciprocal
 from b_asic.special_operations import Input, Output
 
 
@@ -88,6 +88,8 @@ def test_complex_conversion(real_valued):
         [source], [Output(ReplaceZero(replacement, source, real_valued=real_valued))]
     )
     converted = graph.complex_to_real()
+    if not real_valued:
+        assert len(converted.find_by_type(ReplaceZeroWithIndicator)) == 2
     for value in (0j, 1j, 2, 2 - 3j, 1e-300 + 0j, float("inf") + 0j):
         expected = graph.evaluate_outputs([value])[0]
         assert converted.evaluate_outputs([value.real, value.imag]) == pytest.approx(
@@ -109,23 +111,23 @@ def test_complex_conversion_preserves_nan_components(parts):
 
 @pytest.mark.parametrize("data_type", ["real", "complex", "split"])
 @pytest.mark.parametrize("pe", [None, "addsub", "mads"])
-def test_qr_norm_guard_uses_replace_zero(data_type, pe):
+def test_qr_norm_guard_uses_safe_reciprocal(data_type, pe):
     arithmetic = _MatrixArithmetic(data_type, "four", pe)
     norm = arithmetic.input(0, 0, False)
     norm = arithmetic.real_part(norm)
-    safe, is_zero = _qr_safe_norm(arithmetic, norm)
+    inverse, is_zero = _safe_norm_reciprocal(arithmetic, arithmetic.real_signal(norm))
     graph = arithmetic.graph(
         [
-            arithmetic.output(0, 0, safe, False),
+            arithmetic.output(0, 0, inverse, False),
             arithmetic.output(0, 0, is_zero, False),
         ],
         "guard",
     )
-    assert len(graph.find_by_type(ReplaceZero)) == 1
+    assert len(graph.find_by_type(SafeReciprocal)) == 1
     assert not graph.find_by_type(CopySign)
     for value in (0, 1e-300, 0.5, 5):
         inputs = [value, 0] if data_type == "split" else [value]
-        expected = [1 if value == 0 else value, int(value == 0)]
+        expected = [1 if value == 0 else 1 / value, int(value == 0)]
         if data_type == "split":
             expected = [expected[0], 0, expected[1], 0]
         assert graph.evaluate_outputs(inputs) == expected
@@ -133,8 +135,13 @@ def test_qr_norm_guard_uses_replace_zero(data_type, pe):
 
 @pytest.mark.parametrize("method", ["householder", "givens"])
 @pytest.mark.parametrize("generator", [qr_matrix_inverse, qr_decomposition])
-def test_qr_graph_uses_comparison_primitive(generator, method):
-    graph = generator(3, method=method)
-    assert graph.find_by_type(ReplaceZero)
+@pytest.mark.parametrize("data_type", ["real", "complex", "split"])
+def test_qr_graph_uses_norm_guards(generator, method, data_type):
+    graph = generator(3, method=method, data_type=data_type)
+    assert bool(graph.find_by_type(ReplaceZero)) == (method == "householder")
+    guards = graph.find_by_type(SafeReciprocal)
+    assert bool(guards) == (method == "givens" or data_type != "real")
+    assert all(guard.real_valued for guard in guards)
     # CopySign remains only for the actual Householder sign choice.
-    assert len(graph.find_by_type(CopySign)) == (2 if method == "householder" else 0)
+    real_householder = method == "householder" and data_type == "real"
+    assert len(graph.find_by_type(CopySign)) == (2 if real_householder else 0)
