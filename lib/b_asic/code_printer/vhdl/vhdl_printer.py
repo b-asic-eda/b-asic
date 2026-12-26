@@ -16,6 +16,7 @@ from b_asic.code_printer.util import bin_str
 from b_asic.code_printer.vhdl import (
     common,
     control,
+    givens,
     memory_storage,
     processing_element,
     register_storage,
@@ -36,7 +37,9 @@ from b_asic.core_operations import (
     MADS,
     Addition,
     AddSub,
+    ConstantGivensRotation,
     ConstantMultiplication,
+    GivensRotation,
     Multiplication,
     Subtraction,
 )
@@ -1129,18 +1132,19 @@ class VhdlPrinter(Printer):
                 return (0, 0)
             # Default to latency-based register insertion
             latency = pe._latency
-            if (
-                pe.operation_type in (Multiplication, MAD, MADS)
-                and self.is_complex
-                and (
-                    pe.operation_type is Multiplication
-                    or self._dt.num_repr == NumRepresentation.FIXED_POINT
-                )
-                and any(
-                    max(p.operation.input_latency_offsets)
-                    == p.operation.output_latency_offsets[0]
-                    for p in pe.processes
-                )
+            fixed = self._dt.num_repr == NumRepresentation.FIXED_POINT
+            complex_product_pe = self.is_complex and (
+                pe.operation_type is Multiplication
+                or (fixed and pe.operation_type in (MAD, MADS))
+            )
+            rotation_pe = fixed and pe.operation_type in (
+                GivensRotation,
+                ConstantGivensRotation,
+            )
+            if (complex_product_pe or rotation_pe) and any(
+                max(p.operation.input_latency_offsets)
+                == p.operation.output_latency_offsets[0]
+                for p in pe.processes
             ):
                 # The last operand arrives on the output cycle itself.
                 return latency, 0
@@ -1221,6 +1225,11 @@ class VhdlPrinter(Printer):
         n_in = split[0]
         operand_ports = {}
         if (
+            pe.operation_type is ConstantGivensRotation
+            and dt.num_repr == NumRepresentation.FIXED_POINT
+        ):
+            n_in = givens.multiplier_cycle(pe, n_in, dt.is_complex)
+        elif (
             pe.operation_type is SymmetricTwoportAdaptor
             and not dt.is_complex
             and dt.num_repr == NumRepresentation.FIXED_POINT
@@ -2346,6 +2355,38 @@ class VhdlPrinter(Printer):
             )
             common.write(code, 1, f"res_arith_0{part} <= {source};")
         return [self._dt.wl], (declarations.getvalue(), code.getvalue())
+
+    def _print_givens_rotation(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
+        declarations, code = io.StringIO(), io.StringIO()
+        pre = self._register_split[0] if self._register_split else 0
+        wl, used = givens.rotation(declarations, code, pe, self._dt, pre)
+        parts = ("_re", "_im") if self.is_complex else ("",)
+        for port in range(2):
+            # Cast the complete row once, retaining signed differences even
+            # for unsigned ports and numeric_std indices for fixed_pkg.
+            name = f"rotation_{port}"
+            decl, body = self._print_word_cast(
+                wl, self._dt.wl, name, "signed", **kwargs
+            )
+            declarations.write(decl)
+            code.write(body)
+            values = [
+                self._dt.scalar_from_bits(
+                    f"std_logic_vector(res_overflow_{name}{part})"
+                )
+                for part in parts
+            ]
+            self._write_value_result(declarations, code, values, port)
+        return [], self._use_generated_core(
+            GeneratedCore(declarations.getvalue(), code.getvalue(), used)
+        )
+
+    print_GivensRotation_fixed_point_real = _print_givens_rotation
+    print_GivensRotation_fixed_point_complex = _print_givens_rotation
+    print_ConstantGivensRotation_fixed_point_real = _print_givens_rotation
+    print_ConstantGivensRotation_fixed_point_complex = _print_givens_rotation
 
     def print_Multiplication_fixed_point_real(
         self, pe: "ProcessingElement", **kwargs

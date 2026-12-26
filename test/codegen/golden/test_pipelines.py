@@ -10,7 +10,9 @@ from b_asic.core_operations import (
     MADS,
     Addition,
     AddSub,
+    ConstantGivensRotation,
     ConstantMultiplication,
+    GivensRotation,
     Multiplication,
 )
 from b_asic.data_type import DataType, NumRepresentation
@@ -129,6 +131,36 @@ def test_complex_product_pipeline(tmp_path, assert_golden, operator, method, lat
         multiplication_method=method,
         fp_backend="amd" if floating else "",
         pipeline_pe_control=latency >= 4,
+    )
+
+
+@pytest.mark.parametrize(
+    ("format_name", "latency"), [("real", 0), ("real", 1), ("real", 4), ("complex", 3)]
+)
+def test_givens_pipeline(tmp_path, assert_golden, format_name, latency):
+    # The operator models cover latency two. Capture both sides of that cut.
+    check_pe(
+        tmp_path,
+        assert_golden,
+        f"pipelines/givens_rotation/{format_name}/latency{latency}",
+        VhdlPrinter(dt=FORMATS[format_name]),
+        make_pe([GivensRotation()], latency=latency),
+    )
+
+
+def test_shared_constant_givens_pipeline(tmp_path, assert_golden):
+    pe = make_pe(
+        [ConstantGivensRotation((1, 0)), ConstantGivensRotation((-0.5, 0.25))],
+        latency=4,
+        start_times=(0, 7),
+    )
+    check_pe(
+        tmp_path,
+        assert_golden,
+        "pipelines/constant_givens_rotation/shared/latency4",
+        VhdlPrinter(dt=FORMATS["real"]),
+        pe,
+        pipeline_pe_control=True,
     )
 
 
