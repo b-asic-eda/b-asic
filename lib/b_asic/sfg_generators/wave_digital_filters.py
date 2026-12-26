@@ -22,28 +22,42 @@ from b_asic.wdf_operations import SymmetricTwoportAdaptor
 def richards(
     coefficients: float | Sequence[float],
     name: str | None = None,
+    *,
     latency: int | None = None,
     latency_offsets: dict[str, int] | None = None,
     execution_time: int | None = None,
     adaptor_names: Sequence[str | None] | str | None = None,
 ) -> SFG:
-    """
+    r"""
     Generate a Richards structure using symmetric two-port adaptors.
 
-    Zero-valued adaptors are simplified using constant propagation.
+    For incoming waves :math:`u,v` and coefficient :math:`a`, the symmetric
+    two-port adaptor produces
+
+    .. math::
+
+        p=v+a(v-u),\qquad q=u+a(v-u).
+
+    With :math:`t=z^{-1}` and :math:`N` coefficients ordered from the
+    outermost adaptor inward, the nested sections satisfy
+
+    .. math::
+
+        H_N(t)=1,\qquad H_i(t)=\frac{tH_{i+1}(t)-a_i}
+                                          {1-a_i tH_{i+1}(t)},
+        \qquad i=N-1,\ldots,0.
+
+    The overall transfer function is :math:`H_0(t)`. For two coefficients
+    :math:`a,b` this gives
+    :math:`H_0(t)=(t^2+b(a-1)t-a)/(1+b(a-1)t-at^2)`.
 
     Parameters
     ----------
     coefficients : float or 1D-array
         Adaptor coefficients, from the outermost to the innermost adaptor.
         A scalar generates a first-order section.
-        For two coefficients ``[a, b]``, the denominator in powers of
-        ``z**-1`` is ``[1, b * (a - 1), -a]`` and the numerator is its
-        reverse. For one coefficient ``a``, the denominator is ``[1, -a]``.
-        Each additional coefficient nests another adaptor behind the previous
-        adaptor's delay, increasing the order by one.
-    name : :data:`~b_asic.types.Name`, optional
-        The name of the SFG. If None, "Richards structure".
+    name : str, optional
+        Graph name. Defaults to ``"Richards structure"``.
     latency : int, optional
         Latency of the symmetric two-port adaptors.
     latency_offsets : optional
@@ -59,7 +73,11 @@ def richards(
     Returns
     -------
     :class:`~b_asic.sfg.SFG`
-        Signal Flow Graph
+        One input ``x`` and one allpass output ``y``.
+
+    Notes
+    -----
+    Zero-valued adaptors are simplified using constant propagation.
     """
     np_coefficients = np.atleast_1d(np.squeeze(np.asarray(coefficients)))
     order = len(np_coefficients)
@@ -110,23 +128,31 @@ def richards(
 def wdf_allpass(
     coefficients: float | Sequence[float],
     name: str | None = None,
+    *,
     latency: int | None = None,
     latency_offsets: dict[str, int] | None = None,
     execution_time: int | None = None,
     adaptor_names: Sequence[str | None] | str | None = None,
 ) -> SFG:
-    """
+    r"""
     Generate a WDF allpass filter as a cascade of Richards structures.
 
-    An odd-order filter starts with a first-order section, followed by
-    second-order sections. Adaptors with zero coefficients are simplified.
+    Each section :math:`H_i` is a :func:`richards` allpass. For :math:`N`
+    coefficients, the cascade has :math:`S=\lceil N/2\rceil` sections and
+
+    .. math::
+
+        H(z)=\prod_{i=0}^{S-1} H_i(z).
+
+    For odd :math:`N`, the first section is first order. All remaining
+    coefficients are paired into second-order sections.
 
     Parameters
     ----------
     coefficients : float or 1D-array
         Adaptor coefficients, grouped into consecutive sections.
     name : str, optional
-        Name of the SFG. Defaults to ``"WDF allpass section"``.
+        Graph name. Defaults to ``"WDF allpass section"``.
     latency : int, optional
         Latency of the symmetric two-port adaptors.
     latency_offsets : dict, optional
@@ -140,7 +166,11 @@ def wdf_allpass(
     Returns
     -------
     :class:`~b_asic.sfg.SFG`
-        Flat signal flow graph of the allpass filter.
+        Flat graph with one input ``x`` and one allpass output ``y``.
+
+    Notes
+    -----
+    Adaptors with zero coefficients are simplified.
 
     See Also
     --------
@@ -195,20 +225,32 @@ def wdf_allpass(
 def lattice_wdf(
     coefficients: Sequence[float],
     name: str | None = None,
+    *,
     only_adaptors: bool = False,
     adaptor_names: Sequence[str | None] | str | None = None,
 ) -> SFG:
-    """
+    r"""
     Generate a signal flow graph of a lattice wave digital filter.
+
+    The graph averages the outputs of two :func:`wdf_allpass` branches:
+
+    .. math::
+
+        H(z)=\tfrac12\left(H_A(z)+H_B(z)\right).
+
+    For odd order, branch :math:`A` starts with a first-order section and
+    the remaining coefficient pairs alternate between :math:`B` and :math:`A`.
+    For even order, pairs alternate starting with :math:`A`. An empty branch
+    has unit transfer function.
 
     Parameters
     ----------
     coefficients : 1D-array
         Adaptor coefficients, interleaved between the two allpass branches.
     name : str, optional
-        Name of the SFG. Defaults to ``"Lattice WDF"``.
+        Graph name. Defaults to ``"Lattice WDF"``.
     only_adaptors : bool, optional
-        If True, use an adaptor for the final addition and scaling.
+        Use a symmetric adaptor with coefficient :math:`-1/2` for the final average.
     adaptor_names : sequence of str or None, or str, optional
         Names for each adaptor, parallel to ``coefficients``, or a string prefix
         used to generate names as ``f"{adaptor_names}{idx}"`` based on
@@ -218,7 +260,7 @@ def lattice_wdf(
     Returns
     -------
     :class:`~b_asic.sfg.SFG`
-        Signal flow graph of the lattice WDF.
+        One input ``x`` and one filtered output ``y``.
     """
     if not len(coefficients):
         raise ValueError("coefficients cannot be empty")
@@ -286,6 +328,9 @@ def lattice_wdf(
         )
 
     sfg = SFG(
-        [input_op], [output], name=Name(name or "Lattice WDF"), _take_ownership=True
+        [input_op],
+        [output],
+        name=Name("Lattice WDF" if name is None else name),
+        _take_ownership=True,
     )
     return sfg.flatten()

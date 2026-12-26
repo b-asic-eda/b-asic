@@ -181,7 +181,8 @@ def test_real_matrix_conversion_ignores_all_imaginary_inputs(generator, mode, me
     ],
 )
 def test_matrix_inverse_rejects_unknown_arithmetic(generator, mode, argument, value):
-    with pytest.raises(ValueError, match=argument):
+    error = ValueError if isinstance(value, str) else TypeError
+    with pytest.raises(error, match=argument):
         generator(2, mode=mode, **{argument: value})
 
 

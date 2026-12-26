@@ -1,6 +1,9 @@
+import inspect
+
 import numpy as np
 import pytest
 
+from b_asic import sfg_generators
 from b_asic.core_operations import (
     MADS,
     Addition,
@@ -38,6 +41,96 @@ from b_asic.special_operations import (
     Output,
 )
 from b_asic.wdf_operations import SymmetricTwoportAdaptor
+
+
+@pytest.mark.parametrize(
+    "generator",
+    [
+        getattr(sfg_generators, name)
+        for name in sfg_generators.__all__
+        if inspect.isfunction(getattr(sfg_generators, name))
+    ],
+)
+def test_generator_interface(generator):
+    required = {
+        "size": 2,
+        "factor": 2,
+        "points": 2,
+        "taps": 2,
+        "block_size": 2,
+        "M": 2,
+        "N": 2,
+        "coefficients": [0.25, 0.5],
+        "b": [1, 0.5],
+        "a": [1, 0.25],
+    }
+    parameters = inspect.signature(generator).parameters
+    for option in {"mem", "pe", "data_type"} & parameters.keys():
+        assert parameters[option].kind is inspect.Parameter.KEYWORD_ONLY
+    kwargs = {
+        key: required[key]
+        for key, param in parameters.items()
+        if param.default is inspect.Parameter.empty
+    }
+    assert generator(**kwargs, name="custom").name == "custom"
+    assert generator(**kwargs).name
+
+
+@pytest.mark.parametrize(
+    "generator",
+    [
+        getattr(sfg_generators, name)
+        for name in sfg_generators.__all__
+        if name.endswith("_matrix_inverse")
+    ],
+)
+def test_matrix_inverse_validation(generator):
+    for invalid in [True, 1.5]:
+        with pytest.raises(TypeError, match="N must be an integer"):
+            generator(invalid)
+    with pytest.raises(ValueError, match="N must be positive"):
+        generator(0)
+    for option in {"mode", "pe"} & inspect.signature(generator).parameters.keys():
+        with pytest.raises(ValueError, match=option):
+            generator(2, **{option: "unknown"})
+        with pytest.raises(TypeError, match=option):
+            generator(2, **{option: True})
+
+
+@pytest.mark.parametrize(
+    ("generator", "args", "expected"),
+    [
+        (sfg_generators.bubble_sort, (4,), "4-input Bubble sort"),
+        (sfg_generators.insertion_sort, (4,), "4-input Insertion sort"),
+        (sfg_generators.bitonic_sort, (4,), "4-input Bitonic sort"),
+        (sfg_generators.shell_sort, (4,), "4-input Shell sort"),
+        (sfg_generators.odd_even_merge_sort, (4,), "4-input Odd-even merge sort"),
+        (sfg_generators.pairwise_sort, (4,), "4-input Pairwise sort"),
+        (radix_2_dif_fft, (8,), "8-point R2 DIF FFT"),
+        (
+            sfg_generators.walsh_hadamard_transform,
+            (8,),
+            "8-point Walsh-Hadamard transform",
+        ),
+        (sfg_generators.auto_correlation, (3,), "3-point autocorrelation"),
+        (sfg_generators.cross_correlation, (3, 5), "3 x 5 cross-correlation"),
+        (sfg_generators.cross_correlation, (3,), "3 x 3 cross-correlation"),
+    ],
+)
+def test_generator_default_name(generator, args, expected):
+    assert generator(*args).name == expected
+    assert generator(*args, name="").name == ""
+
+
+@pytest.mark.parametrize("points", [True, False, 2.5])
+def test_fft_invalid_point_type(points):
+    with pytest.raises(TypeError, match="points must be an integer"):
+        radix_2_dif_fft(points)
+
+
+def test_fft_memory_requires_keyword():
+    with pytest.raises(TypeError, match="mem"):
+        radix_2_dif_fft(4, True)
 
 
 @pytest.mark.parametrize(
@@ -1185,12 +1278,12 @@ class TestRadix2FFT:
 
     def test_negative_number_of_points(self):
         POINTS = -8
-        with pytest.raises(ValueError, match=r"Points must be positive number."):
+        with pytest.raises(ValueError, match=r"points must be positive"):
             radix_2_dif_fft(points=POINTS)
 
     def test_number_of_points_not_power_of_2(self):
         POINTS = 5
-        with pytest.raises(ValueError, match=r"Points must be a power of two."):
+        with pytest.raises(ValueError, match=r"points must be a power of two"):
             radix_2_dif_fft(points=POINTS)
 
 
@@ -1380,19 +1473,6 @@ class TestBlockLDLTMatrixInverse:
         ):
             block_ldlt_matrix_inverse(N=3, mode="mult", pe=None)
 
-    def test_not_implemented_mode_and_pe(self):
-        with pytest.raises(
-            NotImplementedError,
-            match=r"mode=foo is not yet implemented for block LDLT\.",
-        ):
-            block_ldlt_matrix_inverse(N=2, mode="foo", pe=None)
-
-        with pytest.raises(
-            NotImplementedError,
-            match=r"pe=foo is not yet implemented for block LDLT\.",
-        ):
-            block_ldlt_matrix_inverse(N=2, mode="mult", pe="foo")
-
 
 class TestBlockCholeskyMatrixInverse:
     @pytest.mark.parametrize("mode", ["mult", "eqs"])
@@ -1419,19 +1499,6 @@ class TestBlockCholeskyMatrixInverse:
             ValueError, match=r"Block size needs to be a positive divisor of N\."
         ):
             block_cholesky_matrix_inverse(N=3, mode="mult", pe=None)
-
-    def test_not_implemented_mode_and_pe(self):
-        with pytest.raises(
-            NotImplementedError,
-            match=r"mode=foo is not yet implemented for block Cholesky\.",
-        ):
-            block_cholesky_matrix_inverse(N=2, mode="foo", pe=None)
-
-        with pytest.raises(
-            NotImplementedError,
-            match=r"pe=foo is not yet implemented for block Cholesky\.",
-        ):
-            block_cholesky_matrix_inverse(N=2, mode="mult", pe="foo")
 
 
 class TestTileLDLTMatrixInverse:
@@ -1460,19 +1527,6 @@ class TestTileLDLTMatrixInverse:
         ):
             tile_ldlt_matrix_inverse(N=3, mode="mult", pe=None)
 
-    def test_not_implemented_mode_and_pe(self):
-        with pytest.raises(
-            NotImplementedError,
-            match=r"mode=foo is not yet implemented for tile LDLT\.",
-        ):
-            tile_ldlt_matrix_inverse(N=2, mode="foo", pe=None)
-
-        with pytest.raises(
-            NotImplementedError,
-            match=r"pe=foo is not yet implemented for tile LDLT\.",
-        ):
-            tile_ldlt_matrix_inverse(N=2, mode="mult", pe="foo")
-
 
 class TestAnalyticalBlockMatrixInverse:
     @pytest.mark.parametrize("mode", ["top", "bot", "mid"])
@@ -1495,7 +1549,7 @@ class TestAnalyticalBlockMatrixInverse:
         _check_spd_inverse(sfg, N)
 
     def test_invalid_mode(self):
-        with pytest.raises(ValueError, match=r"Unknown mode: foo"):
+        with pytest.raises(ValueError, match="mode must be"):
             analytical_block_matrix_inverse(N=2, mode="foo", pe=None)
 
 

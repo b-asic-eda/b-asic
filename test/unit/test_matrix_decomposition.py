@@ -575,13 +575,15 @@ def test_jacobi_scalar_and_memory_layout(data_type):
 
 @pytest.mark.parametrize("sweeps", [0, -1, 1.5, True])
 def test_jacobi_invalid_sweeps(sweeps):
-    with pytest.raises(ValueError, match="sweeps"):
+    error = ValueError if type(sweeps) is int else TypeError
+    with pytest.raises(error, match="sweeps"):
         eigenvalue_decomposition(2, sweeps=sweeps)
 
 
 @pytest.mark.parametrize("eps_safe", [0, -1, np.inf, np.nan, True, 1j])
 def test_jacobi_invalid_threshold(eps_safe):
-    with pytest.raises(ValueError, match="eps_safe"):
+    error = TypeError if isinstance(eps_safe, (bool, complex)) else ValueError
+    with pytest.raises(error, match="eps_safe"):
         eigenvalue_decomposition(2, eps_safe=eps_safe)
 
 
@@ -633,6 +635,12 @@ def _evaluate_svd(graph, matrix):
         assert np.isrealobj(factors)
         factors = factors[::2] + 1j * factors[1::2]
     return sigma, factors[: m * n].reshape(m, n), factors[m * n :].reshape(n, n)
+
+
+def test_wide_svd_dimension_keywords():
+    matrix = np.array([[3.0, 0.0, 0.0], [0.0, 2.0, 0.0]])
+    sigma, u, v = _evaluate_svd(singular_value_decomposition(M=2, N=3), matrix)
+    np.testing.assert_allclose((u * sigma) @ v.T, matrix)
 
 
 @pytest.mark.parametrize(
@@ -1294,16 +1302,16 @@ def test_block_power_one_iteration(data_type):
 @pytest.mark.parametrize(
     ("generator", "kwargs", "message"),
     [
-        (singular_value_decomposition, {"n": 0}, "positive integer"),
+        (singular_value_decomposition, {"N": 0}, "N must be positive"),
         (
             singular_value_decomposition,
-            {"method": "jacobi_two_sided", "n": 1},
+            {"method": "jacobi_two_sided", "N": 1},
             "square",
         ),
         (
             singular_value_decomposition,
-            {"method": "jacobi_one_sided_tracked", "n": 3},
-            "m >= n",
+            {"method": "jacobi_one_sided_tracked", "N": 3},
+            "M >= N",
         ),
         (singular_value_decomposition, {"method": "invalid"}, "method"),
         (singular_value_decomposition, {"sweeps": 0}, "sweeps"),
@@ -1336,7 +1344,6 @@ def test_block_power_one_iteration(data_type):
         ),
         (tridiagonalization, {"method": "invalid"}, "method"),
         (tridiagonalization, {"data_type": "invalid"}, "data_type"),
-        (tridiagonal_eigenvalue_decomposition, {"iterations": True}, "iterations"),
         (tridiagonal_eigenvalue_decomposition, {"eps_safe": 0}, "eps_safe"),
         (
             eigenvalue_decomposition,
@@ -1384,7 +1391,8 @@ def _assert_arithmetic(graph, pe):
 )
 @pytest.mark.parametrize("size", [0, -1, 1.5, True])
 def test_invalid_size(generator, size):
-    with pytest.raises(ValueError, match="positive integer"):
+    error = ValueError if type(size) is int else TypeError
+    with pytest.raises(error, match="must be"):
         generator(size)
 
 
@@ -1415,3 +1423,8 @@ def test_invalid_arithmetic(generator, kwargs):
 def test_invalid_qr_method():
     with pytest.raises(ValueError, match="method must be"):
         qr_decomposition(2, method="unknown")
+
+
+def test_invalid_iteration_type():
+    with pytest.raises(TypeError, match="iterations"):
+        tridiagonal_eigenvalue_decomposition(2, iterations=True)

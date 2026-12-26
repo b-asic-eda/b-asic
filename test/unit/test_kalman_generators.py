@@ -348,14 +348,16 @@ def test_multistep_filter_and_rts_against_joint_conditioning(pe):
 @pytest.mark.parametrize("generator", GENERATORS)
 @pytest.mark.parametrize("size", [0, -1, True, 2.5, "2", None])
 def test_invalid_state_dimension(generator, size):
-    with pytest.raises(ValueError, match="N must be a positive integer"):
+    error = ValueError if type(size) is int else TypeError
+    with pytest.raises(error, match="must be"):
         generator(size)
 
 
 @pytest.mark.parametrize("generator", GENERATORS[:-1])
 @pytest.mark.parametrize("size", [0, -1, True, 2.5, "2"])
 def test_invalid_measurement_dimension(generator, size):
-    with pytest.raises(ValueError, match="M must be a positive integer"):
+    error = ValueError if type(size) is int else TypeError
+    with pytest.raises(error, match="must be"):
         generator(2, size)
 
 

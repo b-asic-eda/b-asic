@@ -7,15 +7,14 @@ Hermitian (:math:`A^H=A`) matrix. The superscript :math:`H` denotes the
 conjugate transpose. QR and SVD accept general matrices in row-major order.
 
 Indices start at zero. Entry :math:`(i,j)` has address :math:`p=i(i+1)/2+j`
-in the packed lower triangle (:math:`i\ge j`) or :math:`p=i\,n+j` in a full
-matrix with :math:`n` columns. Each output factor uses its own named memory
+in the packed lower triangle (:math:`i\ge j`) or :math:`p=iN+j` in a full
+matrix with :math:`N` columns. Each output factor uses its own named memory
 starting at zero. Split complex entries store their real and imaginary parts
 at :math:`2p` and :math:`2p+1`, respectively.
 """
 
 import math
 from dataclasses import dataclass
-from numbers import Real
 from typing import Literal
 
 from b_asic.comparison_operations import GreaterThan, GreaterThanOrEqual, Select
@@ -34,6 +33,13 @@ from b_asic.core_operations import (
 )
 from b_asic.sfg import SFG
 from b_asic.sfg_generators._matrix_arithmetic import _MatrixArithmetic
+from b_asic.sfg_generators._validation import (
+    _finite_real,
+    _positive_int,
+    _validate_choice,
+    _validate_data_type,
+    _validate_pe,
+)
 from b_asic.special_arithmetic_operations import (
     ConditionalNegation,
     JacobiParameters,
@@ -95,7 +101,7 @@ def cholesky_decomposition(
     N : int
         Positive matrix dimension. Input must be positive definite.
     name : str, optional
-        Graph name. Defaults to "Cholesky decomposition".
+        Graph name. Defaults to ``"Cholesky decomposition"``.
     pe : {"addsub", "mads", None}, optional
         Select AddSub, multiply-add/subtract, or separate arithmetic operations.
     mem : bool, default: False
@@ -113,7 +119,9 @@ def cholesky_decomposition(
 
     Returns
     -------
-    SFG
+    :class:`~b_asic.sfg.SFG`
+        Inputs ``A[i,j]`` give the :math:`N(N+1)/2` lower-triangular entries
+        in packed row order, including the diagonal.
         Outputs the :math:`N(N+1)/2` lower-triangular entries of :math:`L`
         in packed row order, including the diagonal. Output names are
         ``L[i,j]`` (with ``_real`` and ``_imag`` suffixes for split arithmetic).
@@ -161,7 +169,7 @@ def ldlt_decomposition(
         nonzero; no pivoting is performed. Positive definite inputs satisfy
         this condition, but indefinite matrices can also be factorized.
     name : str, optional
-        Graph name. Defaults to "LDLT decomposition".
+        Graph name. Defaults to ``"LDLT decomposition"``.
     pe : {"addsub", "mads", None}, optional
         Select AddSub, multiply-add/subtract, or separate arithmetic operations.
     mem : bool, default: False
@@ -180,7 +188,9 @@ def ldlt_decomposition(
 
     Returns
     -------
-    SFG
+    :class:`~b_asic.sfg.SFG`
+        Inputs ``A[i,j]`` give the :math:`N(N+1)/2` lower-triangular entries
+        in packed row order, including the diagonal.
         Outputs the lower triangle of :math:`L` in packed row order, including
         the unit diagonal, followed by :math:`d_0,\ldots,d_{N-1}`. Names are
         ``L[i,j]`` and ``D[i]``, with ``_real``/``_imag`` suffixes for split
@@ -239,8 +249,8 @@ def qr_decomposition(
     N : int
         Positive matrix dimension. Rank-deficient inputs are supported.
     name : str, optional
-        Graph name. Defaults to "Householder QR decomposition" or
-        "Givens QR decomposition".
+        Graph name. Defaults to ``"Householder QR decomposition"`` or
+        ``"Givens QR decomposition"``.
     method : {"householder", "givens"}, optional
         Default to Householder reflections unless ``pe="givens"`` is selected.
         Both methods use :class:`~b_asic.core_operations.Hypot` for column norms.
@@ -267,7 +277,7 @@ def qr_decomposition(
 
     Returns
     -------
-    SFG
+    :class:`~b_asic.sfg.SFG`
         :math:`N^2` row-major inputs ``A[i,j]``. Outputs are all :math:`N^2`
         entries of :math:`Q` in row-major order followed by the packed
         upper triangle of :math:`R`. Output names are ``Q[i,j]`` and ``R[i,j]``,
@@ -423,11 +433,11 @@ def eigenvalue_decomposition(
         instead of separate pivot and parameter operations. Unused outputs
         go to sinks. Complex phase correction remains external.
     retain_small_pivots : bool, default: True
-        If False, clear even skipped two-sided pivots, with or without
+        If ``False``, clear even skipped two-sided pivots, with or without
         ``use_jacobi_pivot``. This can introduce a truncation error.
         One-sided methods do not store Gram pivots.
     check_pivot_threshold : bool, default: True
-        If False, rotate every nonzero Jacobi pivot regardless of ``eps_safe``.
+        If ``False``, rotate every nonzero Jacobi pivot regardless of ``eps_safe``.
         Exact zeros are still safe. No skipped nonzero entries need retaining.
     pe : {"addsub", "mads", "givens", None}, optional
         Select AddSub, multiply-add/subtract, or separate arithmetic operations.
@@ -448,18 +458,21 @@ def eigenvalue_decomposition(
 
     Returns
     -------
-    SFG
-        :math:`N` real eigenvalues ``D[i]`` in unsorted diagonal order,
+    :class:`~b_asic.sfg.SFG`
+        Inputs ``A[i,j]`` give the :math:`N(N+1)/2` lower-triangular entries
+        in packed row order, including the diagonal.
+        Outputs are :math:`N` real eigenvalues ``D[i]`` in unsorted diagonal order,
         followed by the optional eigenvector matrix ``V[i,j]`` in row-major
         order. Column :math:`j` corresponds to ``D[j]``. Only :math:`V` is
         interleaved into ``_real`` and ``_imag`` outputs in split mode,
         including its diagonal.
     """
     _validate_decomposition_arguments(N, pe, allow_givens=method in _JACOBI_METHODS)
-    if method not in (*_JACOBI_METHODS, "block_power", "divide_and_conquer"):
-        raise ValueError(f"Unknown eigenvalue decomposition method: {method!r}")
+    _validate_choice(
+        method, "method", (*_JACOBI_METHODS, "block_power", "divide_and_conquer")
+    )
     if method in ("block_power", "divide_and_conquer"):
-        _validate_iterations(iterations)
+        _positive_int(iterations, "iterations")
     if method == "block_power":
         if use_jacobi_pivot_params:
             raise ValueError("use_jacobi_pivot_params is not supported for block_power")
@@ -467,12 +480,7 @@ def eigenvalue_decomposition(
             raise ValueError("use_jacobi_pivot is not supported for block_power")
         if use_jacobi_parameters:
             raise ValueError("use_jacobi_parameters is not supported for block_power")
-        if (
-            isinstance(shift, bool)
-            or not isinstance(shift, Real)
-            or not math.isfinite(shift)
-        ):
-            raise ValueError("shift must be a finite real number")
+        _finite_real(shift, "shift")
     elif shift != 0:
         raise ValueError("shift is only supported for block_power")
     _validate_jacobi_arguments(data_type, sweeps, eps_safe, ordering)
@@ -563,15 +571,6 @@ def _hermitian_input(n, mem, a):
     return matrix
 
 
-def _validate_iterations(iterations):
-    if (
-        isinstance(iterations, bool)
-        or not isinstance(iterations, int)
-        or iterations < 1
-    ):
-        raise ValueError("iterations must be a positive integer")
-
-
 def _eigenvalue_graph(diagonal, vectors, name, mem, a, real):
     N = len(diagonal)
     outputs = [
@@ -643,7 +642,7 @@ def tridiagonal_eigenvalue_decomposition(
         ``d[i]`` followed by the :math:`N-1` subdiagonal entries ``l[i]``
         in increasing order of :math:`i`. No dense reduction is performed.
     name : str, optional
-        Graph name, defaulting to "Tridiagonal eigenvalue decomposition".
+        Graph name. Defaults to ``"Tridiagonal eigenvalue decomposition"``.
     iterations : int, default: 20
         Positive number of rational corrections per secular root at each merge.
         Blocks of size one or two are solved directly.
@@ -678,9 +677,11 @@ def tridiagonal_eigenvalue_decomposition(
 
     Returns
     -------
-    SFG
-        :math:`N` unsorted real eigenvalues :math:`\lambda_j=D_{jj}` followed,
-        unless ``values_only=True``, by :math:`V` in row-major order. Column
+    :class:`~b_asic.sfg.SFG`
+        Inputs are the :math:`N` diagonal entries ``d[i]`` followed by the
+        :math:`N-1` subdiagonal entries ``l[i]``. Outputs are the :math:`N`
+        unsorted real eigenvalues ``D[j]`` (:math:`\lambda_j=D_{jj}`) followed,
+        unless ``values_only=True``, by ``V[i,j]`` in row-major order. Column
         :math:`v_j` of :math:`V` satisfies :math:`Tv_j\approx\lambda_j v_j`.
 
     Notes
@@ -692,7 +693,7 @@ def tridiagonal_eigenvalue_decomposition(
     fixed and deflated lanes are masked, not removed at run time.
     """
     _validate_decomposition_arguments(N, pe)
-    _validate_iterations(iterations)
+    _positive_int(iterations, "iterations")
     _validate_spectral_arguments(data_type, eps_safe)
     a = _MatrixArithmetic(data_type, multiplication_method, pe)
     real = _MatrixArithmetic("real", multiplication_method, pe)
@@ -774,16 +775,17 @@ def tridiagonalization(
 
     Returns
     -------
-    SFG
-        The :math:`N` entries ``d[i]`` followed by the :math:`N-1` entries
+    :class:`~b_asic.sfg.SFG`
+        Inputs ``A[i,j]`` give the :math:`N(N+1)/2` lower-triangular entries
+        in packed row order, including the diagonal.
+        Outputs are the :math:`N` entries ``d[i]`` followed by the :math:`N-1` entries
         ``l[i]``, in the input order of
-        :func:`tridiagonal_eigenvalue_decomposition`. Optional :math:`Q`
+        :func:`tridiagonal_eigenvalue_decomposition`. Optional ``Q[i,j]``
         follows in row-major order. If :math:`Ty=\lambda y`, then
         :math:`Qy` is an eigenvector of :math:`A` with eigenvalue :math:`\lambda`.
     """
     _validate_decomposition_arguments(N, pe)
-    if method not in ("householder", "givens"):
-        raise ValueError('method must be "householder" or "givens"')
+    _validate_choice(method, "method", ("householder", "givens"))
     a = _MatrixArithmetic(data_type, multiplication_method, pe)
     matrix = _hermitian_input(N, mem, a)
     Q = (
@@ -1177,8 +1179,8 @@ def _block_power(packed, iterations, shift, a, real):
 
 
 def singular_value_decomposition(
-    m: int,
-    n: int | None = None,
+    M: int,
+    N: int | None = None,
     name: str | None = None,
     *,
     method: Literal[
@@ -1202,7 +1204,7 @@ def singular_value_decomposition(
     r"""
     Generate a fixed-sweep cyclic Jacobi SVD :math:`A \approx U \Sigma V^H`.
 
-    For an :math:`m \times n` matrix :math:`A`, the diagonal entries
+    For an :math:`M \times N` matrix :math:`A`, the diagonal entries
     :math:`\sigma_j=\Sigma_{jj}\ge 0` are the estimated singular values.
     The corresponding columns :math:`u_j` and :math:`v_j` of :math:`U`
     and :math:`V` satisfy
@@ -1210,16 +1212,19 @@ def singular_value_decomposition(
     .. math::
 
         A v_j \approx \sigma_j u_j, \qquad
-        A \approx \sum_{j=0}^{n-1} \sigma_j u_j v_j^H.
+        A \approx \sum_{j=0}^{N-1} \sigma_j u_j v_j^H.
 
     Parameters
     ----------
-    m, n : int
-        Positive row and column counts. Omit ``n`` for a square matrix.
-        One-sided Jacobi requires :math:`m \ge n`; two-sided Jacobi requires
-        :math:`m=n`.
+    M : int
+        Positive number of rows of :math:`A`.
+    N : int, optional
+        Positive number of columns of :math:`A`. Defaults to :math:`M`.
+        The default one-sided method also supports wide matrices (:math:`M<N`).
+        The tracked one-sided method requires :math:`M \ge N`, and two-sided
+        Jacobi requires :math:`M=N`.
     name : str, optional
-        Graph name. Defaults to "Jacobi singular value decomposition".
+        Graph name. Defaults to ``"Jacobi singular value decomposition"``.
     method : str, default: "jacobi_one_sided"
         One-sided Jacobi rotates pairs of columns of :math:`B=AV` to make
         them orthogonal. For column :math:`b_j` of :math:`B`, the graph
@@ -1238,7 +1243,7 @@ def singular_value_decomposition(
         Disjoint pairs in a round have independent rotation parameters.
     sweeps : int, default: 6
         Positive number of unrolled sweeps over all pairs
-        :math:`0 \le p < q < n`. For two-sided Jacobi with :math:`n=2`,
+        :math:`0 \le p < q < N`. For two-sided Jacobi with :math:`N=2`,
         only the first sweep is needed.
     eps_safe : float, default: 1e-30
         Positive finite absolute threshold :math:`\varepsilon`. By default,
@@ -1247,7 +1252,7 @@ def singular_value_decomposition(
         (two-sided). One-sided methods return :math:`u_j=0` when
         :math:`\sigma_j<\varepsilon`.
     values_only : bool, default: False
-        Output only the :math:`n` real singular values. Omit singular vector
+        Output only the :math:`N` real singular values. Omit singular vector
         accumulation, normalization, phase correction and memories ``"U"``
         and ``"V"``.
     double_with_addition : bool, default: False
@@ -1266,11 +1271,11 @@ def singular_value_decomposition(
         for Gram pivots or both real half angles. The two-sided block test
         and complex phase correction remain external.
     retain_small_pivots : bool, default: True
-        If False, clear both off-diagonal entries even for skipped two-sided
+        If ``False``, clear both off-diagonal entries even for skipped two-sided
         blocks. This approximation is independent of ``use_jacobi_pivot``.
         One-sided Gram pivots are not stored.
     check_pivot_threshold : bool, default: True
-        If False, rotate every nonzero Gram pivot or off-diagonal block,
+        If ``False``, rotate every nonzero Gram pivot or off-diagonal block,
         without applying ``eps_safe`` to the pivot. Column normalization
         still uses ``eps_safe``.
     pe : {"addsub", "mads", "givens", None}, optional
@@ -1281,7 +1286,7 @@ def singular_value_decomposition(
     mem : bool, default: False
         Use separate memories ``"A"``, ``"sigma"``, ``"U"`` and ``"V"`` starting
         at zero. Store :math:`\sigma_j` at address :math:`j` and matrix entries
-        at row-major address :math:`i\,n+j` before splitting.
+        at row-major address :math:`iN+j` before splitting.
     data_type : {"real", "complex", "split"}, default: "real"
         Use real signals, native complex signals, or interleaved real and
         imaginary signals for :math:`A`, :math:`U` and :math:`V`. Singular
@@ -1292,11 +1297,11 @@ def singular_value_decomposition(
 
     Returns
     -------
-    SFG
-        Row-major inputs for :math:`A` of size :math:`m \times n`. Outputs
-        are :math:`n` real unsorted values ``sigma[j]``, optionally followed
-        by :math:`U` of size :math:`m \times n` and :math:`V` of size
-        :math:`n \times n`, both in row-major order. Column :math:`j` of
+    :class:`~b_asic.sfg.SFG`
+        Row-major inputs ``A[i,j]`` for :math:`A` of size :math:`M \times N`. Outputs
+        are :math:`N` real unsorted values ``sigma[j]``, optionally followed
+        by ``U[i,j]`` of size :math:`M \times N` and ``V[i,j]`` of size
+        :math:`N \times N`, both in row-major order. Column :math:`j` of
         each factor corresponds to ``sigma[j]``. The graph returns :math:`V`,
         not :math:`V^H`.
 
@@ -1306,28 +1311,24 @@ def singular_value_decomposition(
     ``"jacobi_one_sided"`` to compute the final norms directly with
     :class:`~b_asic.core_operations.Hypot`.
     """
-    if isinstance(m, bool) or not isinstance(m, int) or m < 1:
-        raise ValueError("m must be a positive integer")
-    n = m if n is None else n
-    _validate_decomposition_arguments(n, pe, allow_givens=True)
+    _positive_int(M, "M")
+    N = M if N is None else N
+    _validate_decomposition_arguments(N, pe, allow_givens=True)
     _validate_jacobi_arguments(data_type, sweeps, eps_safe, ordering)
-    if method not in _JACOBI_METHODS:
-        raise ValueError(
-            'method must be "jacobi_one_sided", "jacobi_one_sided_tracked", or "jacobi_two_sided"'
-        )
-    if method == "jacobi_one_sided_tracked" and m < n:
-        raise ValueError("Hestenes requires m >= n")
-    if method == "jacobi_two_sided" and m != n:
+    _validate_choice(method, "method", _JACOBI_METHODS)
+    if method == "jacobi_one_sided_tracked" and M < N:
+        raise ValueError("Hestenes requires M >= N")
+    if method == "jacobi_two_sided" and M != N:
         raise ValueError("Two-sided Jacobi requires a square matrix")
 
     a = _MatrixArithmetic(data_type, multiplication_method, pe)
     real = _MatrixArithmetic("real", multiplication_method, pe)
     matrix = [
         [
-            a.input(i, j, mem, address=i * n + j, memory_name="A", real_valued=False)
-            for j in range(n)
+            a.input(i, j, mem, address=i * N + j, memory_name="A", real_valued=False)
+            for j in range(N)
         ]
-        for i in range(m)
+        for i in range(M)
     ]
     kernel = _JacobiKernel(
         fused=use_jacobi_parameters,
@@ -1338,15 +1339,15 @@ def singular_value_decomposition(
         check_pivot_threshold=check_pivot_threshold,
     )
     threshold = Constant(eps_safe)
-    V = [] if values_only else _jacobi_identity(n, a)
+    V = [] if values_only else _jacobi_identity(N, a)
     if method == "jacobi_two_sided":
-        U = [] if values_only else _jacobi_identity(n, a)
+        U = [] if values_only else _jacobi_identity(N, a)
         # A single pair stays diagonal (or below threshold) after its first visit.
-        if n == 2:
+        if N == 2:
             sweeps = 1
         for sweep in range(sweeps):
             for p, q, keep_p, keep_q in _two_sided_sweep(
-                n, ordering, last=sweep == sweeps - 1
+                N, ordering, last=sweep == sweeps - 1
             ):
                 _two_sided_step(
                     matrix,
@@ -1391,7 +1392,7 @@ def singular_value_decomposition(
             value,
             mem,
             name=f"{factor}[{i},{j}]",
-            address=i * n + j,
+            address=i * N + j,
             memory_name=factor,
             real_valued=False,
         )
@@ -1798,24 +1799,14 @@ def _svd_diagonal(matrix, U, a):
 
 
 def _validate_jacobi_arguments(data_type, sweeps, eps_safe, ordering):
-    if ordering not in ("lexicographic", "round_robin", "systolic"):
-        raise ValueError(
-            'ordering must be "lexicographic", "round_robin", or "systolic"'
-        )
+    _validate_choice(ordering, "ordering", ("lexicographic", "round_robin", "systolic"))
     _validate_spectral_arguments(data_type, eps_safe)
-    if isinstance(sweeps, bool) or not isinstance(sweeps, int) or sweeps < 1:
-        raise ValueError("sweeps must be a positive integer")
+    _positive_int(sweeps, "sweeps")
 
 
 def _validate_spectral_arguments(data_type, eps_safe):
-    if data_type not in ("real", "complex", "split"):
-        raise ValueError('data_type must be "real", "complex", or "split"')
-    if (
-        isinstance(eps_safe, bool)
-        or not isinstance(eps_safe, Real)
-        or not math.isfinite(eps_safe)
-        or eps_safe <= 0
-    ):
+    _validate_data_type(data_type)
+    if _finite_real(eps_safe, "eps_safe") <= 0:
         raise ValueError("eps_safe must be a positive finite real number")
 
 
@@ -2268,21 +2259,15 @@ def _cholesky_decomposition(A, arithmetic, *, diagonal=False):
 
 
 def _validate_decomposition_arguments(N, pe, *, allow_givens=False):
-    if isinstance(N, bool) or not isinstance(N, int) or N < 1:
-        raise ValueError("N must be a positive integer")
-    if allow_givens:
-        if pe not in (None, "addsub", "mads", "givens"):
-            raise ValueError('pe must be "addsub", "mads", "givens", or None')
-    elif pe not in (None, "addsub", "mads"):
-        raise ValueError('pe must be "addsub", "mads", or None')
+    _positive_int(N, "N")
+    _validate_pe(pe, allow_givens=allow_givens)
 
 
 def _validate_qr_arguments(N, method, pe):
     """Resolve the default factorization before validating the selected PE."""
     if method is None:
         method = "givens" if pe == "givens" else "householder"
-    if method not in ("householder", "givens"):
-        raise ValueError('method must be "householder" or "givens"')
+    _validate_choice(method, "method", ("householder", "givens"))
     if pe == "givens" and method == "householder":
         raise ValueError('pe must be "addsub", "mads", or None for Householder QR')
     _validate_decomposition_arguments(N, pe, allow_givens=True)

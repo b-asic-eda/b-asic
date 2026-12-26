@@ -13,13 +13,13 @@ from b_asic.special_operations import Input, MemoryRead, MemoryWrite, Output
 @pytest.mark.parametrize(
     "generator", [matrix_multiplication, strassen_matrix_multiplication]
 )
-@pytest.mark.parametrize("dimensions", [{}, {"n": None, "p": None}, {"n": 2}, {"p": 2}])
+@pytest.mark.parametrize("dimensions", [{}, {"N": None, "P": None}, {"N": 2}, {"P": 2}])
 @pytest.mark.parametrize("mem", [False, True])
 def test_optional_dimensions(generator, dimensions, mem):
     m = 3
-    n = dimensions.get("n") or m
-    p = dimensions.get("p") or m
-    graph = generator(m, **dimensions, mem=mem)
+    n = dimensions.get("N") or m
+    p = dimensions.get("P") or m
+    graph = generator(M=m, **dimensions, mem=mem)
     assert graph.input_count == m * n + n * p
     assert graph.output_count == m * p
     a = np.arange(m * n).reshape(m, n)
@@ -33,8 +33,9 @@ def test_optional_dimensions(generator, dimensions, mem):
     "generator", [matrix_multiplication, strassen_matrix_multiplication]
 )
 def test_options_are_keyword_only(generator):
+    assert generator(2, 2, 2, "product").name == "product"
     with pytest.raises(TypeError, match="positional"):
-        generator(2, 2, 2, "product")
+        generator(2, 2, 2, "product", {})
 
 
 @pytest.mark.parametrize(
@@ -168,22 +169,31 @@ def test_strassen_operator_properties(separate_sub_properties):
 
 @pytest.mark.parametrize("dimension", range(3))
 @pytest.mark.parametrize("value", [0, -1])
-def test_strassen_nonpositive_dimensions(dimension, value):
+@pytest.mark.parametrize(
+    "generator", [matrix_multiplication, strassen_matrix_multiplication]
+)
+def test_nonpositive_dimensions(generator, dimension, value):
     dimensions = [2, 2, 2]
     dimensions[dimension] = value
     with pytest.raises(ValueError, match="must be positive"):
-        strassen_matrix_multiplication(*dimensions)
+        generator(*dimensions)
 
 
 @pytest.mark.parametrize("dimension", range(3))
 @pytest.mark.parametrize("value", [2.5, "2", True])
-def test_strassen_noninteger_dimensions(dimension, value):
+@pytest.mark.parametrize(
+    "generator", [matrix_multiplication, strassen_matrix_multiplication]
+)
+def test_noninteger_dimensions(generator, dimension, value):
     dimensions = [2, 2, 2]
     dimensions[dimension] = value
     with pytest.raises(TypeError, match="must be an integer"):
-        strassen_matrix_multiplication(*dimensions)
+        generator(*dimensions)
 
 
-def test_strassen_requires_m():
-    with pytest.raises(TypeError, match="m must be an integer"):
-        strassen_matrix_multiplication(None)
+@pytest.mark.parametrize(
+    "generator", [matrix_multiplication, strassen_matrix_multiplication]
+)
+def test_requires_m(generator):
+    with pytest.raises(TypeError, match="M must be an integer"):
+        generator(None)

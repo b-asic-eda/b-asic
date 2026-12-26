@@ -11,22 +11,31 @@ from collections.abc import Iterable, Iterator
 from b_asic.core_operations import Comparator
 from b_asic.port import OutputPort
 from b_asic.sfg import SFG
+from b_asic.sfg_generators._validation import _positive_int
 from b_asic.special_operations import Input, Output
 
 
-def bubble_sort(size: int) -> SFG:
-    """
+def bubble_sort(size: int, name: str | None = None) -> SFG:
+    r"""
     Generate a bubble/insertion sorting network with ascending outputs.
+
+    Each new input is inserted into the sorted prefix by adjacent
+    compare-exchanges. The network has :math:`N(N-1)/2` comparators and
+    depth :math:`2N-3` for :math:`N\ge 2`. A single input passes through
+    unchanged. Size is :math:`O(N^2)` and depth is :math:`O(N)`.
 
     Parameters
     ----------
     size : int
-        Positive number of inputs and outputs.
+        Number :math:`N` of inputs and outputs, with :math:`N > 0`.
+    name : str, optional
+        Graph name. Defaults to ``"N-input Bubble sort"``.
 
     Returns
     -------
     :class:`~b_asic.sfg.SFG`
-        Sorting network with ``size * (size - 1) / 2`` comparators.
+        Inputs ``x[i]`` and outputs ``y[i]`` for :math:`0\le i<N`. The
+        outputs are a permutation of the inputs with :math:`y_0\le\cdots\le y_{N-1}`.
 
     See Also
     --------
@@ -36,60 +45,88 @@ def bubble_sort(size: int) -> SFG:
     pairs = (
         (index - 1, index) for end in range(1, size) for index in range(end, 0, -1)
     )
-    return _sorting_network(size, pairs)
+    return _sorting_network(
+        size, pairs, f"{size}-input Bubble sort" if name is None else name
+    )
 
 
-def insertion_sort(size: int) -> SFG:
-    """
+def insertion_sort(size: int, name: str | None = None) -> SFG:
+    r"""
     Generate an insertion sorting network with ascending outputs.
 
+    The graph uses the same compare-exchanges as :func:`bubble_sort`.
+    It has :math:`N(N-1)/2` comparators and
+    depth :math:`2N-3` for :math:`N\ge 2`. A single input passes through
+    unchanged. Size is :math:`O(N^2)` and depth is :math:`O(N)`.
+
     Parameters
     ----------
     size : int
-        Positive number of inputs and outputs.
+        Number :math:`N` of inputs and outputs, with :math:`N > 0`.
+    name : str, optional
+        Graph name. Defaults to ``"N-input Insertion sort"``.
 
     Returns
     -------
     :class:`~b_asic.sfg.SFG`
-        The same comparator network as :func:`bubble_sort`.
+        Inputs ``x[i]`` and outputs ``y[i]`` for :math:`0\le i<N`. The
+        outputs are a permutation of the inputs with :math:`y_0\le\cdots\le y_{N-1}`.
     """
-    return bubble_sort(size)
+    return bubble_sort(size, f"{size}-input Insertion sort" if name is None else name)
 
 
-def bitonic_sort(size: int) -> SFG:
-    """
+def bitonic_sort(size: int, name: str | None = None) -> SFG:
+    r"""
     Generate a Batcher bitonic sorting network with ascending outputs.
 
+    For :math:`N=2^k`, the network uses :math:`Nk(k+1)/4` comparators
+    and has depth :math:`k(k+1)/2`. For other sizes, the graph prunes
+    comparisons with virtual :math:`+\infty` inputs from the next larger
+    power-of-two network. Size is :math:`O(N\log^2 N)` and depth is
+    :math:`O(\log^2 N)`.
+
     Parameters
     ----------
     size : int
-        Positive number of inputs and outputs. Sizes other than powers of two
-        are supported by pruning a network for the next power of two.
+        Number :math:`N` of inputs and outputs, with :math:`N > 0`.
+    name : str, optional
+        Graph name. Defaults to ``"N-input Bitonic sort"``.
 
     Returns
     -------
     :class:`~b_asic.sfg.SFG`
-        Sorting network built from :class:`~b_asic.core_operations.Comparator`.
+        Inputs ``x[i]`` and outputs ``y[i]`` for :math:`0\le i<N`. The
+        outputs are a permutation of the inputs with :math:`y_0\le\cdots\le y_{N-1}`.
     """
     width = _validate_size(size)
-    return _sorting_network(size, _bitonic_pairs(width))
+    return _sorting_network(
+        size,
+        _bitonic_pairs(width),
+        f"{size}-input Bitonic sort" if name is None else name,
+    )
 
 
-def shell_sort(size: int) -> SFG:
-    """
+def shell_sort(size: int, name: str | None = None) -> SFG:
+    r"""
     Generate a Shell sorting network using Pratt's gaps, with ascending outputs.
+
+    For each gap :math:`g=2^p 3^q < N` with :math:`p,q\ge 0`, in descending
+    order, compare wires :math:`i` and :math:`i+g` in two stages of disjoint comparisons.
+    The comparator count is :math:`\sum_g (N-g)=O(N\log^2 N)` and the
+    depth is at most twice the number of gaps, or :math:`O(\log^2 N)`.
 
     Parameters
     ----------
     size : int
-        Positive number of inputs and outputs.
+        Number :math:`N` of inputs and outputs, with :math:`N > 0`.
+    name : str, optional
+        Graph name. Defaults to ``"N-input Shell sort"``.
 
     Returns
     -------
     :class:`~b_asic.sfg.SFG`
-        Sorting network using descending gaps of the form ``2**p * 3**q``.
-        Each gap uses two stages of disjoint compare-exchanges, giving
-        ``O(size * log(size)**2)`` comparators and ``O(log(size)**2)`` depth.
+        Inputs ``x[i]`` and outputs ``y[i]`` for :math:`0\le i<N`. The
+        outputs are a permutation of the inputs with :math:`y_0\le\cdots\le y_{N-1}`.
 
     References
     ----------
@@ -115,43 +152,65 @@ def shell_sort(size: int) -> SFG:
         for index in range(size - gap)
         if (index // gap) % 2 == parity
     )
-    return _sorting_network(size, pairs)
+    return _sorting_network(
+        size, pairs, f"{size}-input Shell sort" if name is None else name
+    )
 
 
-def odd_even_merge_sort(size: int) -> SFG:
-    """
+def odd_even_merge_sort(size: int, name: str | None = None) -> SFG:
+    r"""
     Generate a Batcher odd-even merge sorting network with ascending outputs.
 
+    This uses recursive odd-even merging, not odd-even transposition.
+    For :math:`N=2^k`, the network uses :math:`Nk(k-1)/4+N-1` comparators
+    and has depth :math:`k(k+1)/2`. For other sizes, the graph prunes
+    comparisons with virtual :math:`+\infty` inputs from the next larger
+    power-of-two network. Size is :math:`O(N\log^2 N)` and depth is
+    :math:`O(\log^2 N)`.
+
     Parameters
     ----------
     size : int
-        Positive number of inputs and outputs. Sizes other than powers of two
-        are supported by pruning a network for the next power of two.
+        Number :math:`N` of inputs and outputs, with :math:`N > 0`.
+    name : str, optional
+        Graph name. Defaults to ``"N-input Odd-even merge sort"``.
 
     Returns
     -------
     :class:`~b_asic.sfg.SFG`
-        Sorting network built from :class:`~b_asic.core_operations.Comparator`.
-        This uses recursive odd-even merging, rather than odd-even transposition.
+        Inputs ``x[i]`` and outputs ``y[i]`` for :math:`0\le i<N`. The
+        outputs are a permutation of the inputs with :math:`y_0\le\cdots\le y_{N-1}`.
     """
     width = _validate_size(size)
-    return _sorting_network(size, _odd_even_sort_pairs(0, width))
+    return _sorting_network(
+        size,
+        _odd_even_sort_pairs(0, width),
+        f"{size}-input Odd-even merge sort" if name is None else name,
+    )
 
 
-def pairwise_sort(size: int) -> SFG:
-    """
+def pairwise_sort(size: int, name: str | None = None) -> SFG:
+    r"""
     Generate a Parberry pairwise sorting network with ascending outputs.
+
+    For :math:`N=2^k`, the network uses :math:`Nk(k-1)/4+N-1` comparators
+    and has depth :math:`k(k+1)/2`. For other sizes, the graph prunes
+    comparisons with virtual :math:`+\infty` inputs from the next larger
+    power-of-two network. Size is :math:`O(N\log^2 N)` and depth is
+    :math:`O(\log^2 N)`.
 
     Parameters
     ----------
     size : int
-        Positive number of inputs and outputs. Sizes other than powers of two
-        are supported by pruning a network for the next power of two.
+        Number :math:`N` of inputs and outputs, with :math:`N > 0`.
+    name : str, optional
+        Graph name. Defaults to ``"N-input Pairwise sort"``.
 
     Returns
     -------
     :class:`~b_asic.sfg.SFG`
-        Sorting network built from :class:`~b_asic.core_operations.Comparator`.
+        Inputs ``x[i]`` and outputs ``y[i]`` for :math:`0\le i<N`. The
+        outputs are a permutation of the inputs with :math:`y_0\le\cdots\le y_{N-1}`.
 
     References
     ----------
@@ -159,19 +218,20 @@ def pairwise_sort(size: int) -> SFG:
        Letters, 2(2,3), 205-211, 1992. https://ianparberry.com/pubs/pairwise.pdf
     """
     width = _validate_size(size)
-    return _sorting_network(size, _pairwise_pairs(list(range(width))))
+    return _sorting_network(
+        size,
+        _pairwise_pairs(list(range(width))),
+        f"{size}-input Pairwise sort" if name is None else name,
+    )
 
 
 def _validate_size(size: int) -> int:
     """Validate the channel count and return the next power of two."""
-    if isinstance(size, bool) or not isinstance(size, int):
-        raise TypeError("size must be an integer")
-    if size < 1:
-        raise ValueError("size must be positive")
+    _positive_int(size, "size")
     return 1 << (size - 1).bit_length()
 
 
-def _sorting_network(size: int, pairs: Iterable[tuple[int, int]]) -> SFG:
+def _sorting_network(size: int, pairs: Iterable[tuple[int, int]], name: str) -> SFG:
     """Wire compare-exchanges, eliminating virtual positive-infinity inputs."""
     inputs = [Input(name=f"x[{i}]") for i in range(size)]
     ports: list[OutputPort | None] = [source.output(0) for source in inputs]
@@ -185,7 +245,7 @@ def _sorting_network(size: int, pairs: Iterable[tuple[int, int]]) -> SFG:
             comparator = Comparator(ports[low], ports[high])
             ports[low], ports[high] = comparator.outputs
     outputs = [Output(port, name=f"y[{i}]") for i, port in enumerate(ports[:size])]
-    return SFG(inputs=inputs, outputs=outputs, _take_ownership=True)
+    return SFG(inputs=inputs, outputs=outputs, name=name, _take_ownership=True)
 
 
 def _bitonic_pairs(width: int) -> Iterator[tuple[int, int]]:

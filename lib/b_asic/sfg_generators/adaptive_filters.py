@@ -4,7 +4,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import reduce
 from math import isfinite, sqrt
-from numbers import Number, Real
+from numbers import Number
 from operator import add
 from typing import Literal, get_args
 
@@ -22,6 +22,12 @@ from b_asic.core_operations import (
 )
 from b_asic.port import OutputPort, SignalSourceProvider
 from b_asic.sfg import SFG
+from b_asic.sfg_generators._validation import (
+    _finite_real,
+    _positive_int,
+    _validate_choice,
+    _validate_data_type,
+)
 from b_asic.sfg_generators.fft import _fft_ports
 from b_asic.special_arithmetic_operations import ConditionalNegation
 from b_asic.special_operations import Delay, Input, Output
@@ -52,8 +58,7 @@ class _FilterArithmetic:
     data_type: Literal["real", "complex", "split"]
 
     def __post_init__(self) -> None:
-        if self.data_type not in ("real", "complex", "split"):
-            raise ValueError('data_type must be "real", "complex", or "split"')
+        _validate_data_type(self.data_type)
 
     @property
     def real(self) -> bool:
@@ -90,15 +95,8 @@ class _FilterArithmetic:
         return self.graph([x, d], [self.output(y, "y"), self.output(error, "e")], name)
 
 
-def _positive_int(value: int, label: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise TypeError(f"{label} must be an integer")
-    if value < 1:
-        raise ValueError(f"{label} must be positive")
-
-
 def _nonnegative(value: float, label: str) -> None:
-    if not isinstance(value, Real) or not isfinite(value) or value < 0:
+    if _finite_real(value, label) < 0:
         raise ValueError(f"{label} must be finite and nonnegative")
 
 
@@ -147,11 +145,9 @@ class _LMSUpdate:
     attraction: float
 
     def __post_init__(self) -> None:
-        if not callable(self.method) and self.method not in get_args(
-            LMSMethod.__value__
-        ):
-            raise ValueError(
-                "Unknown update_method; expected an LMS method or a callable"
+        if not callable(self.method):
+            _validate_choice(
+                self.method, "update_method", get_args(LMSMethod.__value__)
             )
         if self.sign_update and not self.arithmetic.real:
             raise ValueError('Sign updates require data_type="real"')
@@ -163,7 +159,7 @@ class _LMSUpdate:
             (self.vss_threshold, "vss_threshold"),
             (self.proportionate_floor, "proportionate_floor"),
         ):
-            if not isinstance(value, Real) or not isfinite(value) or value <= 0:
+            if _finite_real(value, label) <= 0:
                 raise ValueError(f"{label} must be finite and positive")
 
     @property
@@ -367,7 +363,7 @@ def lms(
 
     .. math::
 
-        w_k[n+1] = w_k[n] + \mu e[n] u_k^*[n].
+        w_k[n+1] = w_k[n] + \mu e[n] \overline{u_k[n]}.
 
     For block size :math:`B` and delay :math:`D`, the weights are fixed
     throughout each block. Block :math:`m` produces the current predictions
@@ -377,7 +373,7 @@ def lms(
     .. math::
 
         w_k[m+1] = w_k[m] + \mu \sum_{i=0}^{B-1}
-            e[(m-D)B+i] x^*[(m-D)B+i-k].
+            e[(m-D)B+i] \overline{x[(m-D)B+i-k]}.
 
     Sample and error histories start at zero. Divide the step size by
     the block size to average rather than sum the corrections.
@@ -385,16 +381,16 @@ def lms(
     Parameters
     ----------
     taps : int
-        Positive number of filter coefficients, M.
+        Positive number of filter coefficients :math:`M`.
     step_size : float, default: 0.01
-        Finite, nonnegative adaptation step, mu. Zero freezes the built-in
+        Finite, nonnegative step :math:`\mu`. Zero freezes the built-in
         updates. Choose a step appropriate to the input power for convergence.
     name : str, optional
-        Graph name. Defaults to "Adaptive FIR filter".
+        Graph name. Defaults to ``"Adaptive FIR filter"``.
     block_size : int, default: 1
-        Positive number of consecutive samples per iteration.
+        Positive number :math:`B` of consecutive samples per iteration.
     delay : int, default: 0
-        Extra adaptation delay in whole blocks, not individual samples.
+        Extra adaptation delay :math:`D` in whole blocks, not individual samples.
         Only the sample vectors and errors are delayed, not the weights.
     update_method : str or callable, default: "lms"
         Choose ``"lms"``, ``"nlms"``, ``"leaky"``, ``"vss"``, ``"pnlms"``,
@@ -406,12 +402,12 @@ def lms(
         ``update(weights, samples, error, step_size)``. It receives tuples of
         current weight and sample output ports (newest sample first), the
         error output port, and the numeric step size. It must return exactly
-        *taps* proposed next weights. Called once per position in the block
+        :math:`M` proposed next weights. Called once per position in the block
         during graph construction, it sees the same current weight ports
         each time. The graph sums the changes from the current weights.
     initial_weights : sequence of numbers, optional
         Initial coefficients in newest-to-oldest sample order. Must contain
-        exactly *taps* finite values. Defaults to all zeros.
+        exactly :math:`M` finite values. Defaults to all zeros.
     epsilon : float, default: 1e-8
         Positive NLMS/PNLMS regularization or zero-magnitude tolerance for ZA-LMS.
     leakage : float, default: 0.001
@@ -421,7 +417,7 @@ def lms(
     proportionate_floor : float, default: 0.01
         Positive lower bound on tap magnitudes before normalizing PNLMS gains.
     attraction : float, default: 0.001
-        Nonnegative L1 penalty for ``"za_lms"``.
+        Nonnegative :math:`\ell_1` penalty for ``"za_lms"``.
     data_type : {"real", "complex", "split"}, default: "real"
         Use real samples, native complex samples, or complex samples with
         real arithmetic and adjacent ``_real``, ``_imag`` ports for each sample.
@@ -430,10 +426,10 @@ def lms(
 
     Returns
     -------
-    SFG
-        Inputs ``x`` then ``d``; outputs ``y`` then ``e``. With multiple samples,
-        each group uses indexed ports in oldest-to-newest order. Each
-        coefficient is stored in a delay named ``w[k]`` (a pair in split mode).
+    :class:`~b_asic.sfg.SFG`
+        Inputs ``x`` then ``d``; outputs ``y`` then ``e``. For :math:`B>1`,
+        groups use ``x[i]``, ``d[i]``, ``y[i]`` and ``e[i]`` with :math:`B` samples
+        each, oldest first. Each weight uses a delay ``w[k]`` (a pair in split mode).
 
     Examples
     --------
@@ -480,27 +476,45 @@ def frequency_domain_lms(
     attraction: float = 0.001,
     data_type: Literal["real", "complex", "split"] = "real",
 ) -> SFG:
-    """
+    r"""
     Generate a constrained frequency-domain block LMS filter.
 
-    Use overlap-save convolution and FFT cross-correlation with the
-    smallest power of two covering ``taps + block_size - 1`` samples.
-    Keep only the first ``taps`` time-domain gradient entries to prevent
-    circular wraparound. This implements the same update as :func:`lms`
-    with the same block size, delay and update rule.
+    Let :math:`u_m` contain the previous :math:`M-1` samples followed by the
+    :math:`B` samples of block :math:`m`, oldest first. Use a length
+    :math:`L=2^{\lceil\log_2(M+B-1)\rceil}` FFT :math:`\mathcal F` with trailing
+    zero padding. With :math:`\odot` denoting elementwise multiplication,
+    overlap-save convolution gives
+
+    .. math::
+
+        X_m=\mathcal F(u_m),\qquad
+        v_m=\mathcal F^{-1}(X_m\odot\mathcal F(w_m)),\qquad
+        y_m[i]=v_m[M-1+i],\quad 0\le i<B.
+
+    For the default LMS rule, prepend :math:`M-1` zeros to the error
+    :math:`e_m=d_m-y_m` before computing the correlation:
+
+    .. math::
+
+        g_m=\mathcal F^{-1}\left(\overline{X_m}\odot
+            \mathcal F([0_{M-1},e_m])\right),\qquad
+        w_{m+1}[k]=w_m[k]+\mu g_{m-D}[k],\quad 0\le k<M.
+
+    Keeping only the first :math:`M` gradient entries avoids circular wraparound.
+    The result matches :func:`lms` for the same block size, delay and rule.
 
     Parameters
     ----------
     taps : int
-        Number of coefficients.
+        Positive number of coefficients :math:`M`.
     block_size : int
-        Positive number of consecutive samples per iteration.
+        Positive number :math:`B` of consecutive samples per iteration.
     step_size : float, default: 0.01
-        Nonnegative step applied to the summed gradient.
+        Nonnegative step :math:`\mu` applied to the summed gradient.
     name : str, optional
-        Graph name.
+        Graph name. Defaults to ``"Frequency-domain LMS"``.
     delay : int, default: 0
-        Extra adaptation delay in whole blocks, not individual samples.
+        Extra adaptation delay :math:`D` in whole blocks, not individual samples.
         Only the sample vectors and errors are delayed, not the weights.
     update_method : str or callable, default: "lms"
         Any :ref:`LMS update rule <lms-update-methods>` or :func:`lms` callback.
@@ -517,7 +531,7 @@ def frequency_domain_lms(
     proportionate_floor : float, default: 0.01
         Positive lower bound on tap magnitudes before normalizing PNLMS gains.
     attraction : float, default: 0.001
-        Nonnegative L1 penalty for ``"za_lms"``.
+        Nonnegative :math:`\ell_1` penalty for ``"za_lms"``.
     data_type : {"real", "complex", "split"}, default: "real"
         Use real samples, native complex samples, or complex samples with
         real arithmetic and adjacent ``_real``, ``_imag`` ports for each sample.
@@ -526,10 +540,14 @@ def frequency_domain_lms(
 
     Returns
     -------
-    SFG
-        Blocks of ``x, d`` in and ``y, e`` out, oldest first within each
-        block. In real mode only the internal spectra are complex; the
-        inverse transforms return real predictions and weight corrections.
+    :class:`~b_asic.sfg.SFG`
+        Inputs ``x[i]`` then ``d[i]``; outputs ``y[i]`` then ``e[i]``.
+        Each group contains :math:`B` samples, oldest first.
+
+    Notes
+    -----
+    In real mode only the internal spectra are complex. Inverse transforms
+    return real predictions and weight corrections.
     """
     update = _LMSUpdate(
         _FilterArithmetic(data_type),
@@ -660,9 +678,9 @@ def _lms_filter(
 
 
 def _check_rls(forgetting_factor: float, delta: float) -> None:
-    if not isinstance(forgetting_factor, Real) or not 0 < forgetting_factor <= 1:
+    if not 0 < _finite_real(forgetting_factor, "forgetting_factor") <= 1:
         raise ValueError("forgetting_factor must be in (0, 1]")
-    if not isinstance(delta, Real) or not isfinite(delta) or delta <= 0:
+    if _finite_real(delta, "delta") <= 0:
         raise ValueError("delta must be finite and positive")
 
 
@@ -678,22 +696,27 @@ def rls(
     r"""
     Generate a recursive least-squares FIR filter for real or complex data.
 
-    For the newest-first sample column :math:`u`, the prediction is
-    :math:`u^T w`. With :math:`v=P u^*`, the gain is
-    :math:`g=v/(\lambda + u^T v)`. The next weights and inverse covariance
-    are :math:`w+g e` and :math:`(P-g v^H)/\lambda`, respectively.
-    Only the upper triangle of the Hermitian matrix is stored.
+    For the newest-first sample vector :math:`u`, predict :math:`y=u^T w` and
+    form the a priori error :math:`e=d-y`. Update the weights and inverse
+    covariance by
+
+    .. math::
+
+        v=P\overline{u},\qquad g=\frac{v}{\lambda+u^T v},\qquad
+        w^+=w+g e,\qquad P^+=\frac{P-gv^H}{\lambda}.
+
+    Only the upper triangle of the Hermitian matrix :math:`P` is stored.
 
     Parameters
     ----------
     taps : int
-        Number of coefficients.
+        Positive number of coefficients :math:`M`.
     forgetting_factor : float, default: 0.99
-        Exponential weighting factor in (0, 1]. One retains all observations.
+        Exponential weighting factor :math:`0<\lambda\le 1`. One retains all data.
     name : str, optional
-        Graph name.
+        Graph name. Defaults to ``"RLS"``.
     delta : float, default: 1
-        Positive regularization. The initial inverse covariance is I / delta.
+        Positive regularization. The initial inverse covariance is :math:`I/\delta`.
     initial_weights : sequence of numbers, optional
         Prior coefficients, newest tap first. Defaults to zero.
     data_type : {"real", "complex", "split"}, default: "real"
@@ -703,8 +726,8 @@ def rls(
 
     Returns
     -------
-    SFG
-        Inputs ``x, d``; outputs prediction ``y`` and a priori error ``e``.
+    :class:`~b_asic.sfg.SFG`
+        Inputs ``x`` then ``d``; outputs prediction ``y`` and a priori error ``e``.
     """
     _check_rls(forgetting_factor, delta)
     arithmetic = _FilterArithmetic(data_type)
@@ -759,13 +782,13 @@ def qrd_rls(
     Parameters
     ----------
     taps : int
-        Number of coefficients.
+        Positive number of coefficients :math:`M`.
     forgetting_factor : float, default: 0.99
-        Exponential weighting factor in (0, 1].
+        Exponential weighting factor :math:`0<\lambda\le 1`.
     name : str, optional
-        Graph name.
+        Graph name. Defaults to ``"QRD-RLS"``.
     delta : float, default: 1
-        Positive regularization. The initial triangular factor is sqrt(delta) I.
+        Regularization. The initial triangular factor is :math:`\sqrt{\delta} I`.
     initial_weights : sequence of numbers, optional
         Prior coefficients, newest tap first. Defaults to zero.
     data_type : {"real", "complex", "split"}, default: "real"
@@ -776,8 +799,8 @@ def qrd_rls(
 
     Returns
     -------
-    SFG
-        Inputs ``x, d``; outputs prediction ``y`` and a priori error ``e``.
+    :class:`~b_asic.sfg.SFG`
+        Inputs ``x`` then ``d``; outputs prediction ``y`` and a priori error ``e``.
     """
     _check_rls(forgetting_factor, delta)
     arithmetic = _FilterArithmetic(data_type)
@@ -858,10 +881,10 @@ def lattice_lms(
     reflection_step_size: float | None = None,
     data_type: Literal["real", "complex", "split"] = "real",
 ) -> SFG:
-    r"""
+    """
     Generate an unnormalized gradient adaptive lattice with an LMS ladder.
 
-    Start with :math:`f_0[n]=b_0[n]=x[n]`. Each of the ``taps - 1``
+    Start with :math:`f_0[n]=b_0[n]=x[n]`. Each of the :math:`M-1`
     lattice stages predicts the forward error from the previous backward
     error and vice versa, using separate LMS reflection coefficients.
     Each ladder section predicts the remaining desired signal from
@@ -871,11 +894,11 @@ def lattice_lms(
     Parameters
     ----------
     taps : int
-        Number of ladder coefficients, including the direct input.
+        Number :math:`M` of ladder coefficients, including the direct input.
     step_size : float, default: 0.01
         Nonnegative ladder adaptation step.
     name : str, optional
-        Graph name.
+        Graph name. Defaults to ``"Lattice LMS"``.
     reflection_step_size : float, optional
         Nonnegative reflection adaptation step. Defaults to ``step_size``.
     data_type : {"real", "complex", "split"}, default: "real"
@@ -884,8 +907,8 @@ def lattice_lms(
 
     Returns
     -------
-    SFG
-        Inputs ``x, d``; outputs prediction ``y`` and a priori error ``e``.
+    :class:`~b_asic.sfg.SFG`
+        Inputs ``x`` then ``d``; outputs prediction ``y`` and a priori error ``e``.
     """
     _positive_int(taps, "taps")
     _nonnegative(step_size, "step_size")
@@ -927,7 +950,7 @@ def lattice_rls(
 
     Use a priori forward, backward and ladder errors. A conversion factor
     at each stage accounts for projecting the current sample onto earlier
-    taps. The number of operations and delays grows linearly with ``taps``.
+    taps. The number of operations and delays grows as :math:`O(M)`.
     The zero-weight prior has diagonal information matrix entries
     :math:`\delta\lambda^{-k}` for zero-based tap :math:`k`. This accounts
     for the time shift between adjacent stages. At unit forgetting factor
@@ -936,11 +959,11 @@ def lattice_rls(
     Parameters
     ----------
     taps : int
-        Number of ladder coefficients, including the direct input.
+        Number :math:`M` of ladder coefficients, including the direct input.
     forgetting_factor : float, default: 0.99
-        Exponential weighting factor in (0, 1].
+        Exponential weighting factor :math:`0<\lambda\le 1`.
     name : str, optional
-        Graph name.
+        Graph name. Defaults to ``"Lattice RLS"``.
     delta : float, default: 1
         Positive initial forward prediction energy.
     data_type : {"real", "complex", "split"}, default: "real"
@@ -949,8 +972,8 @@ def lattice_rls(
 
     Returns
     -------
-    SFG
-        Inputs ``x, d``; outputs prediction ``y`` and a priori error ``e``.
+    :class:`~b_asic.sfg.SFG`
+        Inputs ``x`` then ``d``; outputs prediction ``y`` and a priori error ``e``.
     """
     _positive_int(taps, "taps")
     _check_rls(forgetting_factor, delta)

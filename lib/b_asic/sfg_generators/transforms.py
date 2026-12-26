@@ -5,27 +5,35 @@ from math import sqrt
 from b_asic.core_operations import ConstantMultiplication
 from b_asic.fft_operations import R2Butterfly
 from b_asic.sfg import SFG
+from b_asic.sfg_generators._validation import _validate_points
 from b_asic.special_operations import Input, MemoryRead, MemoryWrite, Output
 
 
 def walsh_hadamard_transform(
-    points: int, *, normalize: bool = False, mem: bool = False
+    points: int, name: str | None = None, *, normalize: bool = False, mem: bool = False
 ) -> SFG:
     r"""
     Generate a fast Walsh-Hadamard transform in natural (Hadamard) order.
 
-    Compute :math:`y = H_N x`, where :math:`H_1 = [1]` and
-    :math:`H_{2N} = [[H_N, H_N], [H_N, -H_N]]`. This is Sylvester order,
-    rather than sequency order. Real and complex samples are supported.
+    For real or complex inputs, the transform uses Sylvester order, not
+    sequency order. The unnormalized transform is
+
+    .. math::
+
+        X = H_N x,\qquad H_1 = [1],\qquad
+        H_{2N} = \begin{bmatrix} H_N & H_N \\ H_N & -H_N \end{bmatrix}.
+
+    Since :math:`H_N^2 = N I_N`, the normalized transform :math:`H_N/\sqrt N`
+    is orthonormal and self-inverse.
 
     Parameters
     ----------
     points : int
-        Positive power-of-two number of input and output samples.
+        Transform length :math:`N`, a positive power of two.
+    name : str, optional
+        Graph name. Defaults to ``"N-point Walsh-Hadamard transform"``.
     normalize : bool, default: False
-        Scale each output by ``1 / sqrt(points)`` for an orthonormal,
-        self-inverse transform. Without scaling, applying the transform twice
-        multiplies the input by ``points``.
+        Scale each output by :math:`1/\sqrt{N}`.
     mem : bool, default: False
         Use MemoryRead/MemoryWrite instead of Input/Output operations. Addresses
         are the corresponding sample indices.
@@ -33,13 +41,13 @@ def walsh_hadamard_transform(
     Returns
     -------
     :class:`~b_asic.sfg.SFG`
-        Graph with ports named ``x[i]`` and ``X[i]`` in natural order and
-        ``points * log2(points) / 2`` radix-2 butterflies.
+        Inputs ``x[i]`` and outputs ``X[i]`` in natural order for :math:`0\le i<N`.
+
+    Notes
+    -----
+    The graph uses :math:`(N/2)\log_2 N` radix-2 butterflies.
     """
-    if isinstance(points, bool) or not isinstance(points, int):
-        raise TypeError("points must be an integer")
-    if points < 1 or points & (points - 1):
-        raise ValueError("points must be a positive power of two")
+    _validate_points(points)
 
     inputs = [
         MemoryRead(address=i, name=f"x[{i}]") if mem else Input(name=f"x[{i}]")
@@ -67,4 +75,9 @@ def walsh_hadamard_transform(
         else Output(port, name=f"X[{i}]")
         for i, port in enumerate(ports)
     ]
-    return SFG(inputs=inputs, outputs=outputs, _take_ownership=True)
+    return SFG(
+        inputs=inputs,
+        outputs=outputs,
+        name=f"{points}-point Walsh-Hadamard transform" if name is None else name,
+        _take_ownership=True,
+    )

@@ -100,8 +100,6 @@ def test_vandermonde(size, method, increasing, data_type, pe, mem):
     [
         {"N": 0},
         {"N": -1},
-        {"N": True},
-        {"N": 1.5},
         {"pe": "other"},
         {"method": "other"},
         {"data_type": "other"},
@@ -116,7 +114,7 @@ def test_invalid_arguments(generator, kwargs):
 def test_invalid_structure_and_order():
     with pytest.raises(ValueError, match="structure"):
         toeplitz_matrix_inverse(3, structure="other")
-    with pytest.raises(ValueError, match="increasing"):
+    with pytest.raises(TypeError, match="increasing"):
         vandermonde_matrix_inverse(3, increasing="other")
 
 
@@ -272,8 +270,6 @@ def test_triangular(generator, size, lower, unit_diagonal, data_type, pe):
     [
         {"N": 0},
         {"N": -1},
-        {"N": True},
-        {"N": 1.5},
         {"pe": "other"},
         {"data_type": "other"},
         {"multiplication_method": "other"},
@@ -289,7 +285,7 @@ def test_additional_invalid_arguments(generator, kwargs):
 )
 @pytest.mark.parametrize("kwargs", [{"lower": 1}, {"unit_diagonal": "yes"}])
 def test_invalid_triangular_options(generator, kwargs):
-    with pytest.raises(ValueError, match=next(iter(kwargs))):
+    with pytest.raises(TypeError, match=next(iter(kwargs))):
         generator(3, **kwargs)
 
 

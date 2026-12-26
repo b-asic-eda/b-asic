@@ -17,6 +17,7 @@ from b_asic.core_operations import (
 )
 from b_asic.port import OutputPort
 from b_asic.sfg import SFG
+from b_asic.sfg_generators._validation import _positive_int, _validate_choice
 from b_asic.special_operations import Compression, Delay, Expansion, Input, Output
 
 
@@ -36,10 +37,10 @@ def cic(
     r"""
     Generate a conventional cascaded integrator-comb (CIC) filter.
 
-    A decimator has *stages* integrators, a compression by *factor*, and
-    *stages* combs. An interpolator has *stages* combs, an expansion by
-    *factor*, and *stages* integrators. The combs always operate at the
-    lower sample rate, with *differential_delay* delays per comb.
+    A decimator has ``stages`` integrators, a compression by ``factor``, and
+    ``stages`` combs. An interpolator has ``stages`` combs, an expansion by
+    ``factor``, and ``stages`` integrators. The combs always operate at the
+    lower sample rate, with ``differential_delay`` delays per comb.
 
     At the higher sample rate, the equivalent FIR transfer function is
 
@@ -48,10 +49,10 @@ def cic(
         H(z) = \left(\frac{1-z^{-RM}}{1-z^{-1}}\right)^N
              = \left(\sum_{k=0}^{RM-1} z^{-k}\right)^N,
 
-    where :math:`R` is *factor*, :math:`M` is *differential_delay*, and
-    :math:`N` is *stages*. No multipliers are used unless normalization
+    where :math:`R` is ``factor``, :math:`M` is ``differential_delay``, and
+    :math:`N` is ``stages``. No multipliers are used unless normalization
     requires one. All delay states start at zero.
-    The input and output are named ``x`` and ``y``. Integrators and combs
+    Integrators and combs
     have zero-based stage names; the optional normalization multiplier is ``gain``.
 
     Parameters
@@ -63,8 +64,8 @@ def cic(
     differential_delay : int, default: 1
         Positive comb delay at the lower sample rate, :math:`M`.
         Common configurations use 1 or 2.
-    name : :data:`~b_asic.types.Name`, optional
-        The name of the SFG. If None, "CIC decimator" or "CIC interpolator".
+    name : str, optional
+        Graph name. Defaults to ``"CIC decimator"`` or ``"CIC interpolator"``.
     mode : {"decimation", "interpolation"}, default: "decimation"
         Whether to decrease or increase the sample rate.
     normalize : bool, default: False
@@ -73,7 +74,7 @@ def cic(
         :math:`R/(RM)^N` to compensate for zero insertion.
     phase : int, default: 0
         Retained phase for decimation, or nonzero phase for interpolation,
-        in the range ``0 <= phase < factor``.
+        in the range :math:`0\le p<R`.
     mult_properties : dictionary, optional
         Properties passed to the normalization
         :class:`~b_asic.core_operations.ConstantMultiplication`, if needed.
@@ -87,7 +88,9 @@ def cic(
     Returns
     -------
     :class:`~b_asic.sfg.SFG`
-        CIC filter with one input and one output.
+        One input ``x`` and one output ``y``. The output rate is :math:`1/R`
+        times the input rate for decimation and :math:`R` times it for
+        interpolation.
 
     Notes
     -----
@@ -111,12 +114,8 @@ def cic(
         ("stages", stages),
         ("differential_delay", differential_delay),
     ):
-        if isinstance(value, bool) or not isinstance(value, int):
-            raise TypeError(f"{parameter} must be an integer")
-        if value < 1:
-            raise ValueError(f"{parameter} must be positive")
-    if mode not in ("decimation", "interpolation"):
-        raise ValueError("mode must be 'decimation' or 'interpolation'")
+        _positive_int(value, parameter)
+    _validate_choice(mode, "mode", ("decimation", "interpolation"))
 
     converter = (
         Compression(factor, phase=phase, name="decimator")
@@ -168,6 +167,7 @@ def cic(
 def fir(
     coefficients: Sequence[complex],
     name: str | None = None,
+    *,
     symmetric: bool = False,
     transposed: bool = False,
     mult_properties: dict[str, int] | dict[str, dict[str, int]] | None = None,
@@ -176,24 +176,19 @@ def fir(
     r"""
     Generate a signal flow graph of an FIR filter.
 
-    The *coefficients* parameter is a sequence of impulse response values::
+    For impulse response :math:`h_0,\ldots,h_N`, the filter computes
 
-        coefficients = [h0, h1, h2, ..., hN]
+    .. math::
 
-    Leading to the transfer function:
-
-    .. math:: \sum_{i=0}^N h_iz^{-i}
-
-    The input and output are named ``x`` and ``y``. Coefficient multipliers
-    are named ``h[i]`` using their original coefficient indices, including
-    in transposed structures. A symmetric pair shares one multiplier name.
+        y[n]=\sum_{i=0}^N h_i x[n-i],\qquad
+        H(z)=\sum_{i=0}^N h_i z^{-i}.
 
     Parameters
     ----------
     coefficients : 1D-array
         Coefficients to use for the FIR filter section.
-    name : :data:`~b_asic.types.Name`, optional
-        The name of the SFG. If None, "Direct-form FIR filter".
+    name : str, optional
+        Graph name. Defaults to ``"Direct-form FIR filter"``.
     symmetric : bool, optional
         Whether to generate a symmetric FIR structure.
     transposed : bool, optional
@@ -206,8 +201,12 @@ def fir(
     Returns
     -------
     :class:`~b_asic.sfg.SFG`
-        Signal flow graph implementing the FIR filter with the given coefficients
-        and structure options.
+        One input ``x`` and one filtered output ``y``.
+
+    Notes
+    -----
+    Coefficient multipliers are named ``h[i]`` using their original indices,
+    including in transposed structures. A symmetric pair shares one multiplier.
     """
     np_coefficients = np.atleast_1d(np.squeeze(np.asarray(coefficients)))
     taps = len(np_coefficients)
@@ -314,14 +313,48 @@ def direct_form_1_iir(
     b: Sequence[complex],
     a: Sequence[complex],
     name: str | None = None,
+    *,
     mult_properties: dict[str, int] | dict[str, dict[str, int]] | None = None,
     add_properties: dict[str, int] | dict[str, dict[str, int]] | None = None,
 ) -> SFG:
-    """
-    Generate a direct-form IIR filter of type I with coefficients a and b.
+    r"""
+    Generate a direct-form I IIR filter.
 
-    Input/output names are ``x``/``y``. Feed-forward coefficient multipliers
-    are ``b[i]``; feedback multipliers are ``-a[i]`` to include their sign.
+    For :math:`a_0=1`, the transfer function is
+
+    .. math::
+
+        H(z)=\frac{\sum_{i=0}^N b_i z^{-i}}{1+\sum_{i=1}^N a_i z^{-i}}.
+
+    Separate input and output delay lines implement
+
+    .. math::
+
+        y[n]=\sum_{i=0}^N b_i x[n-i]-\sum_{i=1}^N a_i y[n-i].
+
+    Parameters
+    ----------
+    b : sequence of numbers
+        Numerator coefficients :math:`b_0,\ldots,b_N`, with :math:`N\ge 1`.
+    a : sequence of numbers
+        Denominator coefficients :math:`a_0,\ldots,a_N` of the same length
+        as ``b``, with ``a[0] == 1``.
+    name : str, optional
+        Graph name. Defaults to ``"Direct-form I IIR filter"``.
+    mult_properties : dict, optional
+        Properties passed to :class:`~b_asic.core_operations.ConstantMultiplication`.
+    add_properties : dict, optional
+        Properties passed to :class:`~b_asic.core_operations.Addition`.
+
+    Returns
+    -------
+    :class:`~b_asic.sfg.SFG`
+        One input ``x`` and one filtered output ``y``.
+
+    Notes
+    -----
+    The graph uses :math:`2N` delays. Feedforward and feedback multipliers are
+    named ``b[i]`` and ``-a[i]``, respectively. Unity multipliers are omitted.
     """
     if len(a) < 2 or len(b) < 2:
         raise ValueError(
@@ -403,14 +436,49 @@ def direct_form_2_iir(
     b: Sequence[complex],
     a: Sequence[complex],
     name: str | None = None,
+    *,
     mult_properties: dict[str, int] | dict[str, dict[str, int]] | None = None,
     add_properties: dict[str, int] | dict[str, dict[str, int]] | None = None,
 ) -> SFG:
-    """
-    Generate a direct-form IIR filter of type II with coefficients a and b.
+    r"""
+    Generate a direct-form II IIR filter.
 
-    Input/output names are ``x``/``y``. Feed-forward coefficient multipliers
-    are ``b[i]``; feedback multipliers are ``-a[i]`` to include their sign.
+    For :math:`a_0=1`, the transfer function is
+
+    .. math::
+
+        H(z)=\frac{\sum_{i=0}^N b_i z^{-i}}{1+\sum_{i=1}^N a_i z^{-i}}.
+
+    One delay line stores the intermediate sequence :math:`w[n]`:
+
+    .. math::
+
+        w[n]=x[n]-\sum_{i=1}^N a_i w[n-i],\qquad
+        y[n]=\sum_{i=0}^N b_i w[n-i].
+
+    Parameters
+    ----------
+    b : sequence of numbers
+        Numerator coefficients :math:`b_0,\ldots,b_N`, with :math:`N\ge 1`.
+    a : sequence of numbers
+        Denominator coefficients :math:`a_0,\ldots,a_N` of the same length
+        as ``b``, with ``a[0] == 1``.
+    name : str, optional
+        Graph name. Defaults to ``"Direct-form II IIR filter"``.
+    mult_properties : dict, optional
+        Properties passed to :class:`~b_asic.core_operations.ConstantMultiplication`.
+    add_properties : dict, optional
+        Properties passed to :class:`~b_asic.core_operations.Addition`.
+
+    Returns
+    -------
+    :class:`~b_asic.sfg.SFG`
+        One input ``x`` and one filtered output ``y``.
+
+    Notes
+    -----
+    The graph uses :math:`N` delays. Feedforward and feedback multipliers are
+    named ``b[i]`` and ``-a[i]``, respectively. Unity multipliers are omitted.
     """
     if len(a) < 2 or len(b) < 2:
         raise ValueError(

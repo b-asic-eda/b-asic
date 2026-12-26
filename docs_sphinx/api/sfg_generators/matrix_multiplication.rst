@@ -4,8 +4,8 @@ Matrix multiplication
 
 .. currentmodule:: b_asic.sfg_generators
 
-Both generators multiply an :math:`m \times n` matrix by an
-:math:`n \times p` matrix. The conventional algorithm computes each
+Both generators multiply an :math:`M \times N` matrix by an
+:math:`N \times P` matrix. The conventional algorithm computes each
 output independently. Strassen's algorithm trades block multiplications
 for additions and subtractions, but padding can offset the savings.
 
