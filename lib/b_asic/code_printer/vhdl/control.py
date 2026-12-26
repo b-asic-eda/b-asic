@@ -18,6 +18,7 @@ from b_asic.core_operations import Constant
 from b_asic.data_type import NumRepresentation, _VhdlDataType
 from b_asic.quantization import OverflowMode
 from b_asic.signal_type import SignalType
+from b_asic.special_arithmetic_operations import JacobiPivot, ReplaceZeroWithIndicator
 from b_asic.utils import _fixed_point_bits
 
 if TYPE_CHECKING:
@@ -109,7 +110,7 @@ def unique_sources(assignments: list[tuple[int, str]]) -> list[str]:
     return list(dict.fromkeys(signal for _, signal in assignments))
 
 
-def _constant_bits(value, dt: _VhdlDataType) -> int:
+def constant_bits(value, dt: _VhdlDataType) -> int:
     """Quantize a scalar constant once and return its unsigned encoding."""
     if dt.num_repr == NumRepresentation.FLOATING_POINT:
         if isinstance(value, apy.APyFloat):
@@ -151,12 +152,49 @@ def _constant_bits(value, dt: _VhdlDataType) -> int:
     )
 
 
+def _pivot_threshold(value: float, dt: _VhdlDataType) -> int:
+    """First representable magnitude >= value, without wrapping the threshold."""
+    if value == 0:
+        return 0
+    if dt.num_repr == NumRepresentation.FLOATING_POINT:
+        return (
+            apy.APyFloat.from_float(value, exp_bits=11, man_bits=52)
+            .cast(
+                exp_bits=dt.exp_bits,
+                man_bits=dt.man_bits,
+                quantization=apy.QuantizationMode.TO_POS,
+            )
+            .to_bits()
+        )
+    numerator, denominator = value.as_integer_ratio()
+    numerator <<= max(dt.frac_bits, 0)
+    denominator <<= max(-dt.frac_bits, 0)
+    # One past the largest unsigned word is an always-inactive threshold.
+    return min(-(-numerator // denominator), 1 << dt.bits)
+
+
 def pe_control_table(
     pe: "ProcessingElement", dt: _VhdlDataType
 ) -> dict[str, "ControlTable"]:
     """Use encoded constant words for formats without numeric control values."""
     from b_asic.architecture import ControlTable  # noqa: PLC0415
 
+    if pe.operation_type is JacobiPivot:
+        thresholds = {
+            p.start_time: _pivot_threshold(p.operation.threshold, dt)
+            for p in pe.processes
+        }
+        retain = {p.start_time: p.operation.retain_small_pivots for p in pe.processes}
+        width = dt.bits + int(max(thresholds.values()) >= 1 << dt.bits)
+        return {
+            "threshold": ControlTable("threshold", (width, 0), thresholds, False),
+            "retain_small_pivots": ControlTable(
+                "retain_small_pivots", (1, 0), retain, False
+            ),
+        }
+    if pe.operation_type is ReplaceZeroWithIndicator and dt.is_complex:
+        values = {p.start_time: bool(p.operation.real_valued) for p in pe.processes}
+        return {"real_only": ControlTable("real_only", (1, 0), values, False)}
     if not issubclass(pe.operation_type, Constant):
         return pe.control_table
     kind = pe.processes[0].operation.output(0).signal_type
@@ -168,7 +206,7 @@ def pe_control_table(
     for component in components:
         name = f"value_{component}" if dt.is_complex else "value"
         values = {
-            process.start_time: _constant_bits(
+            process.start_time: constant_bits(
                 getattr(process.operation.value, component), dt
             )
             for process in pe.processes

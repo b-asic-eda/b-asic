@@ -17,6 +17,7 @@ from b_asic.code_printer.vhdl import (
     common,
     control,
     givens,
+    guarded,
     memory_storage,
     processing_element,
     register_storage,
@@ -1130,6 +1131,8 @@ class VhdlPrinter(Printer):
             if issubclass(pe.operation_type, (MemoryRead, MemoryWrite)):
                 # The read latency belongs to the external memory, not PE registers.
                 return (0, 0)
+            if pe.operation_type in guarded.OPERATIONS:
+                return guarded.register_split(pe)
             # Default to latency-based register insertion
             latency = pe._latency
             fixed = self._dt.num_repr == NumRepresentation.FIXED_POINT
@@ -1224,6 +1227,8 @@ class VhdlPrinter(Printer):
         dt = self._dt.for_resource(pe)
         n_in = split[0]
         operand_ports = {}
+        if pe.operation_type in guarded.OPERATIONS:
+            n_in += min(pe.processes[0].operation.input_latency_offsets)
         if (
             pe.operation_type is ConstantGivensRotation
             and dt.num_repr == NumRepresentation.FIXED_POINT
@@ -1669,6 +1674,26 @@ class VhdlPrinter(Printer):
             else components[0]
         )
         common.write(code, 1, f"res_overflow_{port} <= {value};")
+
+    def _print_guarded(self, pe: "ProcessingElement", **kwargs) -> tuple[WLS, CODE]:
+        core = guarded.GuardedWords(self._dt)
+        split = self._register_split or guarded.register_split(pe)
+        results, remaining = core.generate(pe, split)
+        if self._register_split is not None:
+            self._register_split = remaining
+        ports = pe.processes[0].operation.output_port_mapping
+        for port, words in zip(ports, results, strict=True):
+            self._write_value_result(
+                core.declarations,
+                core.code,
+                [self._dt.scalar_from_bits(word) for word in words],
+                port,
+            )
+        return [], (core.declarations.getvalue(), core.code.getvalue())
+
+    print_ConditionalNegation = _print_guarded
+    print_ReplaceZeroWithIndicator = _print_guarded
+    print_JacobiPivot = _print_guarded
 
     def print_Negation_fixed_point_real(
         self, pe: "ProcessingElement", **kwargs
@@ -3217,8 +3242,6 @@ class VhdlPrinter(Printer):
     def print_CopySign_floating_point_real(
         self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
-        if self._fp_backend != "amd":
-            return self.print_default(**kwargs)
         return self._print_fp_signs(copy_sign=True, **kwargs)
 
     def _print_fp_signs(

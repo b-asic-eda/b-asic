@@ -320,7 +320,9 @@ def test_wide_fixed_saturation(tmp_path, package):
     )
 
 
-def check_operation(tmp_path, cls, dt, package, cases, latency=0, integer=None):
+def check_operation(
+    tmp_path, cls, dt, package, cases, latency=0, integer=None, **options
+):
     printer = VhdlPrinter(
         dt=dt,
         vhdl_2008=package,
@@ -328,8 +330,8 @@ def check_operation(tmp_path, cls, dt, package, cases, latency=0, integer=None):
         integer_signed=integer[1] if integer else True,
     )
     kind = SignalType.INTEGER if integer else SignalType.ALGORITHM
-    inputs = [Input(signal_type=kind) for _ in range(2 if cls in BINARY else 1)]
-    operation = cls(*inputs, latency=latency, execution_time=1)
+    inputs = [Input(signal_type=kind) for _ in cases[0][0]]
+    operation = cls(*inputs, latency=latency, execution_time=1, **options)
     operation.graph_id = "operation0"
     pe = ProcessingElement(
         ProcessCollection([OperatorProcess(0, operation)], 8), entity_name="dut"
