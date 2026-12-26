@@ -2,9 +2,9 @@ import pytest
 
 from b_asic.architecture import Architecture, Memory
 from b_asic.code_printer import VhdlPrinter
-from b_asic.code_printer.test import cocotb_test, get_runner
 from b_asic.code_printer.vhdl import control
 from b_asic.data_type import DataType
+from test.codegen._cocotb import cocotb_test, get_runner
 
 
 @pytest.mark.vhdl

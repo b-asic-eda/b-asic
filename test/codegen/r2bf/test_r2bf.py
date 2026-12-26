@@ -3,8 +3,8 @@ import re
 import pytest
 
 from b_asic.code_printer import VhdlPrinter
-from b_asic.code_printer.test import cocotb_test, get_runner
 from b_asic.data_type import DataType
+from test.codegen._cocotb import cocotb_test, get_runner
 
 
 @pytest.mark.parametrize("centralized", [False, True])

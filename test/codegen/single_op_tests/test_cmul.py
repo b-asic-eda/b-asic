@@ -7,13 +7,13 @@ import pytest
 
 from b_asic.architecture import Architecture, ProcessingElement, _fixed_point_bits
 from b_asic.code_printer import VhdlPrinter
-from b_asic.code_printer.test import cocotb_test, get_runner
 from b_asic.core_operations import ConstantMultiplication
 from b_asic.data_type import DataType
 from b_asic.quantization import OverflowMode, QuantizationMode
 from b_asic.schedule import Schedule
 from b_asic.sfg import SFG
 from b_asic.special_operations import Input, Output
+from test.codegen._cocotb import cocotb_test, get_runner
 
 # Test parameters: (data_type, latency, value, test_cases)
 # test_cases: list of input values

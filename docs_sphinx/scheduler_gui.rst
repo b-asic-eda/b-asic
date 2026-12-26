@@ -78,17 +78,6 @@ scheduler\_gui.timeline\_item module
    :undoc-members:
    :show-inheritance:
 
-Helper module
--------------
-
-scheduler\_gui.compile module
------------------------------
-
-.. automodule:: b_asic.scheduler_gui.compile
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
 Preference types
 ----------------
 

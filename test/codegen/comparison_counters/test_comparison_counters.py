@@ -16,9 +16,9 @@ from b_asic import (
 )
 from b_asic.architecture import Architecture, Memory, ProcessingElement
 from b_asic.code_printer import VhdlPrinter
-from b_asic.code_printer.test import get_runner
 from b_asic.data_type import DataType
 from b_asic.resources import ProcessCollection
+from test.codegen._cocotb import get_runner
 
 LIMIT = 1023
 THRESHOLDS = (0.25, 0.5)
