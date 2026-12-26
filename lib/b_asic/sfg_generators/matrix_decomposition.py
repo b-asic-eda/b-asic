@@ -2198,6 +2198,13 @@ def _qr_reciprocal(arithmetic, value):
     )
 
 
+def _zero_pair(x, y) -> bool:
+    """Whether both rotation inputs are literal zeros at graph construction."""
+    return (
+        isinstance(x, Constant) and isinstance(y, Constant) and x.value == y.value == 0
+    )
+
+
 def _qr_rotate(arithmetic, x, y, c, s):
     """Apply [[c, s], [-conj(s), conj(c)]] to a pair of rows."""
     if arithmetic.pe != "givens":
@@ -2211,6 +2218,9 @@ def _qr_rotate(arithmetic, x, y, c, s):
                 False,
             ),
         )
+    # Keep structural zeros intact so later rotations can skip them too.
+    if _zero_pair(x, y):
+        return x, y
     if arithmetic.data_type == "real":
         return GivensRotation(x, y, c, s).outputs
 
@@ -2225,15 +2235,24 @@ def _qr_rotate(arithmetic, x, y, c, s):
 
     xr, xi = arithmetic.components(x)
     yr, yi = arithmetic.components(y)
-    xi = Constant(0) if xi is None else xi
-    yi = Constant(0) if yi is None else yi
+    real_inputs = xi is None and yi is None
+    if real_inputs and _zero_pair(xr, yr):
+        return x, y
     ur, vr = GivensRotation(xr, yr, cr, sr).outputs
-    ui, vi = GivensRotation(xi, yi, cr, sr).outputs
+    if real_inputs:
+        ui = vi = None
+    else:
+        xi = Constant(0) if xi is None else xi
+        yi = Constant(0) if yi is None else yi
+        ui, vi = GivensRotation(xi, yi, cr, sr).outputs
     if ci is None and si is None:
         return arithmetic.from_components(ur, ui), arithmetic.from_components(vr, vi)
     ci = Constant(0) if ci is None else ci
     si = Constant(0) if si is None else si
     pr, qr = GivensRotation(xr, yr, ci, si).outputs
+    if real_inputs:
+        # Only the imaginary coefficients contribute to the imaginary outputs.
+        return arithmetic.from_components(ur, pr), arithmetic.from_components(vr, -qr)
     pi, qi = GivensRotation(xi, yi, ci, si).outputs
     return (
         arithmetic.from_components(ur - pi, ui + pr),
