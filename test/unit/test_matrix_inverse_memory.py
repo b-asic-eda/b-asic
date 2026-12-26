@@ -44,14 +44,14 @@ _GENERATORS_AND_MODES = [
 ]
 
 
-@pytest.mark.parametrize(
-    ("generator", "selector"),
-    [
-        (triangular_matrix_inverse, "method"),
-        (ldlt_matrix_inverse, "mode"),
-        (cholesky_matrix_inverse, "mode"),
-    ],
-)
+_RECURSIVE_GENERATORS = [
+    (triangular_matrix_inverse, "method"),
+    (ldlt_matrix_inverse, "mode"),
+    (cholesky_matrix_inverse, "mode"),
+]
+
+
+@pytest.mark.parametrize(("generator", "selector"), _RECURSIVE_GENERATORS)
 def test_hybrid_split(generator, selector):
     size = 7
     lower = np.tril_indices(size)
@@ -84,6 +84,61 @@ def test_hybrid_split(generator, selector):
         generator(size, hybrid_split=2)
 
 
+@pytest.mark.parametrize(("generator", "selector"), _RECURSIVE_GENERATORS)
+def test_recursive_merge_options(generator, selector):
+    options = {selector: "recursive"}
+    for invalid in ("", "C", "BAZ"):
+        with pytest.raises(ValueError, match="merge_method"):
+            generator(4, **options, merge_method=invalid)
+    with pytest.raises(TypeError, match="merge_method"):
+        generator(4, **options, merge_method=1)
+    with pytest.raises(ValueError, match="merge_method"):
+        generator(4, merge_method="B")
+
+    def counts(plan):
+        graph = generator(8, **options, merge_method=plan)
+        counts = graph.operation_counter().copy()
+        # A solve replaces some additions by subtractions, not extra work.
+        counts["add"] += counts.pop("sub", 0)
+        return counts
+
+    default = counts(None)
+    for plan in ("A", "B", "D", "BA", "ADB"):
+        assert counts(plan) == default
+
+
+@pytest.mark.parametrize("generator", [ldlt_matrix_inverse, cholesky_matrix_inverse])
+@pytest.mark.parametrize("mode", ["recursive", "hybrid"])
+@pytest.mark.parametrize("plan", ["B", "D", "BA", "DB"])
+@pytest.mark.parametrize(
+    ("data_type", "pe"), [("real", None), ("complex", "addsub"), ("split", "mads")]
+)
+def test_factor_merge_values(generator, mode, plan, data_type, pe):
+    n = 7
+    rng = np.random.default_rng(42)
+    factor = rng.normal(size=(n, n))
+    if data_type != "real":
+        factor = factor + 1j * rng.normal(size=(n, n))
+    matrix = factor @ factor.conj().T + np.eye(n)
+    lower = np.tril_indices(n)
+    inputs = matrix[lower]
+    if data_type == "split":
+        inputs = np.column_stack((inputs.real, inputs.imag)).ravel()
+    graph = generator(
+        n,
+        mode=mode,
+        merge_method=plan,
+        hybrid_split=5 if mode == "hybrid" else None,
+        data_type=data_type,
+        pe=pe,
+        mem=True,
+    )
+    actual = np.asarray(graph.evaluate_outputs(inputs))
+    if data_type == "split":
+        actual = actual[::2] + 1j * actual[1::2]
+    np.testing.assert_allclose(actual, np.linalg.inv(matrix)[lower], atol=1e-12)
+
+
 @pytest.mark.parametrize("generator", [ldlt_matrix_inverse, cholesky_matrix_inverse])
 def test_recursive_factor_inverse_work_and_depth(generator):
     mult = generator(8, mode="mult")
@@ -92,6 +147,8 @@ def test_recursive_factor_inverse_work_and_depth(generator):
     assert recursive.operation_counter() == mult.operation_counter()
     eqs = generator(8, mode="eqs")
     assert len(recursive.get_precedence_list()) < len(eqs.get_precedence_list())
+    forward = generator(8, mode="recursive", merge_method="B")
+    assert len(forward.get_precedence_list()) < len(recursive.get_precedence_list())
     # Long dot products combine independent MADS pairs with a balanced sum.
     assert generator(8, mode="recursive", pe="mads").operation_counter()["add"] > 0
 

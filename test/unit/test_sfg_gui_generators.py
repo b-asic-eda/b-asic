@@ -54,7 +54,12 @@ def test_builtin_generator_configuration(qtbot, name):
     assert window.result() == QDialog.Accepted
 
 
-def test_literal_dropdowns_preserve_values_and_defaults(qtbot):
+@pytest.mark.parametrize(
+    ("size", "split", "merge_method"), [(2, 1, None), (5, 4, "BA")]
+)
+def test_literal_dropdowns_preserve_values_and_defaults(
+    qtbot, size, split, merge_method
+):
     window = GeneratorWindow(
         generators=[SFGGenerator(sfg_generators.ldlt_matrix_inverse)]
     )
@@ -83,18 +88,21 @@ def test_literal_dropdowns_preserve_values_and_defaults(qtbot):
     ]
     assert data_type.currentData() == "real"
     assert multiplication_method.currentData() == "four"
-    window._fields["N"].setText("2")
+    window._fields["N"].setText(str(size))
     mode.setCurrentIndex(3)
-    window._fields["hybrid_split"].setText("1")
+    window._fields["hybrid_split"].setText(str(split))
+    if merge_method is not None:
+        window._fields["merge_method"].setText(merge_method)
     pe.setCurrentIndex(1)
     mem.setChecked(True)
     data_type.setCurrentIndex(2)
     multiplication_method.setCurrentIndex(1)
     assert window.configuration() == {
-        "N": 2,
+        "N": size,
         "name": None,
         "mode": "hybrid",
-        "hybrid_split": 1,
+        "hybrid_split": split,
+        "merge_method": merge_method,
         "pe": "mads",
         "mem": True,
         "data_type": "split",

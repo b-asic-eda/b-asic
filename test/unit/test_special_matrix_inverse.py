@@ -236,6 +236,9 @@ def test_tridiagonal(size, structure, data_type, pe):
         (_recursive_triangular, 1),
         (_recursive_triangular, 4),
         (_recursive_triangular, 7),
+        (partial(_recursive_triangular, merge_method="B"), 5),
+        (partial(_recursive_triangular, merge_method="D"), 5),
+        (partial(_hybrid_triangular, hybrid_split=5, merge_method="BD"), 6),
         (_hybrid_triangular, 1),
         (_hybrid_triangular, 7),
     ],
@@ -282,6 +285,34 @@ def test_recursive_triangular_depth():
     for graph in (substitution, recursive):
         assert graph.operation_counter()["mul"] == 112
         assert len(graph.find_by_type(Reciprocal)) == 8
+
+
+@pytest.mark.parametrize("plan", ["A", "B", "D", "BA", "db", "AD"])
+def test_recursive_merge_dependencies(plan):
+    graph = triangular_matrix_inverse(8, method="recursive", merge_method=plan)
+
+    # A product does not depend on other entries in its own off-diagonal
+    # block. B reads earlier rows of that block, D reads later columns.
+    def depends_on(i, j, row, col):
+        def source(r, c):
+            output = graph.output_operations[r * (r + 1) // 2 + c]
+            return output.input(0).connected_source.operation
+
+        target = source(row, col)
+        pending = [source(i, j)]
+        seen = set()
+        while pending:
+            op = pending.pop()
+            if op is target:
+                return True
+            if op not in seen:
+                seen.add(op)
+                pending.extend(op.preceding_operations)
+        return False
+
+    for start, mid, method in [(0, 4, plan[0]), (0, 2, plan[-1]), (4, 6, plan[-1])]:
+        assert depends_on(mid + 1, start, mid, start) == (method.upper() == "B")
+        assert depends_on(mid, start, mid, start + 1) == (method.upper() == "D")
 
 
 def test_triangular_invalid_method():

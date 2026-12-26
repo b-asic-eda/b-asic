@@ -211,10 +211,10 @@ def test_terminal_and_remainder_blocks(size, structure, data_type):
 
 
 def test_hybrid_split_per_leaf():
-    options = {"mode": "hybrid", "hybrid_split": 3}
+    options = {"mode": "hybrid", "hybrid_split": 3, "merge_method": "BA"}
     graph = schur_matrix_inverse(
         7,
-        partition=(4, Leaf(3, options={"hybrid_split": 2})),
+        partition=(4, Leaf(3, options={"hybrid_split": 2, "merge_method": "D"})),
         leaf_method="cholesky",
         leaf_options=options,
     )
