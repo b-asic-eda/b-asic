@@ -7,6 +7,7 @@ import pytest
 
 from b_asic.core_operations import (
     Addition,
+    Constant,
     CopySign,
     GivensRotation,
     Hypot,
@@ -32,8 +33,10 @@ def test_qr_norm_range_and_rotation_pe(mode, data_type, method, pe):
     if data_type == "real":
         assert len(graph.find_by_type(Hypot)) == 3
         if pe == "givens":
-            # Five trailing-matrix updates and three rotations of three columns.
-            assert len(graph.find_by_type(GivensRotation)) == 14
+            # Of nine updates after five trailing-matrix rotations, one
+            # vanishes for identity columns, but not for the triangular inverse.
+            expected_rotations = 14 if mode == "implicitq" else 13
+            assert len(graph.find_by_type(GivensRotation)) == expected_rotations
     matrix = np.array([[3.0, 2.0, -1.0], [2.0, 4.0, 0.0], [-1.0, 0.0, 2.0]])
     if data_type != "real":
         matrix = matrix + 1j * np.array([[0, 1, -1], [-1, 0, 1], [1, -1, 0]])
@@ -47,6 +50,15 @@ def test_qr_norm_range_and_rotation_pe(mode, data_type, method, pe):
         if data_type == "split":
             result = result[::2] + 1j * result[1::2]
         np.testing.assert_allclose(result * scale, expected, rtol=1e-10, atol=1e-12)
+
+
+@pytest.mark.parametrize("mode", ["eqs", "mult", "implicitq", "implicitq_eqs"])
+@pytest.mark.parametrize("data_type", ["real", "complex", "split"])
+def test_qr_inverse_skips_zero_rotations(mode, data_type):
+    graph = qr_matrix_inverse(5, pe="givens", mode=mode, data_type=data_type)
+    for rotation in graph.find_by_type(GivensRotation):
+        sources = (port.connected_source.operation for port in rotation.inputs[:2])
+        assert not all(isinstance(op, Constant) and op.value == 0 for op in sources)
 
 
 @pytest.mark.parametrize("generator", [qr_decomposition, qr_matrix_inverse])
@@ -71,7 +83,7 @@ def test_expand_only_hypot_in_qr_inverse():
     expanded = graph.expand(Hypot)
     assert not expanded.find_by_type(Hypot)
     assert len(graph.find_by_type(Hypot)) == 3
-    assert len(expanded.find_by_type(GivensRotation)) == 14
+    assert len(expanded.find_by_type(GivensRotation)) == 13
     for kind, count in [(Multiplication, 6), (Addition, 3), (SquareRoot, 3)]:
         assert len(expanded.find_by_type(kind)) == len(graph.find_by_type(kind)) + count
     assert all(op.real_valued for op in expanded.find_by_type(SquareRoot))
