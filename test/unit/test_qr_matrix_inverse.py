@@ -12,12 +12,14 @@ from b_asic.core_operations import (
     GivensRotation,
     Hypot,
     Multiplication,
+    Reciprocal,
     SquareRoot,
 )
 from b_asic.sfg import SFG
 from b_asic.sfg_generators import qr_decomposition, qr_matrix_inverse
 from b_asic.sfg_generators._matrix_arithmetic import _MatrixArithmetic
-from b_asic.sfg_generators.matrix_decomposition import _qr_decomposition
+from b_asic.sfg_generators.matrix_decomposition import _qr_decomposition, _qr_rotate
+from b_asic.special_arithmetic_operations import SafeReciprocal
 from b_asic.special_operations import Input, MemoryRead, MemoryWrite, Output
 
 
@@ -62,6 +64,47 @@ def test_qr_inverse_skips_zero_rotations(mode, data_type):
 
 
 @pytest.mark.parametrize("generator", [qr_decomposition, qr_matrix_inverse])
+@pytest.mark.parametrize("pe", [None, "addsub", "mads"])
+def test_givens_lowering_skips_same_rotations_as_dedicated_pe(generator, pe):
+    dedicated = generator(4, pe="givens").operation_counter()
+    lowered = generator(4, method="givens", pe=pe).operation_counter()
+    # Each retained rotation needs four products, fused or standalone.
+    assert lowered["mul"] + lowered["mads"] == dedicated["mul"] + 4 * dedicated["grot"]
+
+
+@pytest.mark.parametrize("pe", [None, "addsub", "mads", "givens"])
+@pytest.mark.parametrize("data_type", ["real", "complex", "split"])
+def test_givens_zero_pair_survives_lowering(pe, data_type):
+    a = _MatrixArithmetic(data_type, "four", pe)
+    x = a.constant(0)
+    y = a.from_components(Constant(-0.0).output(0))
+    c, s = a.constant(1), a.constant(0)
+    u, v = _qr_rotate(a, x, y, c, s)
+    assert u is x
+    assert v is y
+
+
+@pytest.mark.parametrize("imaginary", [False, True])
+def test_split_givens_skips_zero_component_pair(imaginary):
+    a = _MatrixArithmetic("split", "four", "givens")
+    inputs = [Input(), Input()]
+    x, y = [
+        a.from_components(Constant(0), part)
+        if imaginary
+        else a.from_components(part, Constant(0))
+        for part in inputs
+    ]
+    c = a.from_components(Constant(2), Constant(3))
+    s = a.from_components(Constant(4), Constant(5))
+    u, v = _qr_rotate(a, x, y, c, s)
+    graph = SFG(inputs, [Output(p) for z in (u, v) for p in a.components(z)])
+    assert len(graph.find_by_type(GivensRotation)) == 2
+    # c*x + s*y, conj(c)*y - conj(s)*x for x=1, y=2, optionally times j.
+    expected = [-13, 10, 1, 0] if imaginary else [10, 13, 0, -1]
+    assert graph.evaluate(1, 2) == expected
+
+
+@pytest.mark.parametrize("generator", [qr_decomposition, qr_matrix_inverse])
 def test_givens_pe_selects_method_and_handles_zero_pairs(generator):
     graph = generator(3, pe="givens", mem=True)
     assert graph.find_by_type(GivensRotation)
@@ -76,6 +119,35 @@ def test_givens_pe_selects_method_and_handles_zero_pairs(generator):
     )
     with pytest.raises(ValueError, match="Householder"):
         generator(3, method="householder", pe="givens")
+
+
+@pytest.mark.parametrize("mode", ["eqs", "mult", "implicitq", "implicitq_eqs"])
+@pytest.mark.parametrize("data_type", ["real", "complex", "split"])
+def test_givens_inverse_shares_final_pivot_reciprocals(mode, data_type):
+    graph = qr_matrix_inverse(4, pe="givens", mode=mode, data_type=data_type)
+    # Six rotations supply the first three pivot inverses. Only the last
+    # diagonal entry needs a separate reciprocal.
+    assert len(graph.find_by_type(Reciprocal)) == 4
+    assert len(graph.find_by_type(SafeReciprocal)) == 3
+
+    # The first two rotations encounter (0, 0) before a nonzero first pivot.
+    matrix = np.array([[0, 2, 0, 0], [2, 1, 1, 0], [0, 1, 3, 2], [0, 0, 2, 4.0]])
+    indices = np.tril_indices(4)
+    values = matrix[indices]
+    if data_type == "split":
+        values = np.column_stack((values, np.zeros_like(values))).ravel()
+    result = np.asarray(graph.evaluate_outputs(values))
+    if data_type == "split":
+        result = result[::2] + 1j * result[1::2]
+    np.testing.assert_allclose(result, np.linalg.inv(matrix)[indices], atol=1e-12)
+
+
+def test_givens_decomposition_guards_all_rotations():
+    graph = qr_decomposition(4, pe="givens")
+    assert len(graph.find_by_type(SafeReciprocal)) == 6
+    result = graph.evaluate_outputs(np.zeros(16))
+    np.testing.assert_array_equal(np.reshape(result[:16], (4, 4)), np.eye(4))
+    np.testing.assert_array_equal(result[16:], np.zeros(10))
 
 
 def test_expand_only_hypot_in_qr_inverse():

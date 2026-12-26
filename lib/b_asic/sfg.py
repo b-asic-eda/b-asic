@@ -4552,7 +4552,8 @@ class SFG(AbstractOperation):
         value, square root, reciprocal, reciprocal square root, copy-sign,
         min/max, comparators, radix-2 butterflies,
         real AddSub operations (including their power-of-two scaling), Comparison
-        predicates, Select, and ReplaceZero. Select conditions must come from
+        predicates, Select, ReplaceZero, ReplaceZeroWithIndicator, and
+        SafeReciprocal. Select conditions must come from
         Comparison operations or subclasses. Exposed predicate values use 0/1
         real indicators. Conditional stateful graphs and those using reciprocal
         square roots emit a noncomputable step.
@@ -4584,6 +4585,9 @@ class SFG(AbstractOperation):
             ReciprocalSquareRoot,
             _lean_literal,
         )
+        from b_asic.special_arithmetic_operations import (  # noqa: PLC0415
+            ReplaceZeroWithIndicator,
+        )
         from b_asic.utility_operations import DontCare  # noqa: PLC0415
 
         graph = self.flatten()
@@ -4612,7 +4616,16 @@ class SFG(AbstractOperation):
             op.output(0) for op in graph.operations if isinstance(op, Comparison)
         }
         noncomputable_step = bool(predicates) or any(
-            isinstance(op, (CopySign, Hypot, ReplaceZero, ReciprocalSquareRoot))
+            isinstance(
+                op,
+                (
+                    CopySign,
+                    Hypot,
+                    ReplaceZero,
+                    ReplaceZeroWithIndicator,
+                    ReciprocalSquareRoot,
+                ),
+            )
             for op in graph.operations
         )
         values = {

@@ -36,6 +36,7 @@ from b_asic.special_arithmetic_operations import (
     JacobiParameters,
     JacobiPivot,
     JacobiPivotParams,
+    SafeReciprocal,
 )
 from b_asic.utility_operations import Sink
 
@@ -208,6 +209,8 @@ def qr_decomposition(
     method : {"householder", "givens"}, optional
         Default to Householder reflections unless ``pe="givens"`` is selected.
         Both methods use :class:`~b_asic.core_operations.Hypot` for column norms.
+        Givens rotations use :class:`~b_asic.special_arithmetic_operations.SafeReciprocal`
+        to select the identity rotation when both entries are zero.
     pe : {"addsub", "mads", "givens", None}, optional
         Select AddSub, multiply-add/subtract, or separate arithmetic operations.
         With ``"givens"``, use :class:`~b_asic.core_operations.GivensRotation`
@@ -787,7 +790,7 @@ def _givens_tridiagonalize(matrix, a):
     for k in range(n - 2):
         for q in range(n - 1, k + 1, -1):
             p = q - 1
-            norm, c, s = _givens_coefficients(a, matrix[p][k], matrix[q][k])
+            norm, c, s, _ = _givens_coefficients(a, matrix[p][k], matrix[q][k])
             matrix[p][k] = norm
             rotations.append((p, q, c, s))
             for j in range(k + 1, p):
@@ -816,8 +819,8 @@ def _solve_tridiagonal(d, lower, iterations, threshold, values_only, a, real, ke
         if not phases:
             continue
         if a.has_imaginary(entry):
-            norm, zero = _qr_safe_norm(a, a.from_components(edges[-1]))
-            unit = _qr_mac(a, zero, entry, a.reciprocal(norm, real_valued=True))
+            inverse, zero = _safe_norm_reciprocal(a, edges[-1])
+            unit = _qr_mac(a, zero, entry, inverse)
             phases.append(_qr_mac(a, None, phases[-1], unit))
         else:
             phases.append(phases[-1])
@@ -937,7 +940,7 @@ def _deflate_poles(d, z, basis, rho, threshold, real):
     # Carry the surviving component to the right, also across zero weights.
     for i in range(n - 1):
         j = i + 1
-        norm, c, s = _givens_coefficients(real, z[j], -z[i])
+        norm, c, s, _ = _givens_coefficients(real, z[j], -z[i])
         gap = _qr_addsub(real, d[j], d[i], False)
         gs = _qr_mac(real, None, gap, s)
         error = Absolute(_qr_mac(real, None, gs, c), real_valued=True)
@@ -1228,7 +1231,7 @@ def singular_value_decomposition(
                     kernel,
                 )
             _materialize_split(a, matrix, U, V)
-        sigma = _svd_diagonal(matrix, U, a, real)
+        sigma = _svd_diagonal(matrix, U, a)
     else:
         U = [] if values_only else matrix
         sigma = _one_sided_jacobi(
@@ -1633,7 +1636,7 @@ def _two_sided_step(matrix, U, V, p, q, threshold, a, real, keep_p, keep_q, kern
     _jacobi_rotate_columns(V, p, q, right, a)
 
 
-def _svd_diagonal(matrix, U, a, real):
+def _svd_diagonal(matrix, U, a):
     """Move the phase of each diagonal entry into U, preserving zero columns."""
     sigma = []
     for j, row in enumerate(matrix):
@@ -1646,13 +1649,8 @@ def _svd_diagonal(matrix, U, a, real):
             for u_row in U:
                 u_row[j] = ConditionalNegation(u_row[j], value, zero_at_zero=False)
             continue
-        inv = Reciprocal(real.replace_zero(length), real_valued=True)
-        phase = _select_scalar(
-            GreaterThan(length, Constant(0)),
-            _qr_mac(a, None, value, a.from_components(inv)),
-            a.constant(1),
-            a,
-        )
+        inv, is_zero = _safe_norm_reciprocal(a, length)
+        phase = _qr_mac(a, is_zero, value, inv)
         for u_row in U:
             u_row[j] = _qr_mac(a, None, u_row[j], phase)
     return sigma
@@ -2168,11 +2166,10 @@ def _qr_addsub(arithmetic, left, right, is_add=True):
     return left + right if is_add else left - right
 
 
-def _qr_safe_norm(arithmetic, norm):
-    """Replace a zero norm with one, returning its zero indicator."""
-    safe_norm = arithmetic.replace_zero(norm, 1)
-    is_zero = _qr_addsub(arithmetic, safe_norm, norm, False)
-    return safe_norm, is_zero
+def _safe_norm_reciprocal(arithmetic, norm):
+    """Lift both real outputs of a guarded norm reciprocal into matrix arithmetic."""
+    inverse, is_zero = SafeReciprocal(norm, real_valued=True).outputs
+    return arithmetic.from_components(inverse), arithmetic.from_components(is_zero)
 
 
 def _qr_squared_norm(arithmetic, values):
@@ -2198,15 +2195,12 @@ def _qr_reciprocal(arithmetic, value):
     )
 
 
-def _zero_pair(x, y) -> bool:
-    """Whether both rotation inputs are literal zeros at graph construction."""
-    return (
-        isinstance(x, Constant) and isinstance(y, Constant) and x.value == y.value == 0
-    )
-
-
 def _qr_rotate(arithmetic, x, y, c, s):
     """Apply [[c, s], [-conj(s), conj(c)]] to a pair of rows."""
+    # Preserve structural zeros before lowering to any PE, so later rotations
+    # can skip the same pair without first propagating constants through it.
+    if arithmetic.is_zero(x) and arithmetic.is_zero(y):
+        return x, y
     if arithmetic.pe != "givens":
         return (
             _qr_mac(arithmetic, _qr_mac(arithmetic, None, c, x), s, y),
@@ -2218,9 +2212,6 @@ def _qr_rotate(arithmetic, x, y, c, s):
                 False,
             ),
         )
-    # Keep structural zeros intact so later rotations can skip them too.
-    if _zero_pair(x, y):
-        return x, y
     if arithmetic.data_type == "real":
         return GivensRotation(x, y, c, s).outputs
 
@@ -2235,10 +2226,12 @@ def _qr_rotate(arithmetic, x, y, c, s):
 
     xr, xi = arithmetic.components(x)
     yr, yi = arithmetic.components(y)
-    real_inputs = xi is None and yi is None
-    if real_inputs and _zero_pair(xr, yr):
-        return x, y
-    ur, vr = GivensRotation(xr, yr, cr, sr).outputs
+    # A component pair can be zero even when the complex pair is not.
+    real_inputs = (xi is None or arithmetic.is_zero(xi)) and (
+        yi is None or arithmetic.is_zero(yi)
+    )
+    zero_real = arithmetic.is_zero(xr) and arithmetic.is_zero(yr)
+    ur, vr = (xr, yr) if zero_real else GivensRotation(xr, yr, cr, sr).outputs
     if real_inputs:
         ui = vi = None
     else:
@@ -2249,6 +2242,10 @@ def _qr_rotate(arithmetic, x, y, c, s):
         return arithmetic.from_components(ur, ui), arithmetic.from_components(vr, vi)
     ci = Constant(0) if ci is None else ci
     si = Constant(0) if si is None else si
+    if zero_real:
+        # With purely imaginary data, j times the imaginary rotation is real.
+        pi, qi = GivensRotation(xi, yi, ci, si).outputs
+        return arithmetic.from_components(-pi, ui), arithmetic.from_components(qi, vi)
     pr, qr = GivensRotation(xr, yr, ci, si).outputs
     if real_inputs:
         # Only the imaginary coefficients contribute to the imaginary outputs.
@@ -2260,20 +2257,24 @@ def _qr_rotate(arithmetic, x, y, c, s):
     )
 
 
-def _givens_coefficients(arithmetic, a, b):
-    """Return the norm and a rotation that eliminates b (identity for 0, 0)."""
+def _givens_coefficients(arithmetic, a, b, *, nonzero=False):
+    """Return the norm, rotation coefficients and normalization reciprocal."""
     leading = _real_or_magnitude(a, arithmetic)
-    norm = arithmetic.from_components(_column_norm(arithmetic, leading, [b]))
-    safe_norm, is_zero = _qr_safe_norm(arithmetic, norm)
-    norm_inverse = arithmetic.reciprocal(safe_norm, real_valued=True)
+    norm = _column_norm(arithmetic, leading, [b])
+    if nonzero:
+        norm_inverse = arithmetic.from_components(Reciprocal(norm, real_valued=True))
+        is_zero = None
+    else:
+        # A zero pair needs the identity rotation, not a division by zero.
+        norm_inverse, is_zero = _safe_norm_reciprocal(arithmetic, norm)
     cosine = _qr_mac(arithmetic, is_zero, arithmetic.conjugate(a), norm_inverse)
     sine = _qr_mac(arithmetic, None, arithmetic.conjugate(b), norm_inverse)
-    return norm, cosine, sine
+    return arithmetic.from_components(norm), cosine, sine, norm_inverse
 
 
 def _qr_decomposition(matrix, arithmetic, method):
     """Return R and Q conjugate transpose, applying every unitary update to both."""
-    R, QH, _ = _qr_factorization(matrix, arithmetic, method)
+    R, QH, _, _ = _qr_factorization(matrix, arithmetic, method)
     return R, QH
 
 
@@ -2283,7 +2284,6 @@ def _householder_reflector(column, arithmetic):
     magnitude = arithmetic.from_components(
         _column_norm(arithmetic, leading, column[1:])
     )
-    leading = arithmetic.from_components(leading)
     norm_inverse = arithmetic.reciprocal(
         arithmetic.replace_zero(magnitude), real_valued=True
     )
@@ -2292,8 +2292,7 @@ def _householder_reflector(column, arithmetic):
     else:
         # phase(a) = a / |a|, with phase(0) = 1. Choosing the
         # opposite phase avoids cancellation in the leading entry.
-        safe_leading_norm, is_zero = _qr_safe_norm(arithmetic, leading)
-        leading_inverse = arithmetic.reciprocal(safe_leading_norm, real_valued=True)
+        leading_inverse, is_zero = _safe_norm_reciprocal(arithmetic, leading)
         phase = _qr_mac(arithmetic, is_zero, column[0], leading_inverse)
         alpha = -_qr_mac(arithmetic, None, phase, magnitude)
     # Scale before subtracting so neither the reflector nor its
@@ -2301,6 +2300,7 @@ def _householder_reflector(column, arithmetic):
     vector = [_qr_mac(arithmetic, None, value, norm_inverse) for value in column]
     vector[0] = _qr_mac(arithmetic, vector[0], alpha, norm_inverse, False)
     # For v = (x - alpha e_1) / ||x||, v^H v / 2 = 1 + |x_0|/||x||.
+    leading = arithmetic.from_components(leading)
     beta = arithmetic.reciprocal(
         _qr_mac(arithmetic, arithmetic.constant(1), leading, norm_inverse),
         real_valued=True,
@@ -2326,8 +2326,8 @@ def _apply_reflector(target, k, columns, vector, beta, arithmetic):
             )
 
 
-def _qr_factorization(matrix, arithmetic, method, *, form_q=True):
-    """Return R, optional Q conjugate transpose, and implicit Q parameters."""
+def _qr_factorization(matrix, arithmetic, method, *, form_q=True, for_inverse=False):
+    """Return R, optional Q conjugate transpose, implicit Q parameters and pivot inverses."""
     N = len(matrix)
     R = [row.copy() for row in matrix]
     QH = (
@@ -2336,6 +2336,7 @@ def _qr_factorization(matrix, arithmetic, method, *, form_q=True):
         else None
     )
     transformations = []
+    pivot_inverses = []
 
     if method == "householder":
         for k in range(N - 1):
@@ -2353,7 +2354,14 @@ def _qr_factorization(matrix, arithmetic, method, *, form_q=True):
     else:
         for k in range(N - 1):
             for i in range(N - 1, k, -1):
-                norm, cosine, sine = _givens_coefficients(arithmetic, R[k][k], R[i][k])
+                # Only the last elimination in a column gives R[k][k], which
+                # is nonzero for the nonsingular matrices required by inversion.
+                final_pivot = for_inverse and i == k + 1
+                norm, cosine, sine, norm_inverse = _givens_coefficients(
+                    arithmetic, R[k][k], R[i][k], nonzero=final_pivot
+                )
+                if final_pivot:
+                    pivot_inverses.append(norm_inverse)
                 if not form_q:
                     transformations.append((k, i, cosine, sine))
                 targets = [(R, range(k + 1, N))]
@@ -2366,4 +2374,4 @@ def _qr_factorization(matrix, arithmetic, method, *, form_q=True):
                         )
                 R[k][k] = norm
                 R[i][k] = arithmetic.constant(0)
-    return R, QH, transformations
+    return R, QH, transformations, pivot_inverses

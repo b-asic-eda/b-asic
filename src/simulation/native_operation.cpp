@@ -168,6 +168,16 @@ std::optional<native_operation> compile_native_operation(nb::handle op, std::siz
 			auto const b = mul_j ? (x[1] / scale1) * imaginary_unit : x[1] / scale1;
 			return (is_add ? a + b : a - b) / scale_out;
 		};
+	} else if (type == operation_type::replacezeroind || type == operation_type::saferec) {
+		auto const real_valued = nb::cast<std::optional<bool>>(op.attr("real_valued")).value_or(false);
+		evaluate = [=](auto x) -> number {
+			auto const a = real_valued ? number{x[0].real()} : x[0];
+			if (a == number{})
+				return 1.0;
+			if (output == 1)
+				return 0.0;
+			return type == operation_type::saferec ? 1.0 / a : a;
+		};
 	} else if (type == operation_type::div || type == operation_type::sqrt || type == operation_type::abs || type == operation_type::rec ||
 			   type == operation_type::recsqrt || type == operation_type::replacezero) {
 		auto const real_valued = nb::cast<std::optional<bool>>(op.attr("real_valued")).value_or(false);

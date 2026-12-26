@@ -25,9 +25,11 @@ from b_asic import (
     ReplaceZero,
     RightShift,
     Rotation,
+    SafeReciprocal,
     Select,
     Shift,
     SignalType,
+    Sink,
     Subtraction,
 )
 
@@ -124,6 +126,30 @@ def test_unary_rewrite(source, substitute, samples):
         assert replacement.real_valued is source.real_valued
     for sample in samples:
         assert result.evaluate(sample) == graph.evaluate(sample)
+
+
+@pytest.mark.parametrize("real_valued", [None, False, True])
+def test_reciprocal_to_safe_reciprocal(real_valued):
+    x = Input()
+    reciprocal = Reciprocal(x, name="pivot", real_valued=real_valued)
+    graph = SFG(x, [Output(reciprocal), Output(reciprocal)])
+
+    result = graph.rewrite(SafeReciprocal, Reciprocal)
+
+    assert not result.find_by_type(Reciprocal)
+    (guard,) = result.find_by_type(SafeReciprocal)
+    assert guard.name == reciprocal.name
+    assert guard.real_valued is real_valued
+    (sink,) = result.find_by_type(Sink)
+    assert sink.input(0).connected_source is guard.output(1)
+    assert guard.output(1).signal_count == 1
+    assert all(
+        out.input(0).connected_source is guard.output(0)
+        for out in result.output_operations
+    )
+    assert result.evaluate(2 + 3j) == graph.evaluate(2 + 3j)
+    assert result.evaluate(0) == [1, 1]
+    assert graph.evaluate(0) == [math.inf, math.inf]
 
 
 @pytest.mark.parametrize("count", [0, 3])

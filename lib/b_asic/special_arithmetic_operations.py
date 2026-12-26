@@ -12,6 +12,7 @@ from numpy import abs as np_abs
 from numpy import complexfloating
 
 from b_asic.comparison_operations import (
+    Equal,
     GreaterThan,
     GreaterThanOrEqual,
     LessThan,
@@ -34,6 +35,7 @@ from b_asic.core_operations import (
     _lean_literal,
     _RealValuedOperation,
     _ScaledBinaryOperation,
+    _simplified_sfg,
     _simplify_add_sub,
 )
 from b_asic.operation import AbstractOperation, _ComplexPair
@@ -54,7 +56,155 @@ __all__ = [
     "JacobiParameters",
     "JacobiPivot",
     "JacobiPivotParams",
+    "ReplaceZeroWithIndicator",
+    "SafeReciprocal",
 ]
+
+
+class _ZeroGuard(_RealValuedOperation):
+    """Common interface for a guarded result and a numeric zero indicator."""
+
+    def __init__(
+        self,
+        in0: SignalSourceProvider | None = None,
+        name: Name = Name(""),
+        latency: int | None = None,
+        latency_offsets: dict[str, int] | None = None,
+        execution_time: int | None = None,
+        real_valued: bool | None = None,
+    ) -> None:
+        super().__init__(
+            input_count=1,
+            output_count=2,
+            name=name,
+            input_sources=[in0],
+            latency=latency,
+            latency_offsets=latency_offsets,
+            execution_time=execution_time,
+        )
+        self.real_valued = real_valued
+
+    @property
+    def is_linear(self) -> bool:
+        return False
+
+    def _complex_to_real(
+        self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
+    ) -> Sequence[_ComplexPair]:
+        from b_asic.complex_conversion import _real_valued  # noqa: PLC0415
+
+        if self.real_valued:
+            return _real_valued(self, inputs, sinks)
+        return super()._complex_to_real(inputs, sinks, **kwargs)
+
+
+class ReplaceZeroWithIndicator(_ZeroGuard):
+    r"""
+    Replace zero with one and return a numeric zero indicator.
+
+    In port order the outputs are :math:`(1, 1)` for either signed zero
+    and :math:`(x, 0)` otherwise. For finite inputs this is equivalent to
+    computing :math:`y = \operatorname{ReplaceZero}(1, x)` and :math:`y-x`.
+    Both outputs share one exact comparison, avoiding subtraction of infinities.
+
+    Parameters
+    ----------
+    in0 : SignalSourceProvider, optional
+        Input signal. A complex input is zero only if both components are zero.
+    name : Name, optional
+        Operation name.
+    latency : int, optional
+        Operation latency.
+    latency_offsets : dict[str, int], optional
+        Input and output latency offsets.
+    execution_time : int, optional
+        Time before the operation can be reused.
+    real_valued : bool or None, default: None
+        Use only the real input part for both outputs.
+    """
+
+    @classmethod
+    def type_name(cls) -> TypeName:
+        return TypeName("replacezeroind")
+
+    def evaluate(self, x, data_type=None):
+        if isinstance(x, SignalSourceProvider):
+            x = self._rewrite_input(x)
+            zero, one = Constant(0), Constant(1)
+            is_zero = Equal(x, zero)
+            return Select(is_zero, one, x), Select(is_zero, one, zero)
+        if self.real_valued:
+            x = x.real
+        return (1, 1) if x == 0 else (x, 0)
+
+    def _sympy(self, inputs, output_index, context):
+        (x,) = inputs
+        return context.sp.Piecewise(
+            (1, context.sp.Eq(x, 0)), (x if output_index == 0 else 0, True)
+        )
+
+    def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
+        (x,) = inputs
+        other = x if output_index == 0 else "0"
+        return f"(if {x} = (0 : Real) then 1 else {other})"
+
+
+class SafeReciprocal(_ZeroGuard):
+    r"""
+    Return a guarded reciprocal and a numeric zero indicator.
+
+    In port order the outputs are :math:`(1, 1)` at zero and
+    :math:`(1/x, 0)` otherwise. Expansion applies
+    :class:`~b_asic.core_operations.Reciprocal` to the first output of
+    :class:`ReplaceZeroWithIndicator`, so even a zero input never divides by zero.
+
+    ``graph.rewrite(SafeReciprocal, Reciprocal)`` terminates the unused indicator
+    with a :class:`~b_asic.utility_operations.Sink`. This changes the result at
+    zero from infinity to one.
+
+    Parameters
+    ----------
+    in0 : SignalSourceProvider, optional
+        Input signal. A complex input is zero only if both components are zero.
+    name : Name, optional
+        Operation name.
+    latency : int, optional
+        Operation latency.
+    latency_offsets : dict[str, int], optional
+        Input and output latency offsets.
+    execution_time : int, optional
+        Time before the operation can be reused.
+    real_valued : bool or None, default: None
+        Use only the real input part for both outputs.
+    """
+
+    @classmethod
+    def type_name(cls) -> TypeName:
+        return TypeName("saferec")
+
+    @classmethod
+    def _from_Reciprocal(cls, op: Reciprocal) -> "SFG":
+        """Replace a reciprocal while exposing only the guarded result."""
+        from b_asic.utility_operations import Sink  # noqa: PLC0415
+
+        def build(inputs):
+            inverse, is_zero = cls(
+                inputs[0], name=op.name, real_valued=op.real_valued
+            ).outputs
+            Sink(is_zero)
+            return inverse
+
+        return _simplified_sfg(op, build)
+
+    def evaluate(self, x, data_type=None):
+        if isinstance(x, SignalSourceProvider):
+            safe, is_zero = ReplaceZeroWithIndicator(
+                x, real_valued=self.real_valued
+            ).outputs
+            return Reciprocal(safe, real_valued=self.real_valued), is_zero
+        if self.real_valued:
+            x = x.real
+        return (1, 1) if x == 0 else (1 / x, 0)
 
 
 class ConditionalNegation(AbstractOperation):

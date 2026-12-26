@@ -7,12 +7,9 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Self, cast
 
 from b_asic.core_operations import (
-    Absolute,
     Addition,
     Constant,
-    Min,
     Multiplication,
-    Subtraction,
     _lean_literal,
     _RealValuedOperation,
     _simplified_sfg,
@@ -435,6 +432,9 @@ class ReplaceZero(_RealValuedOperation):
     ) -> Sequence[_ComplexPair]:
         """Preserve the joint zero test when splitting a complex input."""
         from b_asic.complex_conversion import _real_valued  # noqa: PLC0415
+        from b_asic.special_arithmetic_operations import (  # noqa: PLC0415
+            ReplaceZeroWithIndicator,
+        )
 
         if self.real_valued:
             return _real_valued(self, inputs, sinks)
@@ -445,10 +445,7 @@ class ReplaceZero(_RealValuedOperation):
         a, b = inputs[0].re, inputs[0].im
 
         def zero_indicator(component):
-            # Bounding each component avoids underflow and infinity subtraction.
-            # The numeric first operand also makes a NaN component nonzero.
-            magnitude = Min(Constant(1), Absolute(component, real_valued=True))
-            return Subtraction(ReplaceZero(1, magnitude, real_valued=True), magnitude)
+            return ReplaceZeroWithIndicator(component, real_valued=True).output(1)
 
         is_zero = Multiplication(zero_indicator(a), zero_indicator(b))
         return [
