@@ -63,7 +63,12 @@ def test_literal_dropdowns_preserve_values_and_defaults(qtbot):
     assert isinstance(mode, QComboBox)
     assert isinstance(pe, QComboBox)
     assert isinstance(mem, QCheckBox)
-    assert [mode.itemData(i) for i in range(mode.count())] == ["eqs", "mult"]
+    assert [mode.itemData(i) for i in range(mode.count())] == [
+        "eqs",
+        "mult",
+        "recursive",
+        "hybrid",
+    ]
     assert [pe.itemData(i) for i in range(pe.count())] == ["addsub", "mads", None]
     assert pe.currentData() is None
     assert mode.currentData() == "eqs"
@@ -79,7 +84,8 @@ def test_literal_dropdowns_preserve_values_and_defaults(qtbot):
     assert data_type.currentData() == "real"
     assert multiplication_method.currentData() == "four"
     window._fields["N"].setText("2")
-    mode.setCurrentIndex(1)
+    mode.setCurrentIndex(3)
+    window._fields["hybrid_split"].setText("1")
     pe.setCurrentIndex(1)
     mem.setChecked(True)
     data_type.setCurrentIndex(2)
@@ -87,7 +93,8 @@ def test_literal_dropdowns_preserve_values_and_defaults(qtbot):
     assert window.configuration() == {
         "N": 2,
         "name": None,
-        "mode": "mult",
+        "mode": "hybrid",
+        "hybrid_split": 1,
         "pe": "mads",
         "mem": True,
         "data_type": "split",

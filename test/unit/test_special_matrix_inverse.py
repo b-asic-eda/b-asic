@@ -18,6 +18,7 @@ from b_asic.sfg_generators import (
 from b_asic.special_operations import Input, MemoryRead, MemoryWrite, Output
 
 _recursive_triangular = partial(triangular_matrix_inverse, method="recursive")
+_hybrid_triangular = partial(triangular_matrix_inverse, method="hybrid")
 
 
 def _check(graph, inputs, expected, data_type, pe, mem):
@@ -235,6 +236,8 @@ def test_tridiagonal(size, structure, data_type, pe):
         (_recursive_triangular, 1),
         (_recursive_triangular, 4),
         (_recursive_triangular, 7),
+        (_hybrid_triangular, 1),
+        (_hybrid_triangular, 7),
     ],
 )
 @pytest.mark.parametrize("lower", [False, True])
@@ -368,6 +371,7 @@ def test_hankel_zero_original_leading_minor(data_type, method):
         bidiagonal_matrix_inverse,
         triangular_matrix_inverse,
         _recursive_triangular,
+        _hybrid_triangular,
     ],
 )
 @pytest.mark.parametrize("multiplication_method", ["four", "three", "threealt"])
@@ -406,7 +410,12 @@ def test_additional_split_methods_and_memory(generator, multiplication_method, p
 
 @pytest.mark.parametrize(
     "generator",
-    [bidiagonal_matrix_inverse, triangular_matrix_inverse, _recursive_triangular],
+    [
+        bidiagonal_matrix_inverse,
+        triangular_matrix_inverse,
+        _recursive_triangular,
+        _hybrid_triangular,
+    ],
 )
 @pytest.mark.parametrize("lower", [False, True])
 @pytest.mark.parametrize("unit_diagonal", [False, True])

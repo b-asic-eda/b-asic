@@ -88,7 +88,7 @@ def test_qr_leaves(mode, method, structure, data_type, pe):
 
 
 @pytest.mark.parametrize("method", ["ldlt", "cholesky"])
-@pytest.mark.parametrize("mode", ["eqs", "mult"])
+@pytest.mark.parametrize("mode", ["eqs", "mult", "recursive", "hybrid"])
 @pytest.mark.parametrize(
     ("structure", "data_type"),
     [
@@ -210,6 +210,22 @@ def test_terminal_and_remainder_blocks(size, structure, data_type):
     _check(graph, _matrix(size, structure, data_type), structure, data_type)
 
 
+def test_hybrid_split_per_leaf():
+    options = {"mode": "hybrid", "hybrid_split": 3}
+    graph = schur_matrix_inverse(
+        7,
+        partition=(4, Leaf(3, options={"hybrid_split": 2})),
+        leaf_method="cholesky",
+        leaf_options=options,
+    )
+    _check(graph, _matrix(7, "hermitian", "real"), "hermitian", "real")
+    assert options["hybrid_split"] == 3
+    with pytest.raises(ValueError, match="hybrid_split"):
+        schur_matrix_inverse(
+            7, partition=(5, 2), leaf_method="ldlt", leaf_options=options
+        )
+
+
 @pytest.mark.parametrize(
     "kwargs",
     [
@@ -274,7 +290,7 @@ def test_preset_partition_shapes(preset, expected):
 
 
 @pytest.mark.parametrize("multiplication_method", ["four", "three", "threealt"])
-@pytest.mark.parametrize("mode", ["eqs", "mult"])
+@pytest.mark.parametrize("mode", ["eqs", "mult", "recursive", "hybrid"])
 def test_complex_symmetric_ldlt_multiplication_methods(multiplication_method, mode):
     graph = schur_matrix_inverse(
         3,
