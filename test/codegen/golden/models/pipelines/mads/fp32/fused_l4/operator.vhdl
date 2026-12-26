@@ -68,7 +68,6 @@ architecture rtl of operator is
     signal fp_fma_c_comb : std_logic_vector(31 downto 0);
     signal fp_fma_a_comb : std_logic_vector(31 downto 0);
     signal fp_fma_b_comb : std_logic_vector(31 downto 0);
-    signal fp_fma_operation_comb : std_logic_vector(7 downto 0);
     signal fp_fma_c_in : std_logic_vector(31 downto 0);
     signal fp_fma_a_in : std_logic_vector(31 downto 0);
     signal fp_fma_b_in : std_logic_vector(31 downto 0);

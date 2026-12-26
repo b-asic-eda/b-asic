@@ -163,5 +163,6 @@ def statements(f: TextIO, pe: "ProcessingElement", dt: _VhdlDataType) -> None:
             common.write(f, 2, f"p_0_in{part} <=")
             for bank in range(len(banks)):
                 common.write(f, 3, f"p_memory_{bank}_0_in{part} when {bank + 1},")
-            common.write(f, 3, "(others => '-') when others;")
+            unused = "'-'" if dt.is_boolean else "(others => '-')"
+            common.write(f, 3, f"{unused} when others;")
     common.blank(f)

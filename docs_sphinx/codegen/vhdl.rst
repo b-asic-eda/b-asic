@@ -91,7 +91,7 @@ AMD floating-point cores. The printer generates the connections, not the cores.
 Operation                                  Fixed-point  Floating-point  Integer  Boolean
 =========================================  ===========  ==============  =======  =======
 Input, Output, Constant, DontCare, Select  Both         Both            Yes      Yes
-MemoryRead, MemoryWrite                    Both         Both            No       No
+MemoryRead, MemoryWrite                    Both         Both            Yes      Yes
 Addition, Subtraction, AddSub              Both         Both (IP)       Yes      No
 Negation                                   Both         Both            Yes      No
 AbsNeg                                     Real         Real            Yes      No
@@ -104,24 +104,27 @@ GreaterThan, GreaterThanOrEqual            Real         Real            Yes     
 AddSubMinMax                               Real         No              Yes      No
 Multiplication                             Both         Both (IP)       No       No
 ConstantMultiplication                     Both         No              No       No
-MAD                                        Complex      No              No       No
+MAD                                        Both         Real (IP)       No       No
 MADS                                       Both         Real (IP)       No       No
 Reciprocal                                 Real         Real (IP)       No       No
 ReciprocalSquareRoot                       Real         Real (IP)       No       No
 ConditionalNegation, JacobiPivot           Real         Real            No       No
-ReplaceZeroWithIndicator                   Both         Both            No       No
+ReplaceZero, ReplaceZeroWithIndicator      Both         Both            No       No
 GivensRotation, ConstantGivensRotation     Both         No              No       No
 SymmetricTwoportAdaptor                    Real         No              No       No
-Division, SquareRoot, Hypot                No           No              No       No
-ImaginaryMultiplication                    No           No              No       No
+Division, SquareRoot                       No           Real (IP)       No       No
+Hypot                                      No           No              No       No
+ImaginaryMultiplication                    Complex      Complex         No       No
 LeftShift, RightShift, Shift               No           No              No       No
-ReplaceZero, SafeReciprocal                No           No              No       No
+SafeReciprocal                             No           No              No       No
 JacobiParameters, JacobiPivotParams        No           No              No       No
 ComplexToReal, RealToComplex               No           No              No       No
-Expansion, Compression                     No           No              No       No
 FFT rotations, butterflies and Winograd    No           No              No       No
 Other wave digital filter adaptors         No           No              No       No
 =========================================  ===========  ==============  =======  =======
+
+``Expansion`` and ``Compression`` model sample-rate changes in the algorithm.
+They are not hardware operations and do not require handwritten PEs.
 
 ``Comparison`` follows the row for its predicate. Boolean operands support
 only equality and inequality. In a complex floating-point design, the AMD
@@ -214,6 +217,27 @@ Processing element arithmetic
 Choose the hardware implementation through printer defaults or print options.
 Each operation reads only the generation keywords it knows.
 
+Real floating-point division and square root
+--------------------------------------------
+
+With ``fp_backend="amd"``, supply non-blocking ``fp_div`` and ``fp_sqrt``
+cores for ``Division(x, y)`` and ``SquareRoot(x)``, respectively. Configure
+each core for the computation format and exclude its latency from
+``pe_registers``.
+
+Real multiply-add
+-----------------
+
+``MAD(x, y, z)`` computes ``x*y + z``. Set ``do_add=False`` to ignore ``z``
+and return the product. Both modes can share one PE. Fixed-point designs
+retain the full product and apply quantization and overflow handling only
+after addition. For floating point, set ``fp_backend="amd"`` and provide a
+non-blocking ``fp_fma`` core in the computation format.
+
+For staggered inputs, reserve enough input registers in ``pe_registers`` to
+cover the gap between the first and last arrivals. Exclude the latency of
+the floating-point core from the register count.
+
 Reciprocal and reciprocal square root
 -------------------------------------
 
@@ -271,10 +295,13 @@ directly, without a vendor arithmetic core:
 * ``ConditionalNegation(x, control)`` passes or negates a real input. A zero
   or NaN control gives zero by default. With ``zero_at_zero=False``, only
   the control sign bit matters, so negative zero negates the input.
+* ``ReplaceZero(value, x)`` returns the replacement constant at zero and
+  otherwise passes the input through. The constant uses the computation
+  format. Complex inputs require both components to be zero unless
+  ``real_valued=True`` discards the imaginary component.
 * ``ReplaceZeroWithIndicator(x)`` shares one zero test between two numeric
   outputs. It returns ``(1, 1)`` at either signed zero and ``(x, 0)`` otherwise.
-  Complex inputs require both components to be zero unless ``real_valued=True``
-  discards the imaginary component. Choose a format that can represent one:
+  The same complex zero test applies. Choose a format that can represent one:
   signed Q1.7 wraps it to -1 or saturates it to 127/128.
 * ``JacobiPivot(x, threshold=t)`` returns ``(0, abs(x))`` for real inputs with
   magnitude at least ``t``. Smaller inputs give ``(x, 0)``, or ``(0, 0)`` with
@@ -310,6 +337,9 @@ that budget for alignment. Both outputs must be scheduled together.
 
 Complex multiplication
 ----------------------
+
+``ImaginaryMultiplication(a + jb)`` produces ``-b + ja`` by swapping components
+and negating one of them. It needs no multiplier or floating-point IP.
 
 Use ``multiplication_method`` for complex fixed-point ``Multiplication``, ``MAD``
 and ``MADS``, or for complex floating-point ``Multiplication`` with the AMD

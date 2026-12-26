@@ -40,6 +40,7 @@ from b_asic.core_operations import (
     AddSub,
     ConstantGivensRotation,
     ConstantMultiplication,
+    Division,
     GivensRotation,
     Multiplication,
     Subtraction,
@@ -1144,7 +1145,11 @@ class VhdlPrinter(Printer):
                 GivensRotation,
                 ConstantGivensRotation,
             )
-            if (complex_product_pe or rotation_pe) and any(
+            if (
+                complex_product_pe
+                or rotation_pe
+                or pe.operation_type in (MAD, Division)
+            ) and any(
                 max(p.operation.input_latency_offsets)
                 == p.operation.output_latency_offsets[0]
                 for p in pe.processes
@@ -1256,6 +1261,9 @@ class VhdlPrinter(Printer):
             and dt.is_complex
         ):
             n_in = self._product_pipeline(pe, options, n_in).control_cycle
+        elif pe.operation_type is MAD and not dt.is_complex:
+            # The addend is selected after the three operands are aligned.
+            n_in += min(pe.processes[0].operation.input_latency_offsets)
         elif (
             pe.operation_type is MADS
             and dt.num_repr == NumRepresentation.FLOATING_POINT
@@ -1692,6 +1700,7 @@ class VhdlPrinter(Printer):
         return [], (core.declarations.getvalue(), core.code.getvalue())
 
     print_ConditionalNegation = _print_guarded
+    print_ReplaceZero = _print_guarded
     print_ReplaceZeroWithIndicator = _print_guarded
     print_JacobiPivot = _print_guarded
 
@@ -1704,6 +1713,11 @@ class VhdlPrinter(Printer):
         self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
         return self._print_fixed_signs(negate_real=True, negate_imag=True, **kwargs)
+
+    def print_ImaginaryMultiplication_fixed_point_complex(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
+        return self._print_fixed_signs(negate_imag=True, swap_parts=True, **kwargs)
 
     def print_Negation_integer(
         self, pe: "ProcessingElement", **kwargs
@@ -1764,6 +1778,7 @@ class VhdlPrinter(Printer):
         *,
         negate_real: bool = False,
         negate_imag: bool = False,
+        swap_parts: bool = False,
         absolute: bool = False,
         copy_sign: bool = False,
         absneg: "ProcessingElement | None" = None,
@@ -1816,6 +1831,8 @@ class VhdlPrinter(Printer):
                 )
             common.write(code, 1, f"{word} <= {value};")
             components.append(self._dt.scalar_from_bits(word))
+        if swap_parts:
+            components.reverse()
         self._write_value_result(declarations, code, components)
         return [], (declarations.getvalue(), code.getvalue())
 
@@ -1998,6 +2015,11 @@ class VhdlPrinter(Printer):
                 declarations, code, [dt.scalar_from_bits(word) for word in words]
             )
         return [], (declarations.getvalue(), code.getvalue())
+
+    print_MemoryRead_integer = print_Input_integer
+    print_MemoryRead_boolean = print_Input_boolean
+    print_MemoryWrite_integer = print_Output_integer
+    print_MemoryWrite_boolean = print_Output_boolean
 
     def print_MemoryRead(self, pe: "ProcessingElement", **kwargs) -> tuple[WLS, CODE]:
         suffix = f"{self.num_repr()}_{'complex' if self.is_complex else 'real'}"
@@ -2704,7 +2726,52 @@ class VhdlPrinter(Printer):
 
         return wls, (declarations.getvalue(), code.getvalue())
 
-    def print_MADS_fixed_point_real(
+    def _aligned_operands(
+        self, pe: "ProcessingElement", declarations: io.StringIO, code: io.StringIO
+    ) -> list[str]:
+        """Align mapped inputs at the last arrival, sharing any remaining delay."""
+        op = pe.processes[0].operation
+        offsets = op.input_latency_offsets
+        ports = op.input_port_mapping
+        name = pe.operation_type.__name__
+        if any(
+            p.operation.input_latency_offsets != offsets
+            or p.operation.input_port_mapping != ports
+            for p in pe.processes
+        ):
+            raise ValueError(
+                f"Shared {name} operations require matching input mappings and offsets"
+            )
+        last = max(offsets)
+        span = last - min(offsets)
+        if not span:
+            return [f"op_{port}" for port in ports]
+        if self._register_split is not None:
+            pre, post = self._register_split
+            if pre < span:
+                raise ValueError(
+                    f"{name} inputs must arrive before the output pipeline"
+                )
+            self._register_split = pre - span, post
+
+        operands = []
+        common.synchronous_process_prologue(code)
+        common.write(code, 3, "if en = '1' then")
+        for i, (port, offset) in enumerate(zip(ports, offsets, strict=True)):
+            source = f"op_{port}"
+            for stage in range(last - offset):
+                register = f"aligned_{i}_reg_{stage}"
+                common.signal_declaration(
+                    declarations, register, self.type_str, self._dt.init_val
+                )
+                common.write(code, 4, f"{register} <= {source};")
+                source = register
+            operands.append(source)
+        common.write(code, 3, "end if;")
+        common.synchronous_process_epilogue(code)
+        return operands
+
+    def _print_real_fixed_multiply_add(
         self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
         declarations, code = io.StringIO(), io.StringIO()
@@ -2713,44 +2780,57 @@ class VhdlPrinter(Printer):
         product_shift = frac - 2 * self.frac_bits
         accumulator_shift = frac - self.frac_bits
         width = 1 + max(2 * self.bits + product_shift, self.bits + accumulator_shift)
-        raw_type = "signed" if self._dt.is_signed else "unsigned"
-        wide_type = f"{raw_type}({width - 1} downto 0)"
+        wide_type = self._raw_fixed_vector(width)
         common.signal_declaration(declarations, "product, accumulator", wide_type)
-        common.signal_declaration(
-            declarations, "res_arith_0", self.get_scalar_type(width)
-        )
+        port = "mad" if self.vhdl_2008 else "0"
+        common.signal_declaration(declarations, f"res_arith_{port}", wide_type)
 
-        operands = [
-            f"{raw_type}(op_{i})" if self.vhdl_2008 else f"op_{i}" for i in range(3)
-        ]
-        product = f"resize({operands[1]} * {operands[2]}, {width})"
+        mad = pe.operation_type is MAD
+        operands = (
+            self._aligned_operands(pe, declarations, code)
+            if mad
+            else ["op_1", "op_2", "op_0"]
+        )
+        left, right, addend = map(self._fixed_operand, operands)
+        enable = "do_add" if mad else "do_addsub"
+        product = f"resize({left} * {right}, {width})"
         if product_shift:
             product = f"shift_left({product}, {product_shift})"
-        accumulator = f"resize({operands[0]}, {width})"
+        accumulator = f"resize({addend}, {width})"
         if accumulator_shift:
             accumulator = f"shift_left({accumulator}, {accumulator_shift})"
         common.write(code, 1, f"product <= {product};")
         common.write(
             code,
             1,
-            f"accumulator <= {accumulator} when do_addsub = '1' else (others => '0');",
+            f"accumulator <= {accumulator} when {enable} = '1' else (others => '0');",
         )
 
-        # Subtracting from zero implements the negative product-only mode too.
-        addition = "accumulator + product"
-        subtraction = "accumulator - product"
+        common.write(code, 1, f"res_arith_{port} <=")
+        result = "accumulator + product"
+        if not mad:
+            # Subtracting from zero implements the negative product-only mode too.
+            if (
+                not self._dt.is_signed
+                and self._dt.overflow_mode == OverflowMode.SATURATION
+            ):
+                common.write(
+                    code,
+                    2,
+                    "(others => '0') when is_add = '0' and accumulator < product else",
+                )
+            result += " when is_add = '1' else accumulator - product"
+        common.write(code, 2, f"{result};")
+        wl = (width - frac, frac)
         if self.vhdl_2008:
-            addition = f"{self.type_name}({addition})"
-            subtraction = f"{self.type_name}({subtraction})"
-        common.write(code, 1, "res_arith_0 <=")
-        if not self._dt.is_signed and self._dt.overflow_mode == OverflowMode.SATURATION:
-            common.write(
-                code,
-                2,
-                "(others => '0') when is_add = '0' and accumulator < product else",
-            )
-        common.write(code, 2, f"{addition} when is_add = '1' else {subtraction};")
-        return [(width - frac, frac)], (declarations.getvalue(), code.getvalue())
+            decl, body = self._scaled_cast(pe, wl, port, **kwargs)
+            declarations.write(decl)
+            code.write(body)
+            return self._fixed_sum_result(declarations, code, ("res_overflow_mad",))
+        return [wl], (declarations.getvalue(), code.getvalue())
+
+    print_MAD_fixed_point_real = _print_real_fixed_multiply_add
+    print_MADS_fixed_point_real = _print_real_fixed_multiply_add
 
     def print_SymmetricTwoportAdaptor_fixed_point_real(
         self, pe: "ProcessingElement", **kwargs
@@ -3175,6 +3255,24 @@ class VhdlPrinter(Printer):
             return self.print_default(**kwargs)
         return self._amd_fp_backend("u_fp_mul", component_name="fp_mul")
 
+    def print_Division_floating_point_real(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
+        if self._fp_backend != "amd":
+            return self.print_default(**kwargs)
+        return self._amd_fp_backend(
+            "u_fp_div", component_name="fp_div", align_inputs=pe
+        )
+
+    def print_SquareRoot_floating_point_real(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
+        if self._fp_backend != "amd":
+            return self.print_default(**kwargs)
+        return self._amd_fp_backend(
+            "u_fp_sqrt", component_name="fp_sqrt", two_inputs=False
+        )
+
     def print_Reciprocal_floating_point_real(
         self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
@@ -3239,6 +3337,11 @@ class VhdlPrinter(Printer):
     ) -> tuple[WLS, CODE]:
         return self._print_fp_signs(negate_imag=True, **kwargs)
 
+    def print_ImaginaryMultiplication_floating_point_complex(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
+        return self._print_fp_signs(negate_imag=True, swap_parts=True, **kwargs)
+
     def print_CopySign_floating_point_real(
         self, pe: "ProcessingElement", **kwargs
     ) -> tuple[WLS, CODE]:
@@ -3249,6 +3352,7 @@ class VhdlPrinter(Printer):
         *,
         negate_real: bool = False,
         negate_imag: bool = False,
+        swap_parts: bool = False,
         absolute: bool = False,
         copy_sign: bool = False,
         absneg: "ProcessingElement | None" = None,
@@ -3285,8 +3389,17 @@ class VhdlPrinter(Printer):
                 value = f"{value} when {flip} else {operand}"
             common.write(code, 1, f"{result} <= {value};")
             components.append(self._dt.scalar_from_bits(result))
+        if swap_parts:
+            components.reverse()
         self._write_value_result(declarations, code, components)
         return [], (declarations.getvalue(), code.getvalue())
+
+    def print_MAD_floating_point_real(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
+        if self._fp_backend != "amd":
+            return self.print_default(**kwargs)
+        return self._amd_fp_fma(pe)
 
     def print_MADS_floating_point_real(
         self, pe: "ProcessingElement", **kwargs
@@ -3294,7 +3407,7 @@ class VhdlPrinter(Printer):
         if self._fp_backend != "amd":
             return self.print_default(**kwargs)
         if self._uses_fused_mads(pe):
-            return self._amd_fp_mads_fma()
+            return self._amd_fp_fma(pe)
         return self._amd_fp_mads_chained_backend()
 
     def _declare_amd_fp(
@@ -3335,6 +3448,7 @@ class VhdlPrinter(Printer):
         two_inputs: bool = True,
         operation_signal: str | None = None,
         real_only: bool = False,
+        align_inputs: "ProcessingElement | None" = None,
     ) -> "tuple[WLS, CODE]":
         declarations, code = io.StringIO(), io.StringIO()
         self._declare_amd_fp(
@@ -3366,16 +3480,21 @@ class VhdlPrinter(Printer):
             return f"to_slv({sig})" if self._vhdl_2008 else sig
 
         # Component instantiation
+        left, right = (
+            self._aligned_operands(align_inputs, declarations, code)
+            if align_inputs is not None
+            else ("op_0", "op_1")
+        )
         if operation_signal is not None:
             common.write(code, 1, f"fp_operation <= {operation_signal};")
         for suffix, field in parts:
             common.write(code, 1, f"{label}{suffix} : {component_name}")
             common.write(code, 2, "port map (")
             common.write(code, 3, "aclk => clk,")
-            common.write(code, 3, f"s_axis_a_tdata => {slv(f'op_0{field}')},")
+            common.write(code, 3, f"s_axis_a_tdata => {slv(left + field)},")
             common.write(code, 3, "s_axis_a_tvalid => en,")
             if two_inputs:
-                common.write(code, 3, f"s_axis_b_tdata => {slv(f'op_1{field}')},")
+                common.write(code, 3, f"s_axis_b_tdata => {slv(right + field)},")
                 common.write(code, 3, "s_axis_b_tvalid => en,")
             if operation_signal is not None:
                 common.write(code, 3, "s_axis_operation_tdata => fp_operation,")
@@ -3400,12 +3519,13 @@ class VhdlPrinter(Printer):
         )
         return [], (declarations.getvalue(), code.getvalue())
 
-    def _amd_fp_mads_fma(self) -> "tuple[WLS, CODE]":
+    def _amd_fp_fma(self, pe: "ProcessingElement") -> tuple[WLS, CODE]:
         declarations, code = io.StringIO(), io.StringIO()
-        # For MADS with FMA, we should place one pipeline stage at the inputs of the FMA
-        # Due to some combinatorial logic for swapping inputs
-        n_in, n_out = self._register_split
-        self._register_split = (n_in - 1, n_out) if n_in > 0 else (0, n_out)
+        # MADS reserves one input stage for its sign selection logic.
+        n_in, n_out = self._register_split or (0, 0)
+        register_inputs = pe.operation_type is MADS and n_in > 0
+        if register_inputs:
+            self._register_split = n_in - 1, n_out
 
         def slv(sig: str) -> str:
             return f"to_slv({sig})" if self._vhdl_2008 else sig
@@ -3436,29 +3556,29 @@ class VhdlPrinter(Printer):
         common.signal_declaration(declarations, "fp_fma_c_comb", self._slv_type_str)
         common.signal_declaration(declarations, "fp_fma_a_comb", self._slv_type_str)
         common.signal_declaration(declarations, "fp_fma_b_comb", self._slv_type_str)
-        common.signal_declaration(
-            declarations, "fp_fma_operation_comb", "std_logic_vector(7 downto 0)"
-        )
-
         bits = self._dt.bits
-        sign_operand = "op_1"
-        if self.vhdl_2008:
-            sign_operand = "fp_fma_a_word"
-            common.signal_declaration(declarations, sign_operand, self._slv_type_str)
-            common.write(code, 1, f"{sign_operand} <= {slv('op_1')};")
-
-        # FMA
-        common.write(
-            code,
-            1,
-            f"fp_fma_c_comb <= (others => '0') when do_addsub = '0' else {slv('op_0')};",
-        )
-        common.write(
-            code,
-            1,
-            f"fp_fma_a_comb <= ({sign_operand}({bits - 1}) xor (not is_add)) & {sign_operand}({bits - 2} downto 0);",
-        )
-        common.write(code, 1, f"fp_fma_b_comb <= {slv('op_2')};")
+        if pe.operation_type is MAD:
+            x, y, z = self._aligned_operands(pe, declarations, code)
+            a, b = slv(x), slv(y)
+            # Adding -0 preserves either sign of a zero product under round-to-nearest.
+            c = f"{slv(z)} when do_add = '1' else ({bits - 1} => '1', others => '0')"
+        else:
+            sign_operand = "op_1"
+            if self.vhdl_2008:
+                sign_operand = "fp_fma_a_word"
+                common.signal_declaration(
+                    declarations, sign_operand, self._slv_type_str
+                )
+                common.write(code, 1, f"{sign_operand} <= {slv('op_1')};")
+            a = (
+                f"({sign_operand}({bits - 1}) xor (not is_add)) & "
+                f"{sign_operand}({bits - 2} downto 0)"
+            )
+            b = slv("op_2")
+            c = f"(others => '0') when do_addsub = '0' else {slv('op_0')}"
+        common.write(code, 1, f"fp_fma_c_comb <= {c};")
+        common.write(code, 1, f"fp_fma_a_comb <= {a};")
+        common.write(code, 1, f"fp_fma_b_comb <= {b};")
         common.write(code, 1, 'fp_fma_operation <= "00000000";')
 
         # Shift chain output declarations
@@ -3470,7 +3590,7 @@ class VhdlPrinter(Printer):
         )
 
         # Build registers / Shift chain
-        if n_in == 0:
+        if not register_inputs:
             common.write(code, 1, "fp_fma_c_in <= fp_fma_c_comb;")
             common.write(code, 1, "fp_fma_a_in <= fp_fma_a_comb;")
             common.write(code, 1, "fp_fma_b_in <= fp_fma_b_comb;")

@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 from b_asic.code_printer.util import bin_str
 from b_asic.code_printer.vhdl import common, control
+from b_asic.comparison_operations import ReplaceZero
 from b_asic.data_type import NumRepresentation
 from b_asic.quantization import OverflowMode
 from b_asic.special_arithmetic_operations import (
@@ -18,7 +19,7 @@ if TYPE_CHECKING:
     from b_asic.data_type import _VhdlDataType
 
 
-OPERATIONS = (ConditionalNegation, JacobiPivot, ReplaceZeroWithIndicator)
+OPERATIONS = (ConditionalNegation, JacobiPivot, ReplaceZero, ReplaceZeroWithIndicator)
 
 
 def register_split(pe: "ProcessingElement") -> tuple[int, int]:
@@ -105,8 +106,7 @@ class GuardedWords:
         )
         return [[result]]
 
-    def replace_zero(self, value: str) -> list[list[str]]:
-        one = f'b"{bin_str(control.constant_bits(1, self.dt), self.dt.bits)}"'
+    def replace_zero(self, value: str, *, indicator_output: bool) -> list[list[str]]:
         condition = self.zero(value)
         if self.dt.is_complex:
             imag = self.word(
@@ -116,6 +116,23 @@ class GuardedWords:
             condition += f" and {self.zero(imag)}"
         common.signal_declaration(self.declarations, "is_zero", "std_logic")
         common.write(self.code, 1, f"is_zero <= '1' when {condition} else '0';")
+        if not indicator_output:
+            name = "value_real" if self.dt.is_complex else "value"
+            result = [
+                self.word(
+                    "guarded_word",
+                    f"std_logic_vector({name}) when is_zero = '1' else {value}",
+                )
+            ]
+            if self.dt.is_complex:
+                result.append(
+                    self.word(
+                        "guarded_imag",
+                        "std_logic_vector(value_imag) when is_zero = '1' else imag_word",
+                    )
+                )
+            return [result]
+        one = f'b"{bin_str(control.constant_bits(1, self.dt), self.dt.bits)}"'
         result = [self.word("guarded_word", f"{one} when is_zero = '1' else {value}")]
         indicator = [
             self.word(
@@ -168,7 +185,9 @@ class GuardedWords:
     ) -> tuple[list[list[str]], tuple[int, int]]:
         """Return the two-dimensional port/component words and remaining registers."""
         op = pe.processes[0].operation
-        if self.dt.is_complex and not isinstance(op, ReplaceZeroWithIndicator):
+        if self.dt.is_complex and not isinstance(
+            op, (ReplaceZero, ReplaceZeroWithIndicator)
+        ):
             raise ValueError(f"{type(op).__name__} does not support complex inputs")
         if any(p.operation.latency_offsets != op.latency_offsets for p in pe.processes):
             raise ValueError("Shared operations require matching latency offsets")
@@ -193,7 +212,9 @@ class GuardedWords:
         elif isinstance(op, JacobiPivot):
             results = self.jacobi_pivot(value, pe)
         else:
-            results = self.replace_zero(value)
+            results = self.replace_zero(
+                value, indicator_output=isinstance(op, ReplaceZeroWithIndicator)
+            )
         return [
             [self.delay(word, cycle - min(outputs)) for word in port]
             for port, cycle in zip(results, outputs, strict=True)

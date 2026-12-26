@@ -14,18 +14,19 @@ from b_asic.resource_assigner import assign_processing_elements_and_memories
 from b_asic.resources import ProcessCollection
 from b_asic.schedule import Schedule
 from b_asic.sfg_generators import ldlt_matrix_inverse
+from b_asic.signal_type import SignalType
 from b_asic.special_operations import MemoryRead, MemoryWrite
 from test.vhdl import vhdl_commands
 
 
-def _architecture(latency=2):
+def _architecture(latency=2, signal_type=None):
     reads = [
-        MemoryRead(0, memory_name="A", latency=latency),
-        MemoryRead(17, memory_name="B", latency=latency),
+        MemoryRead(0, memory_name="A", latency=latency, signal_type=signal_type),
+        MemoryRead(17, memory_name="B", latency=latency, signal_type=signal_type),
     ]
     writes = [
-        MemoryWrite(7, reads[0], memory_name="C"),
-        MemoryWrite(8, reads[1], memory_name="C"),
+        MemoryWrite(7, reads[0], memory_name="C", signal_type=signal_type),
+        MemoryWrite(8, reads[1], memory_name="C", signal_type=signal_type),
     ]
     schedule_time = 8
     read_pe = ProcessingElement(
@@ -244,11 +245,27 @@ def test_matrix_inverse_memory_codegen(tmp_path):
 
 
 @pytest.mark.vhdl
-def test_memory_timing_enable_and_reset_simulation(tmp_path):
-    arch = _architecture()
-    printer = VhdlPrinter(dt=DataType(8))
+@pytest.mark.parametrize("kind", list(SignalType))
+def test_memory_timing_enable_and_reset_simulation(tmp_path, kind):
+    arch = _architecture(signal_type=kind)
+    printer = VhdlPrinter(dt=DataType(8), integer_bits=12)
     printer.print(arch=arch, path=tmp_path)
-    testbench = """
+    data_type, zero, first, second = {
+        SignalType.ALGORITHM: (
+            "std_logic_vector(7 downto 0)",
+            "(others => '0')",
+            'x"25"',
+            'x"5A"',
+        ),
+        SignalType.INTEGER: (
+            "std_logic_vector(11 downto 0)",
+            "(others => '0')",
+            'x"825"',
+            'x"45A"',
+        ),
+        SignalType.BOOLEAN: ("std_logic", "'0'", "'1'", "'0'"),
+    }[kind]
+    testbench = f"""
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -257,12 +274,12 @@ entity memory_test is end entity;
 architecture test of memory_test is
     signal clk : std_logic := '0';
     signal rst, en : std_logic := '1';
-    signal a_data, b_data, c_data : std_logic_vector(7 downto 0);
+    signal a_data, b_data, c_data : {data_type};
     signal a_address : std_logic_vector(0 downto 0);
     signal b_address : std_logic_vector(4 downto 0);
     signal c_address : std_logic_vector(3 downto 0);
     signal a_enable, b_enable, c_enable : std_logic;
-    signal a_pending, b_pending : std_logic_vector(7 downto 0) := (others => '0');
+    signal a_pending, b_pending : {data_type} := {zero};
     signal writes : natural := 0;
 begin
     clk <= not clk after 5 ns;
@@ -282,26 +299,26 @@ begin
     begin
         if rising_edge(clk) then
             if rst = '1' then
-                a_pending <= (others => '0'); b_pending <= (others => '0');
-                a_data <= (others => '0'); b_data <= (others => '0');
+                a_pending <= {zero}; b_pending <= {zero};
+                a_data <= {zero}; b_data <= {zero};
                 writes <= 0;
             elsif en = '1' then
                 -- Two-cycle external read latency, with stalls shared by the design.
                 a_data <= a_pending; b_data <= b_pending;
                 if a_enable = '1' then
                     assert unsigned(a_address) = 0 report "wrong A address" severity failure;
-                    a_pending <= x"25";
+                    a_pending <= {first};
                 end if;
                 if b_enable = '1' then
                     assert unsigned(b_address) = 17 report "wrong B address" severity failure;
-                    b_pending <= x"5A";
+                    b_pending <= {second};
                 end if;
                 if c_enable = '1' then
                     if writes mod 2 = 0 then
-                        assert unsigned(c_address) = 7 and c_data = x"25"
+                        assert unsigned(c_address) = 7 and c_data = {first}
                             report "wrong first write address/data/latency" severity failure;
                     else
-                        assert unsigned(c_address) = 8 and c_data = x"5A"
+                        assert unsigned(c_address) = 8 and c_data = {second}
                             report "wrong second write address/data/latency" severity failure;
                     end if;
                     writes <= writes + 1;

@@ -53,7 +53,8 @@ def port_declarations(
         for port in dt.for_resource(pe).get_output_port_declaration(pe.entity_name)
     ]
     for pe in arch.processing_elements:
-        ports.extend(memory_io.ports(pe, dt, pe.entity_name))
+        if memory_io.is_memory_io(pe):
+            ports.extend(memory_io.ports(pe, dt.for_resource(pe), pe.entity_name))
     return ports
 
 
