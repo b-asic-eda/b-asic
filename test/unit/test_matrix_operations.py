@@ -5,9 +5,102 @@ from copy import deepcopy
 import numpy as np
 import pytest
 
-from b_asic.core_operations import Addition, Constant, Multiplication, Subtraction
-from b_asic.sfg_generators import matrix_multiplication, strassen_matrix_multiplication
+from b_asic.core_operations import MADS, Addition, Constant, Multiplication, Subtraction
+from b_asic.sfg_generators import (
+    gram_matrix,
+    matrix_multiplication,
+    strassen_matrix_multiplication,
+)
 from b_asic.special_operations import Input, MemoryRead, MemoryWrite, Output
+
+
+@pytest.mark.parametrize(("m", "n"), [(1, 1), (2, 4), (5, 3)])
+@pytest.mark.parametrize("packed", [False, True])
+@pytest.mark.parametrize("mem", [False, True])
+@pytest.mark.parametrize("pe", [None, "addsub", "mads"])
+@pytest.mark.parametrize(
+    ("data_type", "method"),
+    [
+        ("real", "four"),
+        ("complex", "four"),
+        ("split", "four"),
+        ("split", "three"),
+        ("split", "threealt"),
+    ],
+)
+def test_gram_matrix(m, n, packed, mem, pe, data_type, method):
+    graph = gram_matrix(
+        m,
+        n,
+        packed=packed,
+        mem=mem,
+        pe=pe,
+        data_type=data_type,
+        multiplication_method=method,
+    )
+    rng = np.random.default_rng(42)
+    matrix = rng.normal(size=(m, n))
+    if data_type != "real":
+        matrix = matrix + 1j * rng.normal(size=(m, n))
+    inputs = matrix.ravel()
+    expected = matrix.conj().T @ matrix
+    expected = expected[np.tril_indices(n)] if packed else expected.ravel()
+    if data_type == "split":
+        inputs = np.column_stack((inputs.real, inputs.imag)).ravel()
+        expected = np.column_stack((expected.real, expected.imag)).ravel()
+    assert graph.input_count == len(inputs)
+    assert graph.output_count == len(expected)
+    graph.validate_signal_types()
+    np.testing.assert_allclose(graph.evaluate_outputs(inputs), expected, atol=1e-12)
+
+    # Full output must not compute the opposite triangle a second time.
+    products = n * (n + 1) // 2
+    if data_type == "split":
+        products = 2 * n + (4 if method == "four" else 3) * n * (n - 1) // 2
+    assert (
+        len(graph.find_by_type(MADS if pe == "mads" else Multiplication))
+        == m * products
+    )
+    if pe == "mads":
+        assert not graph.find_by_type(Multiplication)
+    if pe == "addsub":
+        assert not graph.find_by_type(Addition)
+        assert not graph.find_by_type(Subtraction)
+
+    for ports, prefix, indices, cls in (
+        (graph.input_operations, "A", np.ndindex(m, n), MemoryRead if mem else Input),
+        (
+            graph.output_operations,
+            "G",
+            zip(*np.tril_indices(n), strict=True) if packed else np.ndindex(n, n),
+            MemoryWrite if mem else Output,
+        ),
+    ):
+        suffixes = ("_real", "_imag") if data_type == "split" else ("",)
+        names = [
+            f"{prefix}[{i},{j}]{suffix}" for i, j in indices for suffix in suffixes
+        ]
+        for address, (port, name) in enumerate(zip(ports, names, strict=True)):
+            assert type(port) is cls
+            assert port.name == name
+            if mem:
+                assert port.memory_name == prefix
+                assert port.address == address
+
+
+def test_gram_matrix_defaults_and_validation():
+    graph = gram_matrix(2)
+    assert graph.name == "Gram matrix"
+    assert graph.evaluate_outputs([1, 2, 3, 4]) == [10, 14, 20]
+    assert gram_matrix(2, 3, "custom").name == "custom"
+    with pytest.raises(ValueError, match="M must be positive"):
+        gram_matrix(0)
+    with pytest.raises(TypeError, match="N must be an integer"):
+        gram_matrix(2, True)
+    with pytest.raises(TypeError, match="packed"):
+        gram_matrix(2, packed=1)
+    with pytest.raises(ValueError, match="pe"):
+        gram_matrix(2, pe="givens")
 
 
 @pytest.mark.parametrize(

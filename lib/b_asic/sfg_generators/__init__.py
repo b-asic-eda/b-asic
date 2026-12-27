@@ -62,7 +62,11 @@ from .matrix_inversion import (
     tridiagonal_matrix_inverse,
     vandermonde_matrix_inverse,
 )
-from .matrix_operations import matrix_multiplication, strassen_matrix_multiplication
+from .matrix_operations import (
+    gram_matrix,
+    matrix_multiplication,
+    strassen_matrix_multiplication,
+)
 from .sorting import (
     bitonic_sort,
     bubble_sort,
@@ -96,6 +100,7 @@ __all__ = [
     "fir",
     "frequency_domain_lms",
     "gauss_jordan_matrix_inverse",
+    "gram_matrix",
     "hankel_matrix_inverse",
     "information_filter",
     "insertion_sort",
