@@ -19,11 +19,11 @@ from typing import Literal
 
 from b_asic.comparison_operations import (
     ConditionalSwap,
-    ConstantSelect,
     ConstantSemiSelect,
     GreaterThan,
     GreaterThanOrEqual,
     Select,
+    _select_data,
 )
 from b_asic.core_operations import (
     Absolute,
@@ -1690,19 +1690,6 @@ def _svd_real_rotations(x, y, z, w, active, real, kernel):
     cl, sl = _qr_addsub(real, cc, ss), _qr_addsub(real, cs, sc, False)
     cr, sr = _qr_addsub(real, cc, ss, False), _qr_addsub(real, cs, sc)
     return (cl, cl, sl, sl), (cr, cr, sr, sr)
-
-
-def _select_data(active, yes, no):
-    """Keep literal branches in the selector rather than on scheduled ports."""
-    if isinstance(yes, Constant):
-        if isinstance(no, Constant):
-            return ConstantSelect(
-                yes.value, no.value, active, signal_type=yes.signal_type
-            )
-        return ConstantSemiSelect(yes.value, active, no)
-    if isinstance(no, Constant):
-        return ConstantSemiSelect(no.value, active, yes, constant_on_true=False)
-    return Select(active, yes, no)
 
 
 def _swap_data(active, left, right):

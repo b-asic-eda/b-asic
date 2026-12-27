@@ -56,7 +56,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
-from b_asic.comparison_operations import Equal, GreaterThan, Select
+from b_asic.comparison_operations import Equal, GreaterThan, Select, _select_data
 from b_asic.core_operations import Constant, Max
 from b_asic.sfg import SFG
 from b_asic.sfg_generators._matrix_arithmetic import _MatrixArithmetic
@@ -70,7 +70,6 @@ from b_asic.sfg_generators.matrix_decomposition import (
     _qr_mac,
     _qr_reciprocal,
     _qr_rotate,
-    _select_data,
     _select_scalar,
     _swap_scalar,
     _validate_decomposition_arguments,
