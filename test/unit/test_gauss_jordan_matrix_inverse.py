@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from b_asic.boolean_operations import And, AndNot, Or
 from b_asic.comparison_operations import (
     ConditionalSwap,
     ConstantSelect,
@@ -14,6 +15,7 @@ from b_asic.comparison_operations import (
 from b_asic.sfg_generators import gauss_jordan_matrix_inverse
 from b_asic.sfg_generators._matrix_arithmetic import _MatrixArithmetic
 from b_asic.sfg_generators.matrix_inversion import _gauss_jordan_pivot
+from b_asic.signal_type import SignalType
 from b_asic.special_arithmetic_operations import (
     SafeReciprocal,
     SafeReciprocalWithIndicator,
@@ -125,7 +127,7 @@ def test_index_pivot_reuses_final_comparison_for_unpaired_row(n):
     graph = a.graph(
         [a.output(i, 0, row[0], False) for i, row in enumerate(routed)], "Pivot"
     )
-    assert len(graph.find_by_type(Equal)) == n - 2
+    assert not graph.find_by_type(Equal)
     if n == 2:
         assert not graph.find_by_type(ConstantSelect)
 
@@ -133,6 +135,26 @@ def test_index_pivot_reuses_final_comparison_for_unpaired_row(n):
     for final in (0, -(n - 1), -n):
         values = [*range(1, n), final]
         winner = max(range(n), key=lambda i: abs(values[i]))
+        expected = values.copy()
+        expected[0], expected[winner] = values[winner], values[0]
+        assert graph.evaluate_outputs(values) == expected
+
+
+@pytest.mark.parametrize("n", range(2, 10))
+def test_index_pivot_routes_only_the_winner(n):
+    a = _MatrixArithmetic("real", "four", None)
+    rows = [[a.input(i, 0, False)] for i in range(n)]
+    routed, _ = _gauss_jordan_pivot(rows, "index", a)
+    graph = a.graph(
+        [a.output(i, 0, row[0], False) for i, row in enumerate(routed)], "Pivot"
+    )
+    assert SignalType.INTEGER not in graph.validate_signal_types().values()
+    assert sum(len(graph.find_by_type(gate)) for gate in (And, AndNot, Or)) == max(
+        0, 2 * n - 5
+    )
+    for winner in range(n):
+        values = list(range(n))
+        values[winner] = -n
         expected = values.copy()
         expected[0], expected[winner] = values[winner], values[0]
         assert graph.evaluate_outputs(values) == expected
@@ -152,10 +174,9 @@ def test_static_pivot_network(pivoting):
     assert len(graph.find_by_type(GreaterThan)) == (
         0 if pivoting == "none" else comparisons
     )
-    # With 5, 3 and 2 active rows the last row goes straight to the final.
-    assert len(graph.find_by_type(Equal)) == (
-        comparisons - 3 if pivoting == "index" else 0
-    )
+    assert not graph.find_by_type(Equal)
+    assert SignalType.INTEGER not in graph.validate_signal_types().values()
+    assert bool(graph.find_by_type(AndNot)) == (pivoting == "index")
     assert bool(graph.find_by_type(Select)) == (pivoting != "none")
     for matrix in (np.eye(n), np.fliplr(np.eye(n))):
         if pivoting == "none" and matrix[0, 0] == 0:

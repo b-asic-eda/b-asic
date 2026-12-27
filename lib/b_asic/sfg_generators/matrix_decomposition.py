@@ -17,6 +17,7 @@ import math
 from dataclasses import dataclass
 from typing import Literal
 
+from b_asic.boolean_operations import And
 from b_asic.comparison_operations import (
     ConditionalSwap,
     ConstantSemiSelect,
@@ -1979,10 +1980,11 @@ def _jacobi_tangent(delta, r, active, gate, real, kernel, *, need_phase):
     )
     numerator = CopySign(twice_r, delta)
     t = _jacobi_ratio(numerator, denominator, real, kernel)
+    # Combine the block and pivot tests before gating the full-width tangent.
+    if gate is not None:
+        active = gate if active is None else And(active, gate)
     if active is not None:
         t = ConstantSemiSelect(0, active, t, constant_on_true=False)
-    if gate is not None:
-        t = ConstantSemiSelect(0, gate, t, constant_on_true=False)
     return t, safe_r
 
 

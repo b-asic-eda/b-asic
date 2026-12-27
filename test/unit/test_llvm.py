@@ -24,6 +24,7 @@ from b_asic import (
     llvm_to_sfg,
     rust_to_sfg,
 )
+from b_asic.boolean_operations import And, Not, NotAnd, NotOr, Or, Xor
 
 pytest.importorskip("llvmlite.binding")
 
@@ -332,6 +333,7 @@ define i1 @compare(double %a, double %b) {{
         )
     assert bool(graph.evaluate(a, b)) is expected
     assert graph.output(0).signal_type is SignalType.BOOLEAN
+    assert not graph.find_by_type(Select)
 
 
 @pytest.mark.parametrize(
@@ -355,6 +357,35 @@ define i1 @logical(i1 %a, i1 %b) {{
         for a, b in [(False, False), (False, True), (True, False), (True, True)]
     ] == expected
     assert all(port.signal_type is SignalType.BOOLEAN for port in graph.inputs)
+    gate = {"and": And, "or": Or, "xor": Xor}[opcode]
+    assert len(graph.find_by_type(gate)) == 1
+    assert not graph.find_by_type(Select)
+
+
+@pytest.mark.parametrize(
+    ("expr", "gate", "expected"),
+    [
+        ("select i1 %a, i1 true, i1 %b", Or, [False, True, True, True]),
+        ("select i1 %a, i1 false, i1 %b", NotAnd, [False, True, False, False]),
+        ("select i1 %a, i1 %b, i1 true", NotOr, [True, True, False, True]),
+        ("select i1 %a, i1 %b, i1 false", And, [False, False, False, True]),
+        ("select i1 %a, i1 false, i1 true", Not, [True, True, False, False]),
+        ("xor i1 %a, true", Not, [True, True, False, False]),
+    ],
+)
+def test_boolean_literals_lower_to_gates(expr, gate, expected):
+    graph = llvm_to_sfg(f"""
+define i1 @logical(i1 %a, i1 %b) noinline optnone {{
+  %r = {expr}
+  ret i1 %r
+}}
+""")
+    assert len(graph.find_by_type(gate)) == 1
+    assert not graph.find_by_type(Select)
+    assert not graph.find_by_type(Constant)
+    assert [
+        graph.evaluate(a, b) for a in (False, True) for b in (False, True)
+    ] == expected
 
 
 def test_diamond_phi_and_non_topological_block_order():

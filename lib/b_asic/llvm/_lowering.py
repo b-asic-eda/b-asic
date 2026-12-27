@@ -1,5 +1,18 @@
 """Build scalar operations and merge graph state from validated LLVM steps."""
 
+from b_asic.boolean_operations import (
+    And,
+    AndNot,
+    Nand,
+    Nor,
+    Not,
+    NotAnd,
+    NotOr,
+    Or,
+    OrNot,
+    Xnor,
+    Xor,
+)
 from b_asic.comparison_operations import Comparison, Select
 from b_asic.core_operations import (
     Addition,
@@ -18,6 +31,27 @@ from b_asic.llvm._vectors import _map_lanes
 from b_asic.sfg import SFG
 from b_asic.signal_type import SignalType
 from b_asic.special_operations import Output
+
+# In i1, true represents -1 for signed comparisons and +1 for unsigned ones.
+_I1_COMPARISONS = {
+    "eq": Xnor,
+    "ne": Xor,
+    "slt": AndNot,
+    "sle": OrNot,
+    "sgt": NotAnd,
+    "sge": NotOr,
+    "ult": NotAnd,
+    "ule": NotOr,
+    "ugt": AndNot,
+    "uge": OrNot,
+}
+
+
+def _boolean_literal(value):
+    """Recognize scalar and vector-lane i1 constants, not numeric zeros or ones."""
+    if isinstance(value, Constant) and value.signal_type is SignalType.BOOLEAN:
+        return bool(value.value)
+    return None
 
 
 class _Builder:
@@ -57,27 +91,26 @@ class _Builder:
         return self.values[value]
 
     def choose(self, condition, yes, no, name=""):
-        if condition is self.true or yes is no:
+        if isinstance(condition, Constant):
+            return yes if condition.value else no
+        if yes is no:
             return yes
-        if condition is self.false:
-            return no
+        on_true, on_false = _boolean_literal(yes), _boolean_literal(no)
+        if on_true is not None and on_false is not None:
+            if on_true == on_false:
+                return yes
+            return condition if on_true else Not(condition, name=name)
+        if on_true is not None:
+            return (Or if on_true else NotAnd)(condition, no, name=name)
+        if on_false is not None:
+            return (NotOr if on_false else And)(condition, yes, name=name)
         return Select(condition, yes, no, name=name)
 
     def compare_integer(self, predicate, a, b, operand_type, name):
-        op = _ICMP[predicate]
-        if predicate in {"eq", "ne"}:
-            return Comparison(op, a, b, name=name)
         if operand_type == "i1":
-            # Ordered boolean comparisons are not B-ASIC operations. Interpret
-            # true as -1 for signed comparisons, +1 for unsigned comparisons.
-            one = Constant(
-                -1 if predicate.startswith("s") else 1, signal_type=SignalType.INTEGER
-            )
-            zero = Constant(0, signal_type=SignalType.INTEGER)
-            return Comparison(
-                op, self.choose(a, one, zero), self.choose(b, one, zero), name=name
-            )
-        if predicate.startswith("s"):
+            return _I1_COMPARISONS[predicate](a, b, name=name)
+        op = _ICMP[predicate]
+        if predicate in {"eq", "ne"} or predicate.startswith("s"):
             return Comparison(op, a, b, name=name)
         # Inputs and LLVM literals use signed representatives. For opposite
         # signs unsigned ordering is exactly the reverse of signed ordering.
@@ -85,7 +118,7 @@ class _Builder:
         negative_a = Comparison("<", a, zero)
         negative_b = Comparison("<", b, zero)
         return self.choose(
-            Comparison("==", negative_a, negative_b),
+            Xnor(negative_a, negative_b),
             Comparison(op, a, b),
             negative_b if op.startswith("<") else negative_a,
             name,
@@ -96,20 +129,16 @@ class _Builder:
             return self.true if predicate == "true" else self.false
         if predicate in {"oeq", "une", "olt", "ole", "ogt", "oge"}:
             return Comparison(_FCMP[predicate], a, b, name=name)
-        ordered = self.choose(
-            Comparison("==", a, a), Comparison("==", b, b), self.false
-        )
-        if predicate == "ord":
-            return ordered
-        if predicate == "uno":
-            return self.choose(ordered, self.false, self.true, name)
-        result = Comparison(_FCMP[predicate], a, b)
-        return self.choose(
-            ordered,
-            result,
-            self.true if predicate.startswith("u") else self.false,
-            name,
-        )
+        if predicate in {"ord", "uno"}:
+            gate = And if predicate == "ord" else Nand
+            return gate(Comparison("==", a, a), Comparison("==", b, b), name=name)
+        if predicate in {"one", "ueq"}:
+            # Both comparisons are false for equal or unordered operands.
+            gate = Or if predicate == "one" else Nor
+            return gate(Comparison("<", a, b), Comparison(">", a, b), name=name)
+        # Negating the opposite ordered comparison also accepts NaNs.
+        opposite = {"ult": ">=", "ule": ">", "ugt": "<=", "uge": "<"}
+        return Not(Comparison(opposite[predicate], a, b), name=name)
 
     def intrinsic(self, symbol, args, name):
         operation, _ = _INTRINSICS[symbol]
@@ -151,11 +180,16 @@ class _Builder:
         return result
 
     def boolean(self, opcode, a, b, name):
-        if opcode == "and":
-            return self.choose(a, b, self.false, name)
-        if opcode == "or":
-            return self.choose(a, self.true, b, name)
-        return self.choose(a, self.choose(b, self.false, self.true), b, name)
+        if isinstance(a, Constant):
+            a, b = b, a
+        if isinstance(b, Constant):
+            if opcode == "xor":
+                return Not(a, name=name) if b.value else a
+            if opcode == "and":
+                return a if b.value else b
+            return b if b.value else a
+        gate = {"and": And, "or": Or, "xor": Xor}[opcode]
+        return gate(a, b, name=name)
 
     def reduce_lanes(self, kind, args, name, typ):
         lanes = args[-1]

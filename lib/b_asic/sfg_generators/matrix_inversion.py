@@ -56,8 +56,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
-from b_asic.comparison_operations import Equal, GreaterThan, Select, _select_data
-from b_asic.core_operations import Constant, Max
+from b_asic.boolean_operations import And, AndNot, Or
+from b_asic.comparison_operations import GreaterThan, Select
+from b_asic.core_operations import Max
 from b_asic.sfg import SFG
 from b_asic.sfg_generators._matrix_arithmetic import _MatrixArithmetic
 from b_asic.sfg_generators._validation import _positive_int, _validate_choice
@@ -75,7 +76,6 @@ from b_asic.sfg_generators.matrix_decomposition import (
     _validate_decomposition_arguments,
     _validate_qr_arguments,
 )
-from b_asic.signal_type import SignalType
 from b_asic.special_arithmetic_operations import (
     SafeReciprocal,
     SafeReciprocalWithIndicator,
@@ -110,8 +110,8 @@ def gauss_jordan_matrix_inverse(
         Graph name. Defaults to ``"Gauss-Jordan matrix-inversion"``.
     pivoting : {"tournament", "index", "none"}, default: "tournament"
         Tournament compare-exchanges route whole rows and may also reorder
-        nonwinning rows. Index reduction tracks the winning row number and
-        swaps only that row with the pivot position. Without pivoting, every
+        nonwinning rows. Index reduction uses Boolean comparison results to
+        swap only the winner with the pivot position. Without pivoting, every
         leading principal submatrix must be nonsingular.
     singular_output : bool, default: False
         Append one real output named ``singular``: 1 if any computed pivot
@@ -217,13 +217,7 @@ def _gauss_jordan_pivot(rows, pivoting, a):
 
     winners = rows.copy()
     scores = [_magnitude(row[0], a) for row in rows]
-    labels = (
-        [Constant(i, signal_type=SignalType.INTEGER) for i in range(n)]
-        if pivoting == "index" and n > 2
-        else []
-    )
-    indices = labels.copy()
-    decode_stop = n
+    decisions = []
     # Each subtree keeps its winner in the leftmost slot. Unpaired rows
     # advance without padding. A strict comparison preserves ties on the left.
     stride = 1
@@ -234,14 +228,7 @@ def _gauss_jordan_pivot(rows, pivoting, a):
             left, right = winners[i], winners[j]
             if pivoting == "index":
                 winners[i] = select_row(swap, right, left)
-                if i == 0 and j == n - 1:
-                    # The last row reached the final comparison unpaired.
-                    # Route the old pivot on true and keep the last row on
-                    # false, using the same control as the winning row.
-                    winners[j] = select_row(swap, rows[0], right)
-                    decode_stop = j
-                if indices:
-                    indices[i] = _select_data(swap, indices[j], indices[i])
+                decisions.append((i, j, swap))
             else:
                 pairs = [
                     _swap_scalar(swap, x, y, a)
@@ -254,9 +241,22 @@ def _gauss_jordan_pivot(rows, pivoting, a):
         stride *= 2
 
     if pivoting == "index":
-        # Decode only the rows not already routed by the final comparison.
-        for i in range(1, decode_stop):
-            winners[i] = select_row(Equal(indices[0], labels[i]), rows[0], rows[i])
+        # Walk the tree backwards to enable only the winning leaf. The final
+        # comparison directly enables the right subtree. Track the leftmost
+        # subtree's *loss* to avoid an inverter; row 0 needs no enable.
+        _, j, final_swap = decisions.pop()
+        won = {j: final_swap}
+        left_lost = final_swap
+        for i, j, swap in reversed(decisions):
+            if i == 0:
+                won[j] = AndNot(swap, left_lost)
+                if j > 1:
+                    left_lost = Or(left_lost, swap)
+            else:
+                won[j] = And(won[i], swap)
+                won[i] = AndNot(won[i], swap)
+        for i in range(1, n):
+            winners[i] = select_row(won[i], rows[0], rows[i])
     return winners, winners[0][0] if a.data_type == "real" else scores[0]
 
 

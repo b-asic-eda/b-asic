@@ -165,8 +165,10 @@ Simple runtime conditions can select between values. For example:
     assert sfg.find_by_type(Select)
 
 All six C comparisons (``<``, ``<=``, ``>``, ``>=``, ``==``, ``!=``), boolean
-conditions, and the ternary operator are supported. Optimized LLVM ``select``
-instructions map directly to :class:`~b_asic.comparison_operations.Select`.
+conditions, and the ternary operator are supported. Boolean logic and
+comparisons between ``i1`` values use single-bit gates. LLVM ``select``
+instructions with a constant Boolean arm simplify to gates or wires;
+data selection uses :class:`~b_asic.comparison_operations.Select`.
 Acyclic branches and phi nodes are converted to a fixed dataflow graph using
 path predicates and selectors. This includes if-without-else, nested and
 successive conditionals, and multiple return statements. Floating-point

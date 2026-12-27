@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from b_asic.comparison_operations import Comparison, Select
+from b_asic.comparison_operations import Comparison
 from b_asic.core_operations import (
     MAD,
     Absolute,
@@ -248,6 +248,13 @@ def _comparison(check, inst, args):
     )
 
 
+def _select(check, inst, args):
+    check.lanes(inst, args, _is_value_type)
+    return lambda graph: graph.lanes(
+        inst, args, lambda items, name: graph.choose(*items, name=name)
+    )
+
+
 def _logic(check, inst, args):
     check.lanes(inst, args, _boolean)
     opcode = inst.opcode
@@ -404,7 +411,7 @@ INSTRUCTIONS: dict[str, Instruction] = {
     "fneg": _operation(Negation),
     "icmp": Instruction(_comparison),
     "fcmp": Instruction(_comparison),
-    "select": _operation(Select, _is_value_type),
+    "select": Instruction(_select),
     "phi": Instruction(_phi),
     **{op: Instruction(_logic) for op in ("and", "or", "xor")},
     **{
