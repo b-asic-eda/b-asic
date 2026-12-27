@@ -79,10 +79,10 @@ by multiplexers, not the memory addresses or the number of stages.
      - Compare pairs of rows in a tree. Advance winners and retain losers
        for elimination. Other rows may change order.
    * - ``"index"``
-     - Carry the winning row and its index through the tree. Swap only the
-       winner and the current pivot row. If the last row reaches the final
-       comparison unpaired, that comparison also routes the old pivot to
-       the last row without decoding its index.
+     - Route the winner to the pivot position. Combine the Boolean comparison
+       results down the tree to route the old pivot to the winning row only,
+       without encoding or comparing integer row indices. All other rows
+       retain their positions.
    * - ``"none"``
      - Skip comparisons and row exchanges. Requires nonzero pivots even
        when the input itself is nonsingular.
@@ -90,7 +90,7 @@ by multiplexers, not the memory addresses or the number of stages.
 Both trees choose the greatest magnitude in the active column, breaking
 ties by the lowest current row index. Tournament routing uses one
 ``ConditionalSwap`` per pair of variable entries. When one or both branches
-are known identity entries or row labels, the graph uses
+are known identity entries, the graph uses
 ``ConstantSemiSelect`` or ``ConstantSelect`` instead.
 
 For example, this matrix needs a row swap in the first stage::

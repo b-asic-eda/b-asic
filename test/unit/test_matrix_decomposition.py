@@ -5,6 +5,7 @@ from itertools import combinations
 import numpy as np
 import pytest
 
+from b_asic.boolean_operations import And
 from b_asic.comparison_operations import ConditionalSwap, ConstantSemiSelect, Select
 from b_asic.core_operations import (
     Absolute,
@@ -813,6 +814,13 @@ def test_two_sided_svd_degenerate_blocks(data_type):
     graph = singular_value_decomposition(
         2, method="jacobi_two_sided", data_type=data_type, sweeps=1, eps_safe=0.5
     )
+    if data_type != "real":
+        # The block and Gram-pivot tests feed one tangent selector.
+        (enable,) = graph.find_by_type(And)
+        assert any(
+            op.input(0).connected_source is enable.output(0)
+            for op in graph.find_by_type(ConstantSemiSelect)
+        )
     for matrix in (
         np.zeros((2, 2)),
         np.array([[0, 0.5], [0, 0]]),

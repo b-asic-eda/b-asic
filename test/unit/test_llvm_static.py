@@ -20,15 +20,23 @@ pytest.importorskip("llvmlite.binding")
 @pytest.mark.parametrize(
     "predicate", ["eq", "ne", "slt", "sle", "sgt", "sge", "ult", "ule", "ugt", "uge"]
 )
-@pytest.mark.parametrize("width", [1, 8, 32])
-def test_icmp(predicate, width):
+@pytest.mark.parametrize(
+    ("width", "attrs"), [(1, ""), (1, "noinline optnone"), (8, ""), (32, "")]
+)
+def test_icmp(predicate, width, attrs):
     graph = llvm_to_sfg(f"""
-define i1 @cmp(i{width} %a, i{width} %b) {{
+define i1 @cmp(i{width} %a, i{width} %b) {attrs} {{
   %v = icmp {predicate} i{width} %a, %b
   ret i1 %v
 }}
 """)
     assert graph.output(0).signal_type is SignalType.BOOLEAN
+    if width == 1:
+        assert set(graph.validate_signal_types().values()) == {SignalType.BOOLEAN}
+        # LLVM may split the comparison into multiple logical instructions.
+        # When preserved, it needs just two inputs, one gate and one output.
+        if attrs:
+            assert len(graph.operations) == 4
     inputs = [False, True] if width == 1 else [-128, -1, 0, 1, 127]
 
     def interpret(n):
