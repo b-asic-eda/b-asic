@@ -20,7 +20,7 @@ see :ref:`svd-evd-methods` for the available methods and their assumptions.
        Return both triangular factors and the final row permutation.
    * - :func:`qr_decomposition`
      - Factor a square matrix into an orthogonal or unitary factor and an
-       upper triangular factor.
+       upper triangular factor, optionally with a column permutation.
    * - :func:`cholesky_decomposition`
      - Factor a positive-definite matrix as :math:`A = LL^H`.
    * - :func:`ldlt_decomposition`
@@ -56,6 +56,61 @@ API reference
 .. autofunction:: tridiagonal_eigenvalue_decomposition
 
 .. autofunction:: tridiagonalization
+
+.. _qr-methods:
+
+QR methods and column pivoting
+==============================
+
+:func:`qr_decomposition` and :func:`qr_matrix_inverse` accept the same
+factorization options. The default is Householder unless ``pe="givens"``
+selects sequential Givens.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 75
+
+   * - ``method``
+     - Elimination
+   * - ``"householder"``
+     - One reflector per column. With pivoting the reflector reuses the
+       winning column norm.
+   * - ``"givens"``
+     - Rotate each remaining row against the pivot row in sequence.
+   * - ``"tree_givens"``
+     - Rotate disjoint row pairs, then pair their survivors. For eight
+       active rows this takes three rounds of four, two and one rotations.
+       An unpaired row advances to the next round.
+   * - ``"fast_givens"``
+     - Use scaled, nonunitary row updates. Normalize the resulting rows
+       of :math:`Q^H` and :math:`R` once for decomposition. Inversion
+       cancels the scaling and needs no square roots.
+
+Only ``"givens"`` and ``"tree_givens"`` support the dedicated ``pe="givens"``
+rotation. Fast Givens trades normalization for comparisons, swaps and
+row-scale updates. Its name does not imply a shorter scheduled latency.
+
+With ``pivoting="none"`` (default), the outputs are Q and packed R.
+With ``pivoting="index"`` or ``"tournament"`` the graph appends a vector
+of zero-based column indices. Both choose the largest remaining column
+norm below and including the current diagonal. Ties favor the first
+current column. Only index routing preserves the positions of all
+nonparticipating columns. For example::
+
+    import numpy as np
+    from b_asic.sfg_generators import qr_decomposition
+
+    A = np.array([[1., 4., 0.], [0., 1., 0.], [0., 0., 3.]])
+    graph = qr_decomposition(3, method="tree_givens", pivoting="index")
+    values = np.asarray(graph.evaluate_outputs(A.ravel()))
+    Q = values[:9].reshape(3, 3)
+    R = np.zeros_like(A)
+    R[np.triu_indices(3)] = values[9:15]
+    p = values[15:].astype(int)
+    np.testing.assert_allclose(A[:, p], Q @ R, atol=1e-12)
+
+The permutation has one real signal per index even for split complex
+arithmetic. The factorization does not determine a numerical rank.
 
 .. _svd-evd-methods:
 
