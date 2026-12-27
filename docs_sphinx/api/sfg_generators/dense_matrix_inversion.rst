@@ -6,9 +6,9 @@ Dense matrix inversion
 
 These generators compute the inverse of a dense square matrix. Most
 use the packed lower triangle of a symmetric or Hermitian matrix. For a
-general matrix, use :func:`lu_matrix_inverse`,
-:func:`gauss_jordan_matrix_inverse` or Schur-complement
-inversion with ``structure="general"``.
+general matrix, use :func:`lu_matrix_inverse` or
+:func:`gauss_jordan_matrix_inverse`, or set ``structure="general"``
+in :func:`qr_matrix_inverse` or :func:`schur_matrix_inverse`.
 For matrices with a known diagonal or block pattern, see
 :doc:`structured_matrix_inversion`.
 
@@ -25,7 +25,8 @@ For matrices with a known diagonal or block pattern, see
      - Invert a general matrix with tournament or index-based partial
        pivoting, or without pivoting. Uses full row-major input and output.
    * - :func:`qr_matrix_inverse`
-     - Use QR factorization for nonsingular symmetric or Hermitian matrices.
+     - Use Householder or Givens QR for nonsingular general, symmetric
+       or Hermitian matrices.
    * - :func:`cholesky_matrix_inverse`
      - Invert a positive-definite matrix using Cholesky factors, with
        direct equations, substitution, recursive or hybrid inversion.
@@ -68,6 +69,25 @@ API reference
 .. autofunction:: schur_matrix_inverse
 
 .. autoclass:: Leaf
+
+QR input and output layouts
+===========================
+
+:func:`qr_matrix_inverse` defaults to ``structure="hermitian"``, with
+packed lower-triangular input and output. For complex symmetric matrices
+use ``structure="symmetric"`` to reflect entries without conjugation and
+preserve complex diagonals.
+
+For general matrices, supply all entries in row-major order. All four
+inverse modes return the full inverse in that same order::
+
+    import numpy as np
+    from b_asic.sfg_generators import qr_matrix_inverse
+
+    matrix = np.array([[1., 2.], [3., 4.]])
+    graph = qr_matrix_inverse(2, structure="general", method="givens")
+    inverse = np.reshape(graph.evaluate_outputs(matrix.ravel()), (2, 2))
+    np.testing.assert_allclose(inverse, np.linalg.inv(matrix))
 
 LU and Gauss-Jordan pivoting
 ============================

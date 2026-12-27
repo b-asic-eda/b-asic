@@ -165,6 +165,83 @@ def test_expand_only_hypot_in_qr_inverse():
     )
 
 
+@pytest.mark.parametrize("mode", ["eqs", "mult", "implicitq", "implicitq_eqs"])
+@pytest.mark.parametrize(
+    ("method", "pe"), [("householder", "mads"), ("givens", "addsub"), (None, "givens")]
+)
+@pytest.mark.parametrize(
+    ("data_type", "product"),
+    [
+        ("real", "four"),
+        ("complex", "four"),
+        ("split", "four"),
+        ("split", "three"),
+        ("split", "threealt"),
+    ],
+)
+@pytest.mark.parametrize("mem", [False, True])
+def test_general_qr_inverse(mode, method, pe, data_type, product, mem):
+    matrix = np.array([[0.0, 2.0, 1.0], [1.0, -1.0, 4.0], [0.0, 3.0, 2.0]])
+    if data_type != "real":
+        matrix = matrix + 1j * np.array([[1, 0, 3], [2, -2, 0], [1, 1, 4]])
+    graph = qr_matrix_inverse(
+        3,
+        structure="general",
+        method=method,
+        mode=mode,
+        pe=pe,
+        data_type=data_type,
+        multiplication_method=product,
+        mem=mem,
+        name="Full QR",
+    )
+    assert graph.name == "Full QR"
+    values = matrix.ravel()
+    if data_type == "split":
+        values = np.column_stack((values.real, values.imag)).ravel()
+    assert graph.input_count == graph.output_count == len(values)
+    for address, (read, write) in enumerate(
+        zip(graph.input_operations, graph.output_operations, strict=True)
+    ):
+        index, component = divmod(address, 2 if data_type == "split" else 1)
+        i, j = divmod(index, 3)
+        suffix = ("_real", "_imag")[component] if data_type == "split" else ""
+        assert read.name == f"A[{i},{j}]{suffix}"
+        assert write.name == f"res[{i},{j}]{suffix}"
+        assert read.real_valued == write.real_valued == (data_type != "complex")
+        if mem:
+            assert read.address == write.address == address
+            assert read.memory_name == write.memory_name == ""
+    result = np.asarray(graph.evaluate_outputs(values))
+    if data_type == "split":
+        result = result[::2] + 1j * result[1::2]
+    np.testing.assert_allclose(result.reshape(3, 3), np.linalg.inv(matrix), atol=1e-12)
+
+
+@pytest.mark.parametrize("structure", ["general", "symmetric"])
+@pytest.mark.parametrize("data_type", ["complex", "split"])
+def test_qr_complex_scalar(structure, data_type):
+    graph = qr_matrix_inverse(1, structure=structure, data_type=data_type)
+    if data_type == "complex":
+        np.testing.assert_allclose(graph.evaluate_outputs([1 + 2j]), [0.2 - 0.4j])
+    else:
+        np.testing.assert_allclose(graph.evaluate_outputs([1, 2]), [0.2, -0.4])
+
+
+@pytest.mark.parametrize("data_type", ["complex", "split"])
+def test_qr_packed_complex_symmetry(data_type):
+    matrix = np.array([[2 + 1j, 1 - 2j], [1 - 2j, 3 - 1j]])
+    indices = np.tril_indices(2)
+    values = matrix[indices]
+    if data_type == "split":
+        values = np.column_stack((values.real, values.imag)).ravel()
+    graph = qr_matrix_inverse(2, structure="symmetric", data_type=data_type)
+    result = np.asarray(graph.evaluate_outputs(values))
+    if data_type == "split":
+        result = result[::2] + 1j * result[1::2]
+    np.testing.assert_allclose(result, np.linalg.inv(matrix)[indices], atol=1e-12)
+
+
 @pytest.mark.parametrize("method", ["householder", "givens"])
 @pytest.mark.parametrize("mode", ["eqs", "mult", "implicitq", "implicitq_eqs"])
 @pytest.mark.parametrize("pe", [None, "addsub", "mads"])
@@ -260,6 +337,7 @@ def test_qr_factors(method, pe):
         {"N": 2, "method": "unknown"},
         {"N": 2, "pe": "unknown"},
         {"N": 2, "mode": "unknown"},
+        {"N": 2, "structure": "unknown"},
     ],
 )
 def test_invalid_arguments(kwargs):
