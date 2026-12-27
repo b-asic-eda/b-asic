@@ -22,7 +22,7 @@ namespace asic {
 	X(r4bfly) X(r3win) X(r5win) X(r7win) \
 	X(sym2p) X(ser2p) X(par2p) X(rfs3p) X(rfp3p) X(ser3p) X(par3p) \
 	X(ser4p) X(par4p) \
-	X(in) X(out) X(read) X(write) X(t) X(sfg) X(probe) X(sink) X(dontcare)
+	X(in) X(out) X(read) X(write) X(t) X(sfg) X(probe) X(sink) X(dontcare) X(bool2)
 
 enum class operation_type : std::uint8_t {
 	unknown,
@@ -52,6 +52,11 @@ enum class operation_type : std::uint8_t {
 	return "unknown";
 }
 #undef ASIC_OPERATION_TYPES
+
+// The truth table is indexed by the two input bits, with input zero as MSB.
+[[nodiscard]] inline constexpr bool boolean_result(unsigned table, bool a, bool b) noexcept {
+	return (table >> (2 * a + b)) & 1u;
+}
 // clang-format on
 
 // Generic Comparison and the named comparison operations share these values.

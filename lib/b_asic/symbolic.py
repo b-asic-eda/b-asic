@@ -592,6 +592,7 @@ class SymbolicStateSpace(_SymbolicResult):
 
 def _from_sfg(sfg: SFG, coefficients: CoefficientPolicy) -> SymbolicSFG:
     """Extract expressions through a virtual flattening with stable identities."""
+    from b_asic.boolean_operations import _BooleanOperation  # noqa: PLC0415
     from b_asic.comparison_operations import _Selector  # noqa: PLC0415
     from b_asic.core_operations import (  # noqa: PLC0415
         Constant,
@@ -707,7 +708,8 @@ def _from_sfg(sfg: SFG, coefficients: CoefficientPolicy) -> SymbolicSFG:
             result = op._sympy(
                 [
                     value
-                    if isinstance(op, _Selector) and index == 0
+                    if isinstance(op, _BooleanOperation)
+                    or (isinstance(op, _Selector) and index == 0)
                     else as_number(value)
                     for index, value in enumerate(arguments)
                 ],

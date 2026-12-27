@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from enum import StrEnum
 from typing import TYPE_CHECKING, Self, cast
 
+from b_asic.boolean_operations import And, Or
 from b_asic.core_operations import (
     Addition,
     Constant,
@@ -174,11 +175,8 @@ class Comparison(AbstractOperation):
         a, b = inputs
         real = cast(Comparison, self.copy(in0=a.re, in1=b.re))
         imag = cast(Comparison, self.copy(in0=a.im, in1=b.im))
-        # Equality is AND; inequality is OR. Reuse the known branch value.
-        if self.comparison_type == ComparisonType.EQUAL:
-            result = Select(real, imag, real)
-        else:
-            result = Select(real, real, imag)
+        combine = And if self.comparison_type == ComparisonType.EQUAL else Or
+        result = combine(real, imag)
         return [_ComplexPair(result, Constant(0))]
 
 
@@ -338,8 +336,8 @@ class Select(_Selector):
     inferred logical type. Both data branches are evaluated and statically
     scheduled.
 
-    SymPy and Lean export assume the condition comes from a Comparison or
-    subclass, using Piecewise and an if expression, respectively.
+    SymPy and Lean export accept comparisons and Boolean gates as conditions,
+    using Piecewise and an if expression, respectively.
     """
 
     def __init__(

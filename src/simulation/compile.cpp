@@ -110,7 +110,9 @@ private:
 		auto const found = m_operation_types.find(op.ptr());
 		if (found != m_operation_types.end())
 			return found->second;
-		auto const type = operation_type_from_name(nb::cast<std::string>(op.attr("type_name")()));
+		// All Boolean gates, including the unary inverter, use the same LUT kernel.
+		auto const type = nb::hasattr(op, "_boolean_truth_table") ? operation_type::bool2 :
+																	operation_type_from_name(nb::cast<std::string>(op.attr("type_name")()));
 		m_operation_types.emplace(op.ptr(), type);
 		return type;
 	}
