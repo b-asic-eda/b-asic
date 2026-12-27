@@ -5,7 +5,7 @@ Matrix decompositions
 .. currentmodule:: b_asic.sfg_generators
 
 Choose a factorization based on the input matrix and the factors you
-need. QR accepts general square matrices, while Cholesky and LDLT exploit
+need. LU and QR accept general square matrices, while Cholesky and LDLT exploit
 symmetry or Hermitian structure. For singular values or eigenvalues,
 see :ref:`svd-evd-methods` for the available methods and their assumptions.
 
@@ -15,6 +15,9 @@ see :ref:`svd-evd-methods` for the available methods and their assumptions.
 
    * - Generator
      - Description
+   * - :func:`lu_decomposition`
+     - Factor a general square matrix as :math:`PA=LU` with partial pivoting.
+       Return both triangular factors and the final row permutation.
    * - :func:`qr_decomposition`
      - Factor a square matrix into an orthogonal or unitary factor and an
        upper triangular factor.
@@ -37,6 +40,8 @@ see :ref:`svd-evd-methods` for the available methods and their assumptions.
 
 API reference
 =============
+
+.. autofunction:: lu_decomposition
 
 .. autofunction:: qr_decomposition
 
