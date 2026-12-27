@@ -27,8 +27,9 @@ def _pack(values, data_type):
     return values.ravel()
 
 
-def _factors(graph, matrix, data_type, pivoting):
-    n = len(matrix)
+def _factors(graph, matrix, data_type, pivoting, *, complete=False):
+    m, n = matrix.shape
+    columns = m if complete else min(m, n)
     values = np.asarray(graph.evaluate_outputs(_pack(matrix, data_type)))
     if pivoting == "none":
         p = np.arange(n)
@@ -39,16 +40,107 @@ def _factors(graph, matrix, data_type, pivoting):
         values = values[:-n]
     if data_type == "split":
         values = values[::2] + 1j * values[1::2]
-    q = values[: n * n].reshape(n, n)
-    r = np.zeros(matrix.shape, dtype=values.dtype)
-    r[np.triu_indices(n)] = values[n * n :]
-    np.testing.assert_allclose(q.conj().T @ q, np.eye(n), atol=1e-12)
+    q = values[: m * columns].reshape(m, columns)
+    r = np.zeros((columns, n), dtype=values.dtype)
+    r[np.triu_indices(columns, m=n)] = values[m * columns :]
+    np.testing.assert_allclose(q.conj().T @ q, np.eye(columns), atol=1e-12)
     np.testing.assert_allclose(q @ r, matrix[:, p], atol=1e-12, rtol=1e-12)
     if pivoting != "none":
-        for k in range(n):
+        for k in range(min(m, n)):
             # The winning residual norm must dominate every remaining column.
             assert abs(r[k, k]) + 1e-12 >= np.max(np.linalg.norm(r[k:, k:], axis=0))
     return p
+
+
+@pytest.mark.parametrize("method", _METHODS)
+@pytest.mark.parametrize(("m", "n"), [(5, 3), (3, 5), (4, 1), (1, 4), (3, 3)])
+@pytest.mark.parametrize(
+    ("data_type", "pivoting", "pe"),
+    [
+        ("real", "none", None),
+        ("complex", "index", "addsub"),
+        ("split", "tournament", "mads"),
+    ],
+)
+def test_rectangular_qr_modes(method, m, n, data_type, pivoting, pe):
+    options = {
+        "method": method,
+        "data_type": data_type,
+        "pivoting": pivoting,
+        "pe": pe,
+        "mem": True,
+    }
+    reduced = qr_decomposition(m, n, **options)
+    complete = qr_decomposition(m, n, mode="complete", **options)
+    r_only = qr_decomposition(m, n, mode="r", **options)
+    k = min(m, n)
+    parts = 2 if data_type == "split" else 1
+    packed = parts * (k * n - k * (k - 1) // 2)
+    for graph, columns in [(reduced, k), (complete, m), (r_only, 0)]:
+        graph.validate_signal_types()
+        assert [(op.memory_name, op.address) for op in graph.input_operations] == [
+            ("A", i) for i in range(parts * m * n)
+        ]
+        assert [(op.memory_name, op.address) for op in graph.output_operations] == [
+            ("Q", i) for i in range(parts * m * columns)
+        ] + [("R", i) for i in range(packed)] + [
+            ("p", i) for i in range(n if pivoting != "none" else 0)
+        ]
+    if m > n:
+        assert (
+            len(r_only.operations) < len(reduced.operations) < len(complete.operations)
+        )
+
+    rng = np.random.default_rng(42)
+    sample = rng.normal(size=(m, n))
+    if data_type != "real":
+        sample = sample + 1j * rng.normal(size=(m, n))
+    for matrix in [sample, np.zeros_like(sample), np.ones_like(sample)]:
+        _factors(reduced, matrix, data_type, pivoting)
+        _factors(complete, matrix, data_type, pivoting, complete=True)
+        inputs = _pack(matrix, data_type)
+        expected = reduced.evaluate_outputs(inputs)[parts * m * k :]
+        np.testing.assert_allclose(
+            r_only.evaluate_outputs(inputs), expected, atol=1e-12
+        )
+        np.testing.assert_allclose(
+            complete.evaluate_outputs(inputs)[parts * m * m :], expected, atol=1e-12
+        )
+
+
+@pytest.mark.parametrize("method", _METHODS)
+@pytest.mark.parametrize("pivoting", ["index", "tournament"])
+def test_wide_qr_last_pivot_uses_magnitude(method, pivoting):
+    graph = qr_decomposition(2, 4, method=method, pivoting=pivoting)
+    matrix = np.array([[10.0, 0.0, 0.0, 0.0], [0.0, 1.0, -8.0, 2.0]])
+    p = _factors(graph, matrix, "real", pivoting)
+    np.testing.assert_array_equal(p[:2], [0, 2])
+
+
+@pytest.mark.parametrize("method", ["givens", "tree_givens"])
+def test_thin_qr_givens_pe(method):
+    graph = qr_decomposition(5, 2, method=method, pe="givens", data_type="split")
+    assert graph.find_by_type(GivensRotation)
+    matrix = np.arange(10.0).reshape(5, 2) + 1j
+    _factors(graph, matrix, "split", "none")
+
+
+def test_qr_dimensions_and_legacy_name():
+    assert qr_decomposition(3, "legacy").name == "legacy"
+    assert qr_decomposition(N=3).input_count == 9
+    assert qr_decomposition(M=3, N=2).input_count == 6
+    with pytest.raises(TypeError, match="dimension"):
+        qr_decomposition()
+    with pytest.raises(TypeError, match="N must be an integer"):
+        qr_decomposition(N="invalid")
+    with pytest.raises(TypeError, match="name specified twice"):
+        qr_decomposition(3, "legacy", name="duplicate")
+    with pytest.raises(ValueError, match="M must be positive"):
+        qr_decomposition(0, 2)
+    with pytest.raises(ValueError, match="N must be positive"):
+        qr_decomposition(2, 0)
+    with pytest.raises(ValueError, match="mode"):
+        qr_decomposition(2, 3, mode="unknown")
 
 
 @pytest.mark.parametrize("method", _METHODS)
