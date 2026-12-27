@@ -70,8 +70,14 @@ API reference
 
 .. autoclass:: Leaf
 
-QR input and output layouts
-===========================
+QR inversion and column pivoting
+================================
+
+All four inverse modes support the :ref:`QR methods and pivoting options
+<qr-methods>`. For :math:`AP=QR`, the graph computes :math:`R^{-1}Q^H`
+and replays column exchanges in reverse as row exchanges, returning
+:math:`A^{-1}=PR^{-1}Q^H`. Pivoted graphs restore row order before
+packing and do not output a separate permutation.
 
 :func:`qr_matrix_inverse` defaults to ``structure="hermitian"``, with
 packed lower-triangular input and output. For complex symmetric matrices
@@ -85,7 +91,9 @@ inverse modes return the full inverse in that same order::
     from b_asic.sfg_generators import qr_matrix_inverse
 
     matrix = np.array([[1., 2.], [3., 4.]])
-    graph = qr_matrix_inverse(2, structure="general", method="givens")
+    graph = qr_matrix_inverse(
+        2, structure="general", method="givens", pivoting="tournament",
+    )
     inverse = np.reshape(graph.evaluate_outputs(matrix.ravel()), (2, 2))
     np.testing.assert_allclose(inverse, np.linalg.inv(matrix))
 
@@ -186,7 +194,7 @@ Schur-complement matrix inversion
 ``schur_matrix_inverse`` supports balanced recursion by default, using analytical
 inverses for terminal blocks of size one or two. The partition is fixed when the
 SFG is generated. The selected pivot blocks and their Schur complements must be
-nonsingular; the generator does not perform dynamic pivoting.
+nonsingular. Pivoting within QR leaves never changes the outer partition.
 
 For simple schemes, select a preset and maximum leaf size::
 
@@ -230,7 +238,7 @@ to override either at a particular terminal block::
 
 An inherited method also inherits global leaf options, with local options taking
 precedence. An explicitly selected method starts with that method's defaults.
-QR leaves accept ``method`` and ``mode``; LDLT and Cholesky accept ``mode``
+QR leaves accept ``method``, ``pivoting`` and ``mode``; LDLT and Cholesky accept ``mode``
 and the corresponding ``merge_method`` and ``hybrid_split`` options,
 including ``leaf_options={"mode": "hybrid", "hybrid_split": 2}`` for triangular
 inversion inside each leaf. The split must fit each affected leaf. Omit

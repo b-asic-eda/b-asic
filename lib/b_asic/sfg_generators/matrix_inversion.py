@@ -13,7 +13,8 @@ matrices with optional partial pivoting. :func:`qr_matrix_inverse` and
 :func:`schur_matrix_inverse` also support general and complex symmetric
 matrices through their ``structure`` argument.
 Cholesky algorithms require positive definite input matrices.
-The QR generator uses ``method="householder"`` or ``method="givens"``.
+The QR generator supports Householder and several Givens variants with
+optional column pivoting.
 Scalar inverses use explicit :class:`~b_asic.core_operations.Reciprocal`
 operations marked real-valued: Hermitian LDLT pivots and Hermitian block
 determinants are real, while complex pivots use :math:`z^{-1}=\bar z/|z|^2`.
@@ -60,7 +61,10 @@ from b_asic.sfg import SFG
 from b_asic.sfg_generators._matrix_arithmetic import _MatrixArithmetic
 from b_asic.sfg_generators._validation import _positive_int, _validate_choice
 from b_asic.sfg_generators.matrix_decomposition import (
+    _QR_METHODS,
     _cholesky_decomposition,
+    _fast_rotate,
+    _fast_scale,
     _general_matrix_input,
     _ldlt_decomposition,
     _lu_factorization,
@@ -1078,6 +1082,7 @@ def _matrix_inverse_leaf(matrix, arithmetic, leaf, structure):
                 leaf.options["method"],
                 leaf.options["mode"],
                 lower_only=structured,
+                pivoting=leaf.options["pivoting"],
             )
         )
     if leaf.method == "ldlt":
@@ -1725,7 +1730,9 @@ def qr_matrix_inverse(
     *,
     structure: Literal["general", "symmetric", "hermitian"] = "hermitian",
     mode: Literal["eqs", "mult", "implicitq", "implicitq_eqs"] = "eqs",
-    method: Literal["householder", "givens"] | None = None,
+    method: Literal["householder", "givens", "tree_givens", "fast_givens"]
+    | None = None,
+    pivoting: Literal["none", "index", "tournament"] = "none",
     pe: Literal["addsub", "mads", "givens"] | None = None,
     mem: bool = False,
     data_type: Literal["real", "complex", "split"] = "real",
@@ -1734,23 +1741,17 @@ def qr_matrix_inverse(
     r"""
     Invert a nonsingular square matrix using QR decomposition.
 
-    Factor :math:`A=QR` with :math:`Q^H Q=I` and upper triangular :math:`R`.
-    The inverse :math:`X=A^{-1}` then satisfies :math:`RX=Q^H`. The matrix
-    must be nonsingular but need not be positive definite.
-    Column norms use :class:`~b_asic.core_operations.Hypot` to
-    avoid overflow and underflow from squaring the entries.
-    Givens rotations use :class:`~b_asic.special_arithmetic_operations.SafeReciprocalWithIndicator`
-    to guard intermediate zero norms. The final rotation in each
-    column uses the nonzero diagonal pivot of :math:`R` and shares its reciprocal
-    with the triangular solve or inversion.
+    Factor :math:`AP=QR` with :math:`Q^H Q=I`, upper triangular :math:`R`
+    and :math:`P=I` without pivoting. The modes below compute
+    :math:`X=R^{-1}Q^H` before restoring the original order as
+    :math:`A^{-1}=PX`. The matrix need not be positive definite.
 
     Parameters
     ----------
     N : int
         Positive dimension of the square input matrix.
     name : str, optional
-        Graph name. Defaults to ``"Householder QR matrix-inversion"`` or
-        ``"Givens QR matrix-inversion"``.
+        Graph name. Defaults to the method name followed by ``"QR matrix-inversion"``.
     structure : {"general", "symmetric", "hermitian"}, default: "hermitian"
         Use ``"general"`` for full row-major input and output without
         symmetry assumptions. The packed modes supply only the lower
@@ -1770,16 +1771,20 @@ def qr_matrix_inverse(
         Unrolling all columns can give the same arithmetic as ``"eqs"``.
         With packed output, implicit updates can still require
         upper-triangular intermediate entries.
-    method : {"householder", "givens"}, optional
+    method : {"householder", "givens", "tree_givens", "fast_givens"}, optional
         Default to Householder reflections unless ``pe="givens"`` is selected.
-        Householder uses
-        :class:`~b_asic.core_operations.CopySign` to avoid cancellation when
-        constructing a reflector.
+        Sequential and tree Givens reuse the reciprocal of each final
+        rotation norm. Fast Givens uses modified rotations; the diagonal
+        scaling cancels between the two factors, so no square roots are needed.
+    pivoting : {"none", "index", "tournament"}, default: "none"
+        Optional largest-norm column pivoting as in :func:`qr_decomposition`.
+        Both pivoted modes restore the inverse row order before packing.
+        No permutation outputs are added to the inverse.
     pe : {"addsub", "mads", "givens", None}, optional
         Use AddSub, multiply-add/subtract, or separate arithmetic operations.
         With ``"givens"``, use :class:`~b_asic.core_operations.GivensRotation`
         for factorization and implicit :math:`Q` updates, and separate arithmetic
-        elsewhere. This option requires the Givens method.
+        elsewhere. This option requires ``"givens"`` or ``"tree_givens"``.
     mem : bool, default: False
         Use MemoryRead/MemoryWrite interfaces in the default unnamed memory.
         Entry :math:`(i,j)` has address :math:`p=iN+j` for general matrices
@@ -1800,15 +1805,17 @@ def qr_matrix_inverse(
         :math:`N^2` row-major entries for ``structure="general"`` or
         :math:`N(N+1)/2` entries in packed lower-triangular row order otherwise.
     """
-    method = _validate_qr_arguments(N, method, pe)
+    method = _validate_qr_arguments(N, method, pe, pivoting)
     _validate_choice(structure, "structure", ("general", "symmetric", "hermitian"))
     _validate_choice(mode, "mode", ("eqs", "mult", "implicitq", "implicitq_eqs"))
     arithmetic = _MatrixArithmetic(data_type, multiplication_method, pe)
     if name is None:
-        name = f"{method.capitalize()} QR matrix-inversion"
+        name = f"{_QR_METHODS[method]} QR matrix-inversion"
     if structure == "general":
         matrix = _general_matrix_input(N, arithmetic, mem)
-        inverse = _qr_inverse(matrix, arithmetic, method, mode, lower_only=False)
+        inverse = _qr_inverse(
+            matrix, arithmetic, method, mode, lower_only=False, pivoting=pivoting
+        )
         return _general_inverse_graph(inverse, arithmetic, mem, None, name)
 
     hermitian = structure == "hermitian"
@@ -1825,7 +1832,7 @@ def qr_matrix_inverse(
         ]
     else:
         matrix = _complete_inverse_matrix(lower, arithmetic, structure)
-    inverse = _qr_inverse(matrix, arithmetic, method, mode)
+    inverse = _qr_inverse(matrix, arithmetic, method, mode, pivoting=pivoting)
 
     return arithmetic.graph(
         [
@@ -1845,17 +1852,31 @@ def qr_matrix_inverse(
     )
 
 
-def _qr_inverse(matrix, arithmetic, method, mode, *, lower_only=True):
+def _qr_inverse(matrix, arithmetic, method, mode, *, lower_only=True, pivoting="none"):
     """Invert matrix sources, optionally retaining the full inverse."""
     N = len(matrix)
-    R, QH, transformations, pivot_inverses = _qr_factorization(
-        matrix, arithmetic, method, form_q=mode in ("eqs", "mult"), for_inverse=True
+    R, QH, transformations, pivot_inverses, routes = _qr_factorization(
+        matrix,
+        arithmetic,
+        method,
+        form_q=mode in ("eqs", "mult"),
+        for_inverse=True,
+        pivoting=pivoting,
     )
-    # Givens supplies all but the last pivot inverse; Householder supplies none.
+    # Before applying P, even a packed inverse can need any row of R^-1 Q^H.
+    lower_only = lower_only and not routes
+    # Ordinary and tree Givens supply all but the last pivot inverse.
     for i in range(len(pivot_inverses), N):
         pivot = R[i][i]
         if arithmetic.data_type == "real":
             inverse_pivot = arithmetic.reciprocal(pivot, real_valued=True)
+        elif method == "fast_givens":
+            # Scale by the largest component to keep complex inversion root-free.
+            scale = _fast_scale([pivot], arithmetic)
+            scaled = _qr_mac(arithmetic, None, pivot, scale)
+            inverse_pivot = _qr_mac(
+                arithmetic, None, _qr_reciprocal(arithmetic, scaled), scale
+            )
         else:
             # Evaluate (conj(z) / |z|) / |z| without squaring either scale.
             length = arithmetic.from_components(_magnitude(pivot, arithmetic))
@@ -1903,6 +1924,10 @@ def _qr_inverse(matrix, arithmetic, method, mode, *, lower_only=True):
                 triangular_inverse, transformations, arithmetic, method
             )
 
+    # AP = QR implies A^-1 = P R^-1 Q^H. Undo all column permutations
+    # as row permutations, including exchanges between tournament losers.
+    for k in reversed(range(len(routes))):
+        inverse[k:] = routes[k].apply(inverse[k:], arithmetic, reverse=True)
     return inverse
 
 
@@ -1927,9 +1952,10 @@ def _qr_apply_left(vector, transformations, arithmetic, method):
                     arithmetic, result[k + offset], value, scale, False
                 )
         else:
-            k, i, cosine, sine = transformation
-            result[k], result[i] = _qr_rotate(
-                arithmetic, result[k], result[i], cosine, sine
+            k, i, *coefficients = transformation
+            rotate = _fast_rotate if method == "fast_givens" else _qr_rotate
+            result[k], result[i] = rotate(
+                arithmetic, result[k], result[i], *coefficients
             )
     return result
 
@@ -1967,6 +1993,12 @@ def _qr_apply_right(matrix, transformations, arithmetic, method):
                         arithmetic.conjugate(value),
                         False,
                     )
+        elif method == "fast_givens":
+            k, i, *coefficients = transformation
+            for row in result:
+                row[k], row[i] = _fast_rotate(
+                    arithmetic, row[k], row[i], *coefficients, right=True
+                )
         else:
             k, i, cosine, sine = transformation
             # Reversing the pair on both sides transposes the rotation
@@ -3912,9 +3944,9 @@ class Leaf:
         defaults, before applying ``options``.
     options : mapping, optional
         Algorithm-specific keyword arguments. With an inherited method, these
-        override the generator's ``leaf_options``. QR accepts ``method``
-        ("householder" or "givens") and ``mode`` ("eqs", "mult", "implicitq",
-        or "implicitq_eqs"). LDLT and Cholesky accept ``mode`` ("eqs", "mult",
+        override the generator's ``leaf_options``. QR accepts ``method``,
+        ``pivoting`` and ``mode`` as in :func:`qr_matrix_inverse`.
+        LDLT and Cholesky accept ``mode`` ("eqs", "mult",
         "recursive" or "hybrid"), ``merge_method`` for recursive or hybrid
         inversion and, in hybrid mode, ``hybrid_split`` relative to the leaf
         size. Analytical leaves accept no options and have size at most 2.
@@ -3941,7 +3973,7 @@ def _schur_partition(
             raise TypeError("leaf options must be a mapping")
         options = dict(options or {})
         allowed = (
-            {"mode", "method"}
+            {"mode", "method", "pivoting"}
             if method == "qr"
             else {"mode", "hybrid_split", "merge_method"}
             if method != "analytical"
@@ -3961,8 +3993,10 @@ def _schur_partition(
             _validate_choice(options["mode"], f"{method} leaf mode", modes)
         if method == "qr":
             options.setdefault("method", "householder")
+            options.setdefault("pivoting", "none")
+            _validate_choice(options["method"], "QR leaf method", tuple(_QR_METHODS))
             _validate_choice(
-                options["method"], "QR leaf method", ("householder", "givens")
+                options["pivoting"], "QR leaf pivoting", ("none", "index", "tournament")
             )
         elif method in ("ldlt", "cholesky"):
             if "merge_method" in options:
@@ -4075,7 +4109,8 @@ def schur_matrix_inverse(
     respectively, so the graph can reuse :math:`X`. Partitions are fixed
     at graph generation. Both :math:`A` and :math:`S` must be nonsingular
     at every recursion level.
-    There is no dynamic pivoting. Positive definite Hermitian matrices satisfy
+    Pivoting inside QR leaves does not change the block partition.
+    Positive definite Hermitian matrices satisfy
     these conditions for every contiguous principal partition. Cholesky leaves
     additionally require positive definiteness; LDLT leaves require nonzero
     scalar pivots. Scalar inversion and normalization use Reciprocals and

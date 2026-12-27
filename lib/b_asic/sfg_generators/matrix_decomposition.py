@@ -314,18 +314,23 @@ def lu_decomposition(
         for j in range(i, N)
     )
     real = _MatrixArithmetic("real", multiplication_method, pe)
-    permutation = [[real.constant(i)] for i in range(N)]
-    for k, route in enumerate(routes):
-        permutation[k:] = route.apply(permutation[k:], real)
-    outputs.extend(
-        real.output(i, 0, row[0], mem, name=f"p[{i}]", memory_name="p", address=i)
-        for i, row in enumerate(permutation)
-    )
+    outputs.extend(_permutation_outputs(N, routes, real, mem))
     if singular_output:
         outputs.append(
             real.output(0, 0, singular, mem, name="singular", memory_name="singular")
         )
     return a.graph(outputs, "LU decomposition" if name is None else name)
+
+
+def _permutation_outputs(N, routes, real, mem):
+    """Route zero-based indices through the same tree as the matrix."""
+    permutation = [[real.constant(i)] for i in range(N)]
+    for k, route in enumerate(routes):
+        permutation[k:] = route.apply(permutation[k:], real)
+    return [
+        real.output(i, 0, row[0], mem, name=f"p[{i}]", memory_name="p", address=i)
+        for i, row in enumerate(permutation)
+    ]
 
 
 def _validate_pivot_arguments(N, pe, pivoting, singular_output):
@@ -390,6 +395,14 @@ def _partial_pivot(rows, pivoting, a, column=0):
         return rows, divisor, _PivotRoute([], None)
 
     scores = [_magnitude(row[column], a) for row in rows]
+    route, score = _pivot_tree(scores, pivoting, keep_score=a.data_type != "real")
+    routed = route.apply(rows, a)
+    return routed, routed[0][column] if a.data_type == "real" else score, route
+
+
+def _pivot_tree(scores, pivoting, *, keep_score=False):
+    """Reduce real scores to reusable routing controls and optionally the maximum."""
+    n = len(scores)
     decisions = []
     # Each subtree keeps its winner in the leftmost slot. Unpaired rows
     # advance without padding. A strict comparison preserves ties on the left.
@@ -399,7 +412,7 @@ def _partial_pivot(rows, pivoting, a, column=0):
             j = i + stride
             swap = GreaterThan(scores[j], scores[i])
             decisions.append((i, j, swap))
-            if 2 * stride < n or a.data_type != "real":
+            if 2 * stride < n or keep_score:
                 scores[i] = Select(swap, scores[j], scores[i])
         stride *= 2
 
@@ -418,9 +431,7 @@ def _partial_pivot(rows, pivoting, a, column=0):
             else:
                 won[j] = And(won[i], swap)
                 won[i] = AndNot(won[i], swap)
-    route = _PivotRoute(decisions, won)
-    routed = route.apply(rows, a)
-    return routed, routed[0][column] if a.data_type == "real" else scores[0], route
+    return _PivotRoute(decisions, won), scores[0] if keep_score else None
 
 
 def _pivot_reciprocal(pivot, divisor, a, singular_output, singular):
@@ -478,18 +489,20 @@ def qr_decomposition(
     N: int,
     name: str | None = None,
     *,
-    method: Literal["householder", "givens"] | None = None,
+    method: Literal["householder", "givens", "tree_givens", "fast_givens"]
+    | None = None,
+    pivoting: Literal["none", "index", "tournament"] = "none",
     pe: Literal["addsub", "mads", "givens"] | None = None,
     mem: bool = False,
     data_type: Literal["real", "complex", "split"] = "real",
     multiplication_method: Literal["four", "three", "threealt"] = "four",
 ) -> SFG:
     r"""
-    Generate a QR factorization :math:`A=QR` of a general square matrix.
+    Factor a general square matrix as :math:`A=QR` or :math:`AP=QR`.
 
     The orthogonal or unitary factor :math:`Q` satisfies :math:`Q^H Q=I`.
-    Both methods apply transformations from the left to obtain the upper
-    triangular factor :math:`R=Q^H A`. A Householder reflector
+    Apply transformations from the left to obtain the upper triangular
+    factor :math:`R=Q^H AP`, where :math:`P=I` without pivoting. A Householder reflector
     :math:`H=I-\beta vv^H` eliminates the entries below a diagonal element
     in one step. A Givens rotation eliminates one entry at a time:
 
@@ -504,17 +517,23 @@ def qr_decomposition(
     N : int
         Positive matrix dimension. Rank-deficient inputs are supported.
     name : str, optional
-        Graph name. Defaults to ``"Householder QR decomposition"`` or
-        ``"Givens QR decomposition"``.
-    method : {"householder", "givens"}, optional
+        Graph name. Defaults to the method name followed by ``"QR decomposition"``.
+    method : {"householder", "givens", "tree_givens", "fast_givens"}, optional
         Default to Householder reflections unless ``pe="givens"`` is selected.
-        Both methods use :class:`~b_asic.core_operations.Hypot` for column norms.
-        Givens rotations use :class:`~b_asic.special_arithmetic_operations.SafeReciprocalWithIndicator`
-        to select the identity rotation when :math:`a=b=0`.
+        ``"givens"`` eliminates entries sequentially against the pivot row.
+        ``"tree_givens"`` rotates disjoint pairs in a balanced reduction.
+        Both use identity rotations for zero pairs. ``"fast_givens"`` uses
+        modified rotations and normalizes the rows of :math:`R` and
+        :math:`Q^H` only after elimination.
+    pivoting : {"none", "index", "tournament"}, default: "none"
+        With pivoting, select the largest trailing column norm at each
+        step, preferring the first current column on ties. ``"index"``
+        swaps only the winner with the pivot column; ``"tournament"``
+        can reorder other columns. Both append the final permutation.
     pe : {"addsub", "mads", "givens", None}, optional
         Select AddSub, multiply-add/subtract, or separate arithmetic operations.
         With ``"givens"``, use :class:`~b_asic.core_operations.GivensRotation`
-        for the rotations and separate arithmetic elsewhere.
+        for ordinary or tree Givens rotations and separate arithmetic elsewhere.
     mem : bool, default: False
         Use MemoryRead/MemoryWrite interfaces. Matrices use named memories
         ``"A"``, ``"Q"`` and ``"R"``, each starting at zero. Both :math:`A` and
@@ -537,12 +556,16 @@ def qr_decomposition(
         entries of :math:`Q` in row-major order followed by the packed
         upper triangle of :math:`R`. Output names are ``Q[i,j]`` and ``R[i,j]``,
         with ``_real``/``_imag`` suffixes for split arithmetic. Complex diagonal
-        components are preserved.
+        components are preserved. Pivoting appends N real, zero-based
+        column indices ``p[j]`` such that ``A[:, p] = Q @ R``. These use
+        memory ``"p"`` at addresses 0 through N-1 even in split mode.
     """
-    method = _validate_qr_arguments(N, method, pe)
+    method = _validate_qr_arguments(N, method, pe, pivoting)
     arithmetic = _MatrixArithmetic(data_type, multiplication_method, pe)
     matrix = _general_matrix_input(N, arithmetic, mem, memory_name="A")
-    R, QH = _qr_decomposition(matrix, arithmetic, method)
+    R, QH, _, _, routes = _qr_factorization(
+        matrix, arithmetic, method, pivoting=pivoting
+    )
     entries = [
         ("Q", i, j, i * N + j, arithmetic.conjugate(QH[j][i]))
         for i in range(N)
@@ -565,9 +588,12 @@ def qr_decomposition(
         )
         for factor, i, j, address, value in entries
     ]
+    if pivoting != "none":
+        real = _MatrixArithmetic("real", multiplication_method, pe)
+        outputs.extend(_permutation_outputs(N, routes, real, mem))
     return arithmetic.graph(
         outputs,
-        f"{method.capitalize()} QR decomposition" if name is None else name,
+        f"{_QR_METHODS[method]} QR decomposition" if name is None else name,
     )
 
 
@@ -2549,13 +2575,24 @@ def _validate_decomposition_arguments(N, pe, *, allow_givens=False):
     _validate_pe(pe, allow_givens=allow_givens)
 
 
-def _validate_qr_arguments(N, method, pe):
+_QR_METHODS = {
+    "householder": "Householder",
+    "givens": "Givens",
+    "tree_givens": "Tree Givens",
+    "fast_givens": "Fast Givens",
+}
+
+
+def _validate_qr_arguments(N, method, pe, pivoting):
     """Resolve the default factorization before validating the selected PE."""
     if method is None:
         method = "givens" if pe == "givens" else "householder"
-    _validate_choice(method, "method", ("householder", "givens"))
-    if pe == "givens" and method == "householder":
-        raise ValueError('pe must be "addsub", "mads", or None for Householder QR')
+    _validate_choice(method, "method", tuple(_QR_METHODS))
+    _validate_choice(pivoting, "pivoting", ("none", "index", "tournament"))
+    if pe == "givens" and method not in ("givens", "tree_givens"):
+        raise ValueError(
+            f'pe must be "addsub", "mads", or None for {_QR_METHODS[method]} QR'
+        )
     _validate_decomposition_arguments(N, pe, allow_givens=True)
     return method
 
@@ -2696,11 +2733,11 @@ def _givens_coefficients(arithmetic, a, b, *, nonzero=False):
 
 def _qr_decomposition(matrix, arithmetic, method):
     """Return :math:`R` and :math:`Q^H` after applying the same unitary updates."""
-    R, QH, _, _ = _qr_factorization(matrix, arithmetic, method)
+    R, QH, _, _, _ = _qr_factorization(matrix, arithmetic, method)
     return R, QH
 
 
-def _householder_reflector(column, arithmetic):
+def _householder_reflector(column, arithmetic, norm=None):
     r"""
     Return :math:`\alpha,v,\beta` for the reflector :math:`H=I-\beta vv^H`.
 
@@ -2708,9 +2745,9 @@ def _householder_reflector(column, arithmetic):
     :math:`e_0` is the first coordinate vector.
     """
     leading = _magnitude(column[0], arithmetic)
-    magnitude = arithmetic.from_components(
-        _column_norm(arithmetic, leading, column[1:])
-    )
+    if norm is None:
+        norm = _column_norm(arithmetic, leading, column[1:])
+    magnitude = arithmetic.from_components(norm)
     norm_inverse = arithmetic.reciprocal(
         arithmetic.replace_zero(magnitude), real_valued=True
     )
@@ -2753,8 +2790,113 @@ def _apply_reflector(target, k, columns, vector, beta, arithmetic):
             )
 
 
-def _qr_factorization(matrix, arithmetic, method, *, form_q=True, for_inverse=False):
-    """Return :math:`R`, optional :math:`Q^H`, transformations and pivot inverses."""
+def _givens_pairs(start, stop, *, tree):
+    """Yield the surviving and eliminated rows, marking the final pair."""
+    if not tree:
+        for i in range(stop - 1, start, -1):
+            yield start, i, i == start + 1
+        return
+    stride = 1
+    while start + stride < stop:
+        for i in range(start, stop - stride, 2 * stride):
+            yield i, i + stride, start + 2 * stride >= stop
+        stride *= 2
+
+
+def _balanced_reduce(values, operation):
+    """Combine independent pairs, carrying unpaired entries to the next level."""
+    while len(values) > 1:
+        values = [
+            operation(values[i], values[i + 1]) if i + 1 < len(values) else values[i]
+            for i in range(0, len(values), 2)
+        ]
+    return values[0]
+
+
+def _fast_scale(values, a):
+    """Scale before squaring without computing a complex modulus or square root."""
+    magnitudes = [
+        Absolute(part, real_valued=True)
+        for value in values
+        for part in a.components(value)
+        if part is not None
+    ]
+    return a.from_components(
+        SafeReciprocal(_balanced_reduce(magnitudes, Max), real_valued=True)
+    )
+
+
+def _qr_column_pivot(R, k, a, pivoting, scales, *, keep_norm):
+    """Choose a trailing norm, but exchange whole columns including earlier rows."""
+    columns = list(zip(*(row[k:] for row in R), strict=True))
+    if scales is None:
+        scores = [
+            _balanced_reduce([_real_or_magnitude(x, a) for x in col[k:]], Hypot)
+            for col in columns
+        ]
+    else:
+        # Fast Givens stores rows with squared lengths d_i. Score the
+        # corresponding normalized columns without normalizing the rows.
+        scale = _fast_scale((x for col in columns for x in col[k:]), a)
+        weights = [a.reciprocal(d, real_valued=True) for d in scales[k:]]
+        scores = []
+        for col in columns:
+            score = None
+            for value, weight in zip(col[k:], weights, strict=True):
+                x = _qr_mac(a, None, value, scale)
+                score = _qr_mac(a, score, _qr_squared_norm(a, [x]), weight)
+            scores.append(a.real_signal(score))
+    route, norm = _pivot_tree(scores, pivoting, keep_score=keep_norm)
+    routed = route.apply(columns, a)
+    for row, entries in zip(R, zip(*routed, strict=True), strict=True):
+        row[k:] = entries
+    return route, norm
+
+
+def _fast_givens_coefficients(a, x, y, dx, dy):
+    """
+    Build a modified rotation for rows of squared lengths dx and dy.
+
+    After a possible swap, t = y/x and u = conj(t) dx/dy. The two
+    new rows X + uY and Y - tX remain orthogonal. Their squared lengths
+    grow by the same factor 1 + u*t, at most two by pivot selection.
+    """
+    scale = _fast_scale((x, y), a)
+    xs = _qr_mac(a, None, x, scale)
+    ys = _qr_mac(a, None, y, scale)
+    p = _qr_mac(a, None, _qr_squared_norm(a, [xs]), dy)
+    q = _qr_mac(a, None, _qr_squared_norm(a, [ys]), dx)
+    swap = GreaterThan(a.real_signal(q), a.real_signal(p))
+    p, q = _swap_scalar(swap, p, q, a)
+    dx, dy = _swap_scalar(swap, dx, dy, a)
+    # A zero pair gives t = u = 0 and growth = 1.
+    inv = a.from_components(SafeReciprocal(a.real_signal(p), real_valued=True))
+    cross = _qr_mac(a, None, ys, a.conjugate(xs))
+    if a.data_type != "real":
+        cross = _select_scalar(swap, a.conjugate(cross), cross, a)
+    ratio = _qr_mac(a, None, cross, inv)
+    t = _qr_mac(a, None, ratio, dy)
+    u = _qr_mac(a, None, a.conjugate(ratio), dx)
+    growth = _qr_mac(a, a.constant(1), q, inv)
+    pivot = _qr_mac(a, None, _select_scalar(swap, y, x, a), growth)
+    return pivot, (swap, t, u), dx, dy, growth
+
+
+def _fast_rotate(a, x, y, swap, t, u, *, right=False):
+    """Apply the modified rotation to a column, or from the right to a row."""
+    if a.is_zero(x) and a.is_zero(y):
+        return x, y
+    if right:
+        # [x y] [[1,u],[-t,1]] S: exchange the outputs, not the inputs.
+        return _swap_scalar(swap, _qr_mac(a, x, y, t, False), _qr_mac(a, y, x, u), a)
+    x, y = _swap_scalar(swap, x, y, a)
+    return _qr_mac(a, x, u, y), _qr_mac(a, y, t, x, False)
+
+
+def _qr_factorization(
+    matrix, arithmetic, method, *, form_q=True, for_inverse=False, pivoting="none"
+):
+    """Return R, optional Q^H, implicit updates, reciprocal pivots and column routes."""
     N = len(matrix)
     R = [row.copy() for row in matrix]
     QH = (
@@ -2764,11 +2906,20 @@ def _qr_factorization(matrix, arithmetic, method, *, form_q=True, for_inverse=Fa
     )
     transformations = []
     pivot_inverses = []
-
-    if method == "householder":
-        for k in range(N - 1):
+    routes = []
+    scales = (
+        [arithmetic.constant(1) for _ in range(N)] if method == "fast_givens" else None
+    )
+    for k in range(N - 1):
+        norm = None
+        if pivoting != "none":
+            route, norm = _qr_column_pivot(
+                R, k, arithmetic, pivoting, scales, keep_norm=method == "householder"
+            )
+            routes.append(route)
+        if method == "householder":
             alpha, vector, beta = _householder_reflector(
-                [R[i][k] for i in range(k, N)], arithmetic
+                [R[i][k] for i in range(k, N)], arithmetic, norm
             )
             if not form_q:
                 transformations.append((k, vector, beta))
@@ -2778,27 +2929,48 @@ def _qr_factorization(matrix, arithmetic, method, *, form_q=True, for_inverse=Fa
             R[k][k] = alpha
             for i in range(k + 1, N):
                 R[i][k] = arithmetic.constant(0)
-    else:
-        for k in range(N - 1):
-            for i in range(N - 1, k, -1):
-                # Only the last elimination in a column gives R[k][k], which
-                # is nonzero for the nonsingular matrices required by inversion.
-                final_pivot = for_inverse and i == k + 1
-                norm, cosine, sine, norm_inverse = _givens_coefficients(
-                    arithmetic, R[k][k], R[i][k], nonzero=final_pivot
+            continue
+
+        targets = [(R, range(k + 1, N))]
+        if form_q:
+            targets.append((QH, range(N)))
+        for top, bottom, final in _givens_pairs(k, N, tree=method == "tree_givens"):
+            if scales is not None:
+                pivot, coefficients, dx, dy, growth = _fast_givens_coefficients(
+                    arithmetic, R[top][k], R[bottom][k], scales[top], scales[bottom]
                 )
-                if final_pivot:
+                # Inverse recovery never consumes a finished row's scale.
+                if not for_inverse or not final:
+                    scales[top] = _qr_mac(arithmetic, None, dx, growth)
+                if not for_inverse or k < N - 2:
+                    scales[bottom] = _qr_mac(arithmetic, None, dy, growth)
+                rotate = _fast_rotate
+            else:
+                pivot, cosine, sine, norm_inverse = _givens_coefficients(
+                    arithmetic, R[top][k], R[bottom][k], nonzero=for_inverse and final
+                )
+                if for_inverse and final:
                     pivot_inverses.append(norm_inverse)
-                if not form_q:
-                    transformations.append((k, i, cosine, sine))
-                targets = [(R, range(k + 1, N))]
-                if form_q:
-                    targets.append((QH, range(N)))
-                for target, columns in targets:
-                    for j in columns:
-                        target[k][j], target[i][j] = _qr_rotate(
-                            arithmetic, target[k][j], target[i][j], cosine, sine
-                        )
-                R[k][k] = norm
-                R[i][k] = arithmetic.constant(0)
-    return R, QH, transformations, pivot_inverses
+                coefficients = (cosine, sine)
+                rotate = _qr_rotate
+            if not form_q:
+                transformations.append((top, bottom, *coefficients))
+            for target, columns in targets:
+                for j in columns:
+                    target[top][j], target[bottom][j] = rotate(
+                        arithmetic, target[top][j], target[bottom][j], *coefficients
+                    )
+            R[top][k] = pivot
+            R[bottom][k] = arithmetic.constant(0)
+
+    # Fast rotations give B = H A P, H H^H = D. Normalize both factors
+    # only for decomposition: B^-1 H already cancels the diagonal scaling.
+    if scales is not None and not for_inverse and N > 1:
+        for i, d in enumerate(scales):
+            factor = arithmetic.reciprocal_square_root(d, real_valued=True)
+            for j in range(i, N):
+                R[i][j] = _qr_mac(arithmetic, None, factor, R[i][j])
+            if form_q:
+                for j in range(N):
+                    QH[i][j] = _qr_mac(arithmetic, None, factor, QH[i][j])
+    return R, QH, transformations, pivot_inverses, routes
