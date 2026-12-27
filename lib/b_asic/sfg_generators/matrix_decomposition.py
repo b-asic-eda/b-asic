@@ -501,8 +501,8 @@ def _lu_factorization(matrix, a, pivoting, singular_output, *, for_inverse):
 
 
 def qr_decomposition(
-    M: int | None = None,
-    N: int | str | None = None,
+    M: int,
+    N: int | None = None,
     name: str | None = None,
     *,
     mode: Literal["reduced", "complete", "r"] = "reduced",
@@ -546,8 +546,7 @@ def qr_decomposition(
         Positive number of rows. Householder and Givens support rank-deficient
         inputs.
     N : int, optional
-        Positive number of columns. One dimension alone specifies a square
-        matrix. The previous ``qr_decomposition(N, name)`` form is also accepted.
+        Positive number of columns. Defaults to ``M`` for a square matrix.
     name : str, optional
         Graph name. Defaults to the method name followed by ``"QR decomposition"``.
     mode : {"reduced", "complete", "r"}, default: "reduced"
@@ -610,17 +609,6 @@ def qr_decomposition(
         column indices ``p[j]`` such that ``A[:, p] = Q @ R``. These use
         memory ``"p"`` at addresses 0 through N-1 even in split mode.
     """
-    # Preserve both qr_decomposition(N=...) and the old positional name.
-    if isinstance(N, str):
-        if M is None:
-            raise TypeError("N must be an integer")
-        if name is not None:
-            raise TypeError("name specified twice")
-        name, N = N, None
-    if M is None:
-        if N is None:
-            raise TypeError("qr_decomposition requires a matrix dimension")
-        M = N
     _positive_int(M, "M")
     N = M if N is None else N
     method = _validate_qr_arguments(N, method, pe, pivoting)
