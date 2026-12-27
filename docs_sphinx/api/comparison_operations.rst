@@ -37,6 +37,16 @@ compare-exchange pair. All require a Boolean condition on input port 0.
   for true and ``(a, b)`` for false. Unlike ``Comparator``, it does not compare
   the data itself: one predicate can exchange every entry of two matrix rows.
 
+Use ``graph.expand([ConstantSelect, ConstantSemiSelect, ConditionalSwap])``
+to expose ordinary ``Select`` operations. The constant variants produce one
+selector with explicit constant branches. A swap produces two selectors
+with the same control and opposite data ordering.
+
+``graph.constant_propagation(Select)`` absorbs one or two constant data
+branches into ``ConstantSemiSelect`` or ``ConstantSelect``, respectively.
+Unrestricted ``graph.constant_propagation()`` also folds upstream constant
+expressions. It does not merge pairs of selectors back into swaps.
+
 For example, this graph selects positive input samples and counts them::
 
     from b_asic import (

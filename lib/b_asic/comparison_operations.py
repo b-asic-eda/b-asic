@@ -275,6 +275,38 @@ class _Selector(AbstractOperation):
         """Return the true and false alternatives for one output."""
         return inputs[1], inputs[2]
 
+    def _as_select(self, inputs, output_index=0) -> "Select":
+        """Materialize one output with its literals on ordinary data ports."""
+
+        def literal(value):
+            return Constant(value, signal_type=self.signal_type)
+
+        yes, no = self._branches(inputs, output_index, literal)
+        return Select(inputs[0], yes, no, name=self.name)
+
+    def _constant_propagation(self) -> "SFG | None":
+        folded = super()._constant_propagation()
+        if folded is not None or self.output_count != 1:
+            return folded
+        constants = {
+            port.index: source.operation
+            for port in self.inputs[1:]
+            if (source := port.connected_source) is not None
+            and isinstance(source.operation, Constant)
+        }
+        if not constants:
+            return None
+
+        # A removed constant may be the only constraint on the data type.
+        _, (kind,) = self._folding_port_types()
+
+        def build(inputs):
+            branches = [constants.get(i, port) for i, port in enumerate(inputs)]
+            yes, no = self._branches(branches, 0, Constant)
+            return _select_data(inputs[0], yes, no, name=self.name, signal_type=kind)
+
+        return _simplified_sfg(self, build)
+
     def _sympy(self, inputs, output_index, context):
         yes, no = self._branches(inputs, output_index, context.number)
         return context.sp.Piecewise((yes, inputs[0]), (no, True))
@@ -393,9 +425,9 @@ class ConstantSelect(_Selector):
     def _branches(self, inputs, output_index, literal):
         return literal(self.value0), literal(self.value1)
 
-    def evaluate(self, condition, data_type=None) -> Num | Self:
+    def evaluate(self, condition, data_type=None) -> Num | Select:
         if isinstance(condition, SignalSourceProvider):
-            return cast(Self, self.copy(condition=condition))
+            return self._as_select((condition,))
         value = self.value0 if condition != 0 else self.value1
         return _evaluate_literal(self, value, data_type)
 
@@ -410,6 +442,7 @@ class ConstantSemiSelect(_Selector):
     """
 
     _constant_parameters = ("value",)
+    _polymorphic_signal_types = frozenset(SignalType)
 
     def __init__(
         self,
@@ -422,6 +455,7 @@ class ConstantSemiSelect(_Selector):
         latency: int | None = None,
         latency_offsets: dict[str, int] | None = None,
         execution_time: int | None = None,
+        signal_type: SignalType | None = None,
     ) -> None:
         super().__init__(
             2,
@@ -436,6 +470,7 @@ class ConstantSemiSelect(_Selector):
             raise TypeError("constant_on_true must be a bool")
         self.set_param("value", value)
         self.set_param("constant_on_true", constant_on_true)
+        self.signal_type = signal_type
 
     @classmethod
     def type_name(cls) -> TypeName:
@@ -455,9 +490,9 @@ class ConstantSemiSelect(_Selector):
         value = literal(self.value)
         return (value, inputs[1]) if self.constant_on_true else (inputs[1], value)
 
-    def evaluate(self, condition, a, data_type=None) -> Num | Self:
+    def evaluate(self, condition, a, data_type=None) -> Num | Select:
         if isinstance(condition, SignalSourceProvider):
-            return cast(Self, self.copy(condition=condition, in0=a))
+            return self._as_select((condition, a))
         if (condition != 0) == self.constant_on_true:
             return _evaluate_literal(self, self.value, data_type)
         return a
@@ -500,8 +535,33 @@ class ConditionalSwap(_Selector):
 
     def evaluate(self, condition, a, b, data_type=None):
         if isinstance(condition, SignalSourceProvider):
-            return cast(Self, self.copy(condition=condition, in0=a, in1=b)).outputs
+            inputs = (condition, a, b)
+            return self._as_select(inputs, 0), self._as_select(inputs, 1)
         return (b, a) if condition != 0 else (a, b)
+
+
+def _select_data(active, yes, no, *, name="", signal_type=None):
+    """Keep literal branches in the selector rather than on scheduled ports."""
+    if isinstance(yes, Constant) and isinstance(no, Constant):
+        return ConstantSelect(
+            yes.value,
+            no.value,
+            active,
+            name=name,
+            signal_type=signal_type or yes.signal_type,
+        )
+    if isinstance(yes, Constant) or isinstance(no, Constant):
+        on_true = isinstance(yes, Constant)
+        literal, data = (yes, no) if on_true else (no, yes)
+        return ConstantSemiSelect(
+            literal.value,
+            active,
+            data,
+            constant_on_true=on_true,
+            name=name,
+            signal_type=signal_type,
+        )
+    return Select(active, yes, no, name=name)
 
 
 class ReplaceZero(_RealValuedOperation):

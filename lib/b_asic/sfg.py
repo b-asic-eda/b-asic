@@ -1592,6 +1592,8 @@ class SFG(AbstractOperation):
         inputs, sharing coefficient multiplications between outputs.
         Givens rotations with constant real coefficients become constant
         rotations. Zero inputs or coefficients eliminate the affected products.
+        A Select with one or two constant data branches becomes a
+        ConstantSemiSelect or ConstantSelect, respectively.
         Cascaded ConstantMultiplications merge by multiplying their coefficients;
         a resulting coefficient of one is replaced by direct wiring.
 

@@ -7,6 +7,7 @@ import pytest
 
 from b_asic import (
     ConditionalSwap,
+    Constant,
     ConstantSelect,
     ConstantSemiSelect,
     FastSimulation,
@@ -65,6 +66,85 @@ def test_constant_select_only_has_control_input():
     graph = SFG([condition], [Output(select)])
     assert graph.evaluate_outputs([0]) == [-2]
     assert graph.evaluate_outputs([1]) == [3]
+
+
+def test_expand_selectors_and_propagate_literals():
+    p, x, y = Input(), Input(), Input()
+    swap = ConditionalSwap(p, x, y)
+    graph = SFG(
+        [p, x, y],
+        [
+            Output(ConstantSelect(0, 2j, p, name="pair")),
+            Output(ConstantSemiSelect(1j, p, x, name="yes")),
+            Output(ConstantSemiSelect(-2, p, y, constant_on_true=False, name="no")),
+            Output(swap.output(0)),
+            Output(swap.output(1)),
+        ],
+    )
+    expanded = graph.expand([ConstantSelect, ConstantSemiSelect, ConditionalSwap])
+    assert not expanded.find_by_type(ConditionalSwap)
+    assert not expanded.find_by_type(ConstantSelect)
+    assert not expanded.find_by_type(ConstantSemiSelect)
+    assert len(expanded.find_by_type(Constant)) == 4
+    selects = expanded.find_by_type(Select)
+    assert len(selects) == 5
+    assert all(
+        op.input(0).connected_source is expanded.input_operations[0].output(0)
+        for op in selects
+    )
+    folded = expanded.constant_propagation(Select)
+    assert not folded.find_by_type(Constant)
+    assert len(folded.find_by_type(Select)) == 2
+    (pair,) = folded.find_by_type(ConstantSelect)
+    assert (pair.name, pair.value0, pair.value1) == ("pair", 0, 2j)
+    assert {
+        op.name: (op.value, op.constant_on_true)
+        for op in folded.find_by_type(ConstantSemiSelect)
+    } == {"yes": (1j, True), "no": (-2, False)}
+    for condition in (False, True):
+        args = [condition, 3 + 4j, -7j]
+        assert expanded.evaluate_outputs(args) == graph.evaluate_outputs(args)
+        assert folded.evaluate_outputs(args) == graph.evaluate_outputs(args)
+
+
+@pytest.mark.parametrize("kind", [SignalType.INTEGER, SignalType.BOOLEAN])
+def test_select_folding_preserves_data_type_and_shared_constant(kind):
+    p, x = Input(), Input()
+    one = Constant(1, signal_type=kind)
+    graph = SFG(
+        [p, x],
+        [Output(Select(p, one, Constant(0))), Output(Select(p, x, one)), Output(one)],
+    )
+    folded = graph.constant_propagation()
+    assert len(folded.find_by_type(Constant)) == 1
+    assert len(folded.find_by_type(ConstantSelect)) == 1
+    assert len(folded.find_by_type(ConstantSemiSelect)) == 1
+    assert not folded.find_by_type(Select)
+    for result in (folded, folded.expand()):
+        assert result.port_types == graph.port_types
+        assert result.evaluate_outputs([False, 0]) == [0, 1, 1]
+        assert result.evaluate_outputs([True, 0]) == [1, 0, 1]
+
+
+def test_select_folding_cascades_and_respects_decompose():
+    p = Input()
+    graph = SFG(
+        [p],
+        [
+            Output(Select(p, Constant(3) + Constant(4), Constant(0))),
+            Output(ConstantSemiSelect(0, p, Constant(7), constant_on_true=False)),
+            Output(Select(Constant(False), Constant(3), Constant(5))),
+        ],
+    )
+    folded = graph.constant_propagation()
+    assert len(folded.find_by_type(ConstantSelect)) == 2
+    assert not folded.find_by_type(ConstantSemiSelect)
+    assert not folded.find_by_type(Select)
+    assert folded.evaluate_outputs([False]) == [0, 0, 5]
+    assert folded.evaluate_outputs([True]) == [7, 7, 5]
+    retained = graph.constant_propagation(decompose=False)
+    assert len(retained.find_by_type(Select)) == 1
+    assert len(retained.find_by_type(ConstantSemiSelect)) == 1
 
 
 def test_selector_types():

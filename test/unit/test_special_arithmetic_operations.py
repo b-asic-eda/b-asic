@@ -268,7 +268,9 @@ def test_jacobi_parameters_graph():
     assert not expanded.find_by_type(JacobiParameters)
     flat = graph.flatten(expand=True)
     assert not flat.find_by_type(JacobiParameters)
-    assert len(flat.find_by_type(ConstantSemiSelect)) == 2
+    assert len(expanded.find_by_type(ConstantSemiSelect)) == 2
+    assert not flat.find_by_type(ConstantSemiSelect)
+    assert len(flat.find_by_type(Select)) == 2
     for g in (graph, expanded, flat):
         assert g.evaluate(0, 0) == [1, 0, 0]
         assert g.evaluate(-1, 0.125) == [1, 0, 0]
