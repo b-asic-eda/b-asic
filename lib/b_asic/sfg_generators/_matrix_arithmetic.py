@@ -25,7 +25,7 @@ from b_asic.port import OutputPort, SignalSourceProvider
 from b_asic.sfg import SFG
 from b_asic.sfg_generators._validation import _validate_choice, _validate_data_type
 from b_asic.special_operations import Input, MemoryRead, MemoryWrite, Output
-from b_asic.types import Name
+from b_asic.types import Name, Num
 from b_asic.utility_operations import ComplexToReal, DontCare, RealToComplex, Sink
 
 
@@ -45,7 +45,7 @@ class _Expression:
     """Emit a real expression once, and only if an output needs it."""
 
     build: Callable[[], SignalSourceProvider]
-    is_zero: bool = False
+    literal: Num | None = None
 
     @cached_property
     def source(self) -> SignalSourceProvider:
@@ -278,6 +278,8 @@ class _MatrixArithmetic:
         if self.data_type == "real":
             return value
         if self.data_type == "complex":
+            if self.literal(value) in (0, 1):
+                return value
             if isinstance(value, _Conjugate):
                 return value.value
             return _Conjugate(value) if lazy else ComplexConjugate(value)
@@ -293,18 +295,23 @@ class _MatrixArithmetic:
         """Build a real constant in the selected arithmetic representation."""
         if self.data_type != "split":
             return Constant(value)
-        return _SplitValue(
-            self, _Expression(lambda: Constant(value), is_zero=value == 0)
-        )
+        return _SplitValue(self, _Expression(lambda: Constant(value), literal=value))
+
+    @staticmethod
+    def literal(value) -> Num | None:
+        """Return a literal scalar without materializing lazy split arithmetic."""
+        if isinstance(value, _SplitValue):
+            if value.im is None or value.im.literal == 0:
+                return value.re.literal
+            return None
+        if isinstance(value, OutputPort):
+            value = value.operation
+        return value.value if isinstance(value, Constant) else None
 
     @staticmethod
     def is_zero(value) -> bool:
-        """Recognize literal zeros without materializing lazy split arithmetic."""
-        if isinstance(value, _SplitValue):
-            return value.re.is_zero and (value.im is None or value.im.is_zero)
-        if isinstance(value, OutputPort):
-            value = value.operation
-        return isinstance(value, Constant) and value.value == 0
+        """Recognize literal zeros, including signed zero."""
+        return _MatrixArithmetic.literal(value) == 0
 
     def real_part(self, value):
         """Extract a real signal, including for native complex expressions."""
@@ -340,10 +347,10 @@ class _MatrixArithmetic:
             return RealToComplex(real, imag) if imag is not None else real
         return _SplitValue(
             self,
-            _Expression(lambda: real, is_zero=self.is_zero(real)),
+            _Expression(lambda: real, literal=self.literal(real)),
             None
             if imag is None
-            else _Expression(lambda: imag, is_zero=self.is_zero(imag)),
+            else _Expression(lambda: imag, literal=self.literal(imag)),
         )
 
     def copy_sign(self, magnitude, sign):

@@ -15,6 +15,7 @@ from b_asic import (
     OverflowMode,
     ReplaceZero,
     ReplaceZeroWithIndicator,
+    SafeReciprocal,
     SafeReciprocalWithIndicator,
     Select,
     SignalType,
@@ -339,7 +340,10 @@ def test_qr_norm_guard_uses_safe_reciprocal(data_type, pe):
 @pytest.mark.parametrize("data_type", ["real", "complex", "split"])
 def test_qr_graph_uses_norm_guards(generator, method, data_type):
     graph = generator(3, method=method, data_type=data_type)
-    assert bool(graph.find_by_type(ReplaceZero)) == (method == "householder")
+    assert not graph.find_by_type(ReplaceZero)
+    norm_guards = graph.find_by_type(SafeReciprocal)
+    assert len(norm_guards) == (2 if method == "householder" else 0)
+    assert all(guard.real_valued for guard in norm_guards)
     guards = graph.find_by_type(SafeReciprocalWithIndicator)
     assert bool(guards) == (method == "givens" or data_type != "real")
     assert all(guard.real_valued for guard in guards)

@@ -21,7 +21,7 @@ from b_asic.core_operations import (
     Subtraction,
 )
 from b_asic.sfg import SFG
-from b_asic.sfg_generators._matrix_arithmetic import _MatrixArithmetic
+from b_asic.sfg_generators._matrix_arithmetic import _Expression, _MatrixArithmetic
 from b_asic.sfg_generators._validation import _positive_int, _validate_pe
 from b_asic.sfg_generators.matrix_decomposition import (
     _general_matrix_input,
@@ -302,7 +302,8 @@ def strassen_matrix_multiplication(
     :math:`W(N)=7W(N/2)+O(N^2)`, hence :math:`W(N)=O(N^{\log_2 7})`.
 
     Each dimension is independently zero-padded to the next power of two.
-    Padding uses internal constants and adds no external inputs or outputs.
+    Padding adds no external inputs or outputs. Scalar products with a
+    known zero operand are omitted during graph construction.
     Recursion uses seven block products until a block dimension is one, when
     conventional multiplication is used. Padding may add arithmetic operations;
     the graph is not guaranteed to be smaller than conventional multiplication.
@@ -358,8 +359,19 @@ def strassen_matrix_multiplication(
     def combine(left, right, *, subtract=False):
         operation = Subtraction if subtract else Addition
         properties = sub_properties if subtract else add_properties
+
+        def entry(x, y):
+            # Keep zero blocks recognizable through recursive combinations.
+            if y is zero:
+                return x
+            if x is zero and not subtract:
+                return y
+            # A later product may discard this whole sum because its other
+            # operand is padding. Emit only expressions used by real outputs.
+            return _Expression(lambda: operation(x.source, y.source, **properties))
+
         return [
-            [operation(x, y, **properties) for x, y in zip(lrow, rrow, strict=True)]
+            [entry(x, y) for x, y in zip(lrow, rrow, strict=True)]
             for lrow, rrow in zip(left, right, strict=True)
         ]
 
@@ -375,24 +387,34 @@ def strassen_matrix_multiplication(
     def multiply(left, right, prefix=""):
         rows, inner, cols = len(left), len(right), len(right[0])
         if min(rows, inner, cols) == 1:
-            result = []
-            for i, row in enumerate(left):
-                result_row = []
-                for col in range(cols):
-                    products = [
-                        Multiplication(
-                            row[k],
-                            right[k][col],
+
+            def dot(i, col):
+                indices = [
+                    k
+                    for k in range(inner)
+                    if left[i][k] is not zero and right[k][col] is not zero
+                ]
+                if not indices:
+                    return zero
+
+                def build():
+                    total = None
+                    for k in indices:
+                        product = Multiplication(
+                            left[i][k].source,
+                            right[k][col].source,
                             **{"name": f"{prefix}p[{i},{col},{k}]", **mult_properties},
                         )
-                        for k in range(inner)
-                    ]
-                    total = products[0]
-                    for product in products[1:]:
-                        total = Addition(total, product, **add_properties)
-                    result_row.append(total)
-                result.append(result_row)
-            return result
+                        total = (
+                            product
+                            if total is None
+                            else Addition(total, product, **add_properties)
+                        )
+                    return total
+
+                return _Expression(build)
+
+            return [[dot(i, col) for col in range(cols)] for i in range(rows)]
 
         a11, a12, a21, a22 = split(left)
         b11, b12, b21, b22 = split(right)
@@ -423,9 +445,9 @@ def strassen_matrix_multiplication(
     result = multiply(padded_a, padded_b)
     inputs = [elem for row in a for elem in row] + [elem for row in b for elem in row]
     outputs = [
-        MemoryWrite(i * P + j, result[i][j], memory_name="C", name=f"C[{i},{j}]")
+        MemoryWrite(i * P + j, result[i][j].source, memory_name="C", name=f"C[{i},{j}]")
         if mem
-        else Output(result[i][j], f"C[{i},{j}]")
+        else Output(result[i][j].source, f"C[{i},{j}]")
         for i in range(M)
         for j in range(P)
     ]
