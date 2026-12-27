@@ -8,12 +8,12 @@ denote transpose and conjugate transpose, respectively.
 With ``data_type="complex"`` or ``data_type="split"``, the dense factorization
 generators invert Hermitian input matrices by default. Their default
 ``data_type="real"`` uses symmetric matrices.
-:func:`gauss_jordan_matrix_inverse` and :func:`lu_matrix_inverse` use general matrices with optional
-partial pivoting. :func:`schur_matrix_inverse` additionally supports general
-and complex symmetric matrices through its ``structure`` argument.
+:func:`gauss_jordan_matrix_inverse` and :func:`lu_matrix_inverse` use general
+matrices with optional partial pivoting. :func:`qr_matrix_inverse` and
+:func:`schur_matrix_inverse` also support general and complex symmetric
+matrices through their ``structure`` argument.
 Cholesky algorithms require positive definite input matrices.
-The QR generator supports symmetric or Hermitian nonsingular matrices, with
-``method="householder"`` or ``method="givens"`` selecting the decomposition.
+The QR generator uses ``method="householder"`` or ``method="givens"``.
 Scalar inverses use explicit :class:`~b_asic.core_operations.Reciprocal`
 operations marked real-valued: Hermitian LDLT pivots and Hermitian block
 determinants are real, while complex pivots use :math:`z^{-1}=\bar z/|z|^2`.
@@ -32,8 +32,8 @@ The upper triangle follows from :math:`A^T=A` for symmetric matrices or
 :math:`A^H=A` for Hermitian matrices. Split graphs store the real and imaginary
 parts at :math:`2p` and :math:`2p+1`, respectively, occupying :math:`N(N+1)`
 real locations. Dense block and tile algorithms use this same external
-layout regardless of their internal partitioning. LU, Gauss-Jordan and Schur
-inversion with ``structure="general"`` use full row-major interfaces.
+layout regardless of their internal partitioning. LU and Gauss-Jordan use
+full row-major interfaces, as do QR and Schur with ``structure="general"``.
 
 The specialized structured generators have compact interfaces. Toeplitz
 inversion takes the first column and, for general matrices, the remaining
@@ -1723,6 +1723,7 @@ def qr_matrix_inverse(
     N: int,
     name: str | None = None,
     *,
+    structure: Literal["general", "symmetric", "hermitian"] = "hermitian",
     mode: Literal["eqs", "mult", "implicitq", "implicitq_eqs"] = "eqs",
     method: Literal["householder", "givens"] | None = None,
     pe: Literal["addsub", "mads", "givens"] | None = None,
@@ -1731,7 +1732,7 @@ def qr_matrix_inverse(
     multiplication_method: Literal["four", "three", "threealt"] = "four",
 ) -> SFG:
     r"""
-    Generate an SFG for symmetric or Hermitian inversion using QR decomposition.
+    Invert a nonsingular square matrix using QR decomposition.
 
     Factor :math:`A=QR` with :math:`Q^H Q=I` and upper triangular :math:`R`.
     The inverse :math:`X=A^{-1}` then satisfies :math:`RX=Q^H`. The matrix
@@ -1750,6 +1751,12 @@ def qr_matrix_inverse(
     name : str, optional
         Graph name. Defaults to ``"Householder QR matrix-inversion"`` or
         ``"Givens QR matrix-inversion"``.
+    structure : {"general", "symmetric", "hermitian"}, default: "hermitian"
+        Use ``"general"`` for full row-major input and output without
+        symmetry assumptions. The packed modes supply only the lower
+        triangle. ``"hermitian"`` assumes :math:`A=A^H` with real diagonal;
+        ``"symmetric"`` assumes :math:`A=A^T` and allows complex diagonals.
+        For real matrices both packed modes are equivalent.
     mode : {"eqs", "mult", "implicitq", "implicitq_eqs"}, default: "eqs"
         ``"eqs"`` forms :math:`Q^H` and solves :math:`RX=Q^H` by back
         substitution. ``"mult"`` forms both factors of :math:`X=R^{-1}Q^H`
@@ -1761,8 +1768,8 @@ def qr_matrix_inverse(
         vector :math:`e_j` and solves :math:`R x_j=Q^H e_j` for column
         :math:`j` of :math:`X`. Neither implicit mode forms :math:`Q^H`.
         Unrolling all columns can give the same arithmetic as ``"eqs"``.
-        Only the lower triangle of :math:`X` is output, though implicit
-        updates can require upper-triangular intermediate entries.
+        With packed output, implicit updates can still require
+        upper-triangular intermediate entries.
     method : {"householder", "givens"}, optional
         Default to Householder reflections unless ``pe="givens"`` is selected.
         Householder uses
@@ -1775,16 +1782,14 @@ def qr_matrix_inverse(
         elsewhere. This option requires the Givens method.
     mem : bool, default: False
         Use MemoryRead/MemoryWrite interfaces in the default unnamed memory.
-        Inputs and inverse outputs use packed lower-triangular row order:
-        entry :math:`(i,j)` has address :math:`i(i+1)/2+j`, for :math:`i\ge j`.
-        Each matrix occupies :math:`N(N+1)/2` entries. Without memory,
-        Input/Output interfaces use the same order.
+        Entry :math:`(i,j)` has address :math:`p=iN+j` for general matrices
+        or :math:`p=i(i+1)/2+j` for packed matrices with :math:`i\ge j`.
+        Without memory, Input/Output interfaces use the same order.
     data_type : {"real", "complex", "split"}, default: "real"
-        Symmetric real, Hermitian complex, or Hermitian split real arithmetic.
-        Split interfaces interleave real/imaginary components
-        of every packed entry. Diagonal imaginary inputs are ignored and
-        outputs are zero. Packed entry :math:`p` uses split memory addresses
-        :math:`2p` and :math:`2p+1`.
+        Real, native complex or split real arithmetic. Split interfaces
+        interleave real and imaginary parts at :math:`2p` and :math:`2p+1`.
+        Only Hermitian matrices ignore diagonal imaginary inputs and
+        return zero imaginary parts on the diagonal.
     multiplication_method : {"four", "three", "threealt"}, default: "four"
         Split complex product implementation, matching the other inverses.
 
@@ -1792,16 +1797,34 @@ def qr_matrix_inverse(
     -------
     :class:`~b_asic.sfg.SFG`
         Inputs ``A[i,j]`` and inverse outputs ``res[i,j]`` each contain
-        :math:`N(N+1)/2` entries in packed lower-triangular row order,
-        including the diagonal.
+        :math:`N^2` row-major entries for ``structure="general"`` or
+        :math:`N(N+1)/2` entries in packed lower-triangular row order otherwise.
     """
     method = _validate_qr_arguments(N, method, pe)
+    _validate_choice(structure, "structure", ("general", "symmetric", "hermitian"))
     _validate_choice(mode, "mode", ("eqs", "mult", "implicitq", "implicitq_eqs"))
     arithmetic = _MatrixArithmetic(data_type, multiplication_method, pe)
-    lower = [[arithmetic.input(i, j, mem) for j in range(i + 1)] for i in range(N)]
-    matrix = [
-        [arithmetic.matrix_entry(lower, i, j) for j in range(N)] for i in range(N)
+    if name is None:
+        name = f"{method.capitalize()} QR matrix-inversion"
+    if structure == "general":
+        matrix = _general_matrix_input(N, arithmetic, mem)
+        inverse = _qr_inverse(matrix, arithmetic, method, mode, lower_only=False)
+        return _general_inverse_graph(inverse, arithmetic, mem, None, name)
+
+    hermitian = structure == "hermitian"
+    lower = [
+        [
+            arithmetic.input(i, j, mem, real_valued=hermitian and i == j)
+            for j in range(i + 1)
+        ]
+        for i in range(N)
     ]
+    if hermitian:
+        matrix = [
+            [arithmetic.matrix_entry(lower, i, j) for j in range(N)] for i in range(N)
+        ]
+    else:
+        matrix = _complete_inverse_matrix(lower, arithmetic, structure)
     inverse = _qr_inverse(matrix, arithmetic, method, mode)
 
     return arithmetic.graph(
@@ -1809,13 +1832,16 @@ def qr_matrix_inverse(
             arithmetic.output(
                 i,
                 j,
-                arithmetic.real_part(inverse[i][j]) if i == j else inverse[i][j],
+                arithmetic.real_part(inverse[i][j])
+                if hermitian and i == j
+                else inverse[i][j],
                 mem,
+                real_valued=hermitian and i == j,
             )
             for i in range(N)
             for j in range(i + 1)
         ],
-        name if name is not None else f"{method.capitalize()} QR matrix-inversion",
+        name,
     )
 
 
