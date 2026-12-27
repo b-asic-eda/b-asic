@@ -219,10 +219,11 @@ def _gauss_jordan_pivot(rows, pivoting, a):
     scores = [_magnitude(row[0], a) for row in rows]
     labels = (
         [Constant(i, signal_type=SignalType.INTEGER) for i in range(n)]
-        if pivoting == "index"
+        if pivoting == "index" and n > 2
         else []
     )
     indices = labels.copy()
+    decode_stop = n
     # Each subtree keeps its winner in the leftmost slot. Unpaired rows
     # advance without padding. A strict comparison preserves ties on the left.
     stride = 1
@@ -233,7 +234,14 @@ def _gauss_jordan_pivot(rows, pivoting, a):
             left, right = winners[i], winners[j]
             if pivoting == "index":
                 winners[i] = select_row(swap, right, left)
-                indices[i] = _select_data(swap, indices[j], indices[i])
+                if i == 0 and j == n - 1:
+                    # The last row reached the final comparison unpaired.
+                    # Route the old pivot on true and keep the last row on
+                    # false, using the same control as the winning row.
+                    winners[j] = select_row(swap, rows[0], right)
+                    decode_stop = j
+                if indices:
+                    indices[i] = _select_data(swap, indices[j], indices[i])
             else:
                 pairs = [
                     _swap_scalar(swap, x, y, a)
@@ -246,9 +254,8 @@ def _gauss_jordan_pivot(rows, pivoting, a):
         stride *= 2
 
     if pivoting == "index":
-        # The winner was routed in parallel with its index. Only the original
-        # row at that index must now be replaced by the old pivot row.
-        for i in range(1, n):
+        # Decode only the rows not already routed by the final comparison.
+        for i in range(1, decode_stop):
             winners[i] = select_row(Equal(indices[0], labels[i]), rows[0], rows[i])
     return winners, winners[0][0] if a.data_type == "real" else scores[0]
 

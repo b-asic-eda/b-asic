@@ -111,6 +111,33 @@ def test_pivot_routing_and_ties(pivoting, expected):
     np.testing.assert_array_equal(actual[:, 0], values[expected])
 
 
+@pytest.mark.parametrize("n", [2, 3, 5, 9])
+def test_index_pivot_reuses_final_comparison_for_unpaired_row(n):
+    a = _MatrixArithmetic("real", "four", None)
+    rows = [[a.input(i, 0, False)] for i in range(n)]
+    routed, _ = _gauss_jordan_pivot(rows, "index", a)
+    pivot, last = routed[0][0], routed[-1][0]
+    control = pivot.input(0).connected_source
+    assert isinstance(control.operation, GreaterThan)
+    assert last.input(0).connected_source is control
+    assert last.input(1).connected_source is rows[0][0].output(0)
+    assert last.input(2).connected_source is rows[-1][0].output(0)
+    graph = a.graph(
+        [a.output(i, 0, row[0], False) for i, row in enumerate(routed)], "Pivot"
+    )
+    assert len(graph.find_by_type(Equal)) == n - 2
+    if n == 2:
+        assert not graph.find_by_type(ConstantSelect)
+
+    # A tie must leave the last row alone, even if an earlier row beats row 0.
+    for final in (0, -(n - 1), -n):
+        values = [*range(1, n), final]
+        winner = max(range(n), key=lambda i: abs(values[i]))
+        expected = values.copy()
+        expected[0], expected[winner] = values[winner], values[0]
+        assert graph.evaluate_outputs(values) == expected
+
+
 @pytest.mark.parametrize("pivoting", ["tournament", "index", "none"])
 def test_static_pivot_network(pivoting):
     n = 5
@@ -125,7 +152,10 @@ def test_static_pivot_network(pivoting):
     assert len(graph.find_by_type(GreaterThan)) == (
         0 if pivoting == "none" else comparisons
     )
-    assert len(graph.find_by_type(Equal)) == (comparisons if pivoting == "index" else 0)
+    # With 5, 3 and 2 active rows the last row goes straight to the final.
+    assert len(graph.find_by_type(Equal)) == (
+        comparisons - 3 if pivoting == "index" else 0
+    )
     assert bool(graph.find_by_type(Select)) == (pivoting != "none")
     for matrix in (np.eye(n), np.fliplr(np.eye(n))):
         if pivoting == "none" and matrix[0, 0] == 0:
