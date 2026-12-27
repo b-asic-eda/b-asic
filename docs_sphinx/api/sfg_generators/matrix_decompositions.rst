@@ -80,7 +80,7 @@ modes are:
      - :math:`M\times M`
      - :math:`M\times N`
    * - ``"r"``
-     - Not formed
+     - Not output
      - :math:`K\times N`
 
 For tall inputs, reduced Householder and Givens QR apply the stored
@@ -119,6 +119,25 @@ selects sequential Givens.
    * - ``"cholesky2"``
      - Repeat Cholesky QR on :math:`Q_1` to improve orthogonality.
        Return :math:`Q_2` and :math:`R_2 R_1`, multiplying only the upper triangles.
+   * - ``"cgs"``, ``"cgs2"``
+     - Classical Gram-Schmidt. All projections in a pass use the same
+       input column, so their dot products can run in parallel.
+   * - ``"mgs"``, ``"mgs2"``
+     - Modified Gram-Schmidt. Each dot product uses the residual from
+       the preceding projection.
+
+Gram-Schmidt supports all three output modes and both pivoting strategies.
+The first :math:`K` columns after any pivoting must be independent.
+Pivoting compares residual norms before the optional second pass.
+``"cgs2"`` and ``"mgs2"`` repeat the projections on the residual, add the
+corrections to R and normalize once. R-only graphs still compute the
+basis columns needed by subsequent projections. Complete QR of a tall
+matrix extends Q by orthogonalizing coordinate vectors against the basis.
+For example::
+
+    from b_asic.sfg_generators import qr_decomposition
+
+    factors = qr_decomposition(8, 3, method="mgs2", pivoting="index")
 
 Cholesky QR requires full column rank, :math:`M\ge N` and ``pivoting="none"``.
 For tall inputs choose ``"reduced"`` or ``"r"``; square inputs also support
