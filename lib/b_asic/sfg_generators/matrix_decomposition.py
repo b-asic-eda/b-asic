@@ -2074,6 +2074,8 @@ def _swap_scalar(active, left, right, a):
 
 def _select_scalar(active, yes, no, a):
     """Select a scalar, operating componentwise only in split mode."""
+    if yes is no:
+        return yes
     if a.data_type != "split":
         return _select_data(active, yes, no)
     yr, yi = a.components(yes)
@@ -2698,7 +2700,20 @@ def _validate_qr_arguments(N, method, pe, pivoting):
 
 def _qr_mac(arithmetic, accumulator, left, right, is_add=True, *, real_valued=False):
     """Emit a product or accumulated product using the selected PE."""
-    if arithmetic.pe == "mads":
+    # Fold identity and triangular entries before choosing a multiplier or
+    # fused PE. Only literal values are known here, never run-time inputs.
+    x, y = arithmetic.literal(left), arithmetic.literal(right)
+    if x == 0 or y == 0:
+        if accumulator is not None:
+            return accumulator
+        return left if x == 0 else right
+    if arithmetic.is_zero(accumulator):
+        accumulator = None
+    if x == 1 or y == 1:
+        product = right if x == 1 else left
+        if real_valued:
+            product = arithmetic.real(product)
+    elif arithmetic.pe == "mads":
         return arithmetic.mads(
             is_add,
             accumulator,
@@ -2707,7 +2722,8 @@ def _qr_mac(arithmetic, accumulator, left, right, is_add=True, *, real_valued=Fa
             accumulator is not None,
             real_valued=real_valued,
         )
-    product = arithmetic.multiplication(left, right, real_valued=real_valued)
+    else:
+        product = arithmetic.multiplication(left, right, real_valued=real_valued)
     if accumulator is None:
         return product if is_add else -product
     return _qr_addsub(arithmetic, accumulator, product, is_add)
@@ -2764,8 +2780,8 @@ def _qr_rotate(arithmetic, x, y, c, s):
             _qr_mac(arithmetic, _qr_mac(arithmetic, None, c, x), s, y),
             _qr_mac(
                 arithmetic,
-                _qr_mac(arithmetic, None, arithmetic.conjugate(c), y),
-                arithmetic.conjugate(s),
+                _qr_mac(arithmetic, None, arithmetic.conjugate(c, lazy=True), y),
+                arithmetic.conjugate(s, lazy=True),
                 x,
                 False,
             ),
@@ -2859,9 +2875,7 @@ def _householder_reflector(column, arithmetic, norm=None, *, pivot_only=False):
         return alpha, None, None
     # Scale before subtracting so neither the reflector nor its
     # projection squares the input scale. A zero column gives v = 0.
-    norm_inverse = arithmetic.reciprocal(
-        arithmetic.replace_zero(magnitude), real_valued=True
-    )
+    norm_inverse = arithmetic.from_components(SafeReciprocal(norm, real_valued=True))
     vector = [_qr_mac(arithmetic, None, value, norm_inverse) for value in column]
     vector[0] = _qr_mac(arithmetic, vector[0], alpha, norm_inverse, False)
     # For v = (x - alpha e_1) / ||x||, v^H v / 2 = 1 + |x_0|/||x||.
@@ -2875,13 +2889,14 @@ def _householder_reflector(column, arithmetic, norm=None, *, pivot_only=False):
 
 def _apply_reflector(target, k, columns, vector, beta, arithmetic):
     """Left multiply a trailing group of rows by a Householder reflector."""
+    adjoint = [arithmetic.conjugate(value, lazy=True) for value in vector]
     for j in columns:
         projection = None
-        for offset, value in enumerate(vector):
+        for offset, value in enumerate(adjoint):
             projection = _qr_mac(
                 arithmetic,
                 projection,
-                arithmetic.conjugate(value),
+                value,
                 target[k + offset][j],
             )
         scale = _qr_mac(arithmetic, None, beta, projection)
@@ -2942,7 +2957,12 @@ def _qr_column_pivot(R, k, a, pivoting, scales, *, keep_norm):
         # Fast Givens stores rows with squared lengths d_i. Score the
         # corresponding normalized columns without normalizing the rows.
         scale = _fast_scale((x for col in columns for x in col[k:]), a)
-        weights = [a.reciprocal(d, real_valued=True) for d in scales[k:]]
+        # All weights are one before the first rotation.
+        weights = (
+            scales
+            if k == 0
+            else [a.reciprocal(d, real_valued=True) for d in scales[k:]]
+        )
         scores = []
         for col in columns:
             score = None
@@ -3068,9 +3088,8 @@ def _qr_factorization(
     transformations = []
     pivot_inverses = []
     routes = []
-    scales = (
-        [arithmetic.constant(1) for _ in range(M)] if method == "fast_givens" else None
-    )
+    # Share the initial unit scale so swapping two untouched rows is a no-op.
+    scales = [arithmetic.constant(1)] * M if method == "fast_givens" else None
     for k in range(K):
         norm = None
         if pivoting != "none" and k + 1 < N:
@@ -3093,7 +3112,8 @@ def _qr_factorization(
             )
             if store:
                 transformations.append((k, vector, beta))
-            _apply_reflector(R, k, range(k + 1, N), vector, beta, arithmetic)
+            if k + 1 < N:
+                _apply_reflector(R, k, range(k + 1, N), vector, beta, arithmetic)
             if QH is not None:
                 _apply_reflector(QH, k, range(M), vector, beta, arithmetic)
             R[k][k] = alpha

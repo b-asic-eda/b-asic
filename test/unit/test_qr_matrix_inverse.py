@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from b_asic.core_operations import (
+    MADS,
     Addition,
     Constant,
     CopySign,
@@ -16,7 +17,12 @@ from b_asic.core_operations import (
     SquareRoot,
 )
 from b_asic.sfg import SFG
-from b_asic.sfg_generators import qr_decomposition, qr_matrix_inverse
+from b_asic.sfg_generators import (
+    qr_decomposition,
+    qr_matrix_inverse,
+    triangular_matrix_inverse,
+    tridiagonalization,
+)
 from b_asic.sfg_generators._matrix_arithmetic import _MatrixArithmetic
 from b_asic.sfg_generators.matrix_decomposition import _qr_decomposition, _qr_rotate
 from b_asic.special_arithmetic_operations import SafeReciprocalWithIndicator
@@ -65,11 +71,48 @@ def test_qr_inverse_skips_zero_rotations(mode, data_type):
 
 @pytest.mark.parametrize("generator", [qr_decomposition, qr_matrix_inverse])
 @pytest.mark.parametrize("pe", [None, "addsub", "mads"])
-def test_givens_lowering_skips_same_rotations_as_dedicated_pe(generator, pe):
-    dedicated = generator(4, pe="givens").operation_counter()
+def test_givens_lowering_skips_identity_products(generator, pe):
+    dedicated = generator(4, pe="givens")
     lowered = generator(4, method="givens", pe=pe).operation_counter()
-    # Each retained rotation needs four products, fused or standalone.
-    assert lowered["mul"] + lowered["mads"] == dedicated["mul"] + 4 * dedicated["grot"]
+    # Each nonconstant data input of a rotation needs two products.
+    inputs = sum(
+        not isinstance(port.connected_source.operation, Constant)
+        for rotation in dedicated.find_by_type(GivensRotation)
+        for port in rotation.inputs[:2]
+    )
+    assert (
+        lowered["mul"] + lowered["mads"]
+        == len(dedicated.find_by_type(Multiplication)) + 2 * inputs
+    )
+
+
+def _assert_no_identity_products(graph):
+    for op in graph.operations:
+        if isinstance(op, (Multiplication, MADS)):
+            for port in op.inputs[-2:]:
+                source = port.connected_source.operation
+                assert not isinstance(source, Constant) or source.value not in (0, 1)
+
+
+@pytest.mark.parametrize(
+    "method", ["householder", "givens", "tree_givens", "fast_givens"]
+)
+@pytest.mark.parametrize("data_type", ["real", "complex", "split"])
+@pytest.mark.parametrize("pe", [None, "addsub", "mads"])
+def test_qr_skips_identity_products(method, data_type, pe):
+    options = {"method": method, "data_type": data_type, "pe": pe}
+    _assert_no_identity_products(qr_decomposition(3, **options))
+    _assert_no_identity_products(qr_decomposition(4, 2, **options))
+    for mode in ("implicitq", "implicitq_eqs"):
+        _assert_no_identity_products(qr_matrix_inverse(3, mode=mode, **options))
+
+
+@pytest.mark.parametrize("pe", [None, "addsub", "mads"])
+def test_other_matrix_generators_skip_identity_products(pe):
+    _assert_no_identity_products(tridiagonalization(4, method="householder", pe=pe))
+    _assert_no_identity_products(
+        triangular_matrix_inverse(4, unit_diagonal=True, pe=pe)
+    )
 
 
 @pytest.mark.parametrize("pe", [None, "addsub", "mads", "givens"])

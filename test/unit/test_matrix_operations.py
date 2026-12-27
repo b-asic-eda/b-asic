@@ -180,6 +180,12 @@ def test_matrix_memory_layout_and_values(generator, m, n, p, mem):
 @pytest.mark.parametrize("complex_values", [False, True])
 def test_strassen_matches_numpy(m, n, p, complex_values):
     sfg = strassen_matrix_multiplication(m, n, p)
+    assert all(port.signals for op in sfg.operations for port in op.outputs)
+    for product in sfg.find_by_type(Multiplication):
+        assert all(
+            not isinstance(port.connected_source.operation, Constant)
+            for port in product.inputs
+        )
     assert sfg.input_count == m * n + n * p
     assert sfg.output_count == m * p
     rng = np.random.default_rng(42)
@@ -203,6 +209,11 @@ def test_strassen_operation_counts(size):
         6 * (7**levels - 4**levels)
     )
     assert not sfg.find_by_type(Constant)
+
+
+def test_strassen_omits_padded_products():
+    graph = strassen_matrix_multiplication(1, 5, 3)
+    assert len(graph.find_by_type(Multiplication)) == 5 * 3
 
 
 def test_strassen_rectangular_seven_block_products():

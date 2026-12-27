@@ -1957,7 +1957,7 @@ def _qr_apply_left(vector, transformations, arithmetic, method):
                 projection = _qr_mac(
                     arithmetic,
                     projection,
-                    arithmetic.conjugate(value),
+                    arithmetic.conjugate(value, lazy=True),
                     result[k + offset],
                 )
             scale = _qr_mac(arithmetic, None, beta, projection)
