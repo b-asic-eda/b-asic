@@ -80,7 +80,9 @@ by multiplexers, not the memory addresses or the number of stages.
        for elimination. Other rows may change order.
    * - ``"index"``
      - Carry the winning row and its index through the tree. Swap only the
-       winner and the current pivot row.
+       winner and the current pivot row. If the last row reaches the final
+       comparison unpaired, that comparison also routes the old pivot to
+       the last row without decoding its index.
    * - ``"none"``
      - Skip comparisons and row exchanges. Requires nonzero pivots even
        when the input itself is nonsingular.
