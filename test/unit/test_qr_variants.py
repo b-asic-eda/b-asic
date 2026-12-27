@@ -228,16 +228,17 @@ def test_thin_qr_givens_pe(method):
     _factors(graph, matrix, "split", "none")
 
 
-def test_qr_dimensions_and_legacy_name():
-    assert qr_decomposition(3, "legacy").name == "legacy"
-    assert qr_decomposition(N=3).input_count == 9
+def test_qr_dimensions():
+    square = qr_decomposition(M=3, name="square")
+    assert square.input_count == 9
+    assert square.name == "square"
     assert qr_decomposition(M=3, N=2).input_count == 6
-    with pytest.raises(TypeError, match="dimension"):
+    with pytest.raises(TypeError, match=r"missing .*'M'"):
         qr_decomposition()
+    with pytest.raises(TypeError, match=r"missing .*'M'"):
+        qr_decomposition(N=3)
     with pytest.raises(TypeError, match="N must be an integer"):
-        qr_decomposition(N="invalid")
-    with pytest.raises(TypeError, match="name specified twice"):
-        qr_decomposition(3, "legacy", name="duplicate")
+        qr_decomposition(3, "square")
     with pytest.raises(ValueError, match="M must be positive"):
         qr_decomposition(0, 2)
     with pytest.raises(ValueError, match="N must be positive"):

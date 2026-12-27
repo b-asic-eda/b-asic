@@ -1,6 +1,5 @@
 """Zero propagation and graph reconnection tests."""
 
-from collections import Counter
 from itertools import product
 
 import numpy as np
@@ -237,11 +236,11 @@ def test_padded_strassen_and_idempotence():
     original = strassen_matrix_multiplication(3, 5, 2)
     simplified = original.constant_propagation()
     again = simplified.constant_propagation()
-    assert len(simplified.find_by_type(Multiplication)) < len(
-        original.find_by_type(Multiplication)
-    )
-    assert Counter(type(op) for op in simplified.operations) == Counter(
-        type(op) for op in again.operations
+    # Strassen already skips products with zero padding during generation.
+    assert (
+        original.operation_counter()
+        == simplified.operation_counter()
+        == again.operation_counter()
     )
     a = np.arange(15).reshape(3, 5) - 4
     b = np.arange(10).reshape(5, 2) - 3

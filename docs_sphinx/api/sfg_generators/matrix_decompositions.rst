@@ -63,9 +63,10 @@ API reference
 QR methods and column pivoting
 ==============================
 
-Pass the row and column counts to ``qr_decomposition(M, N)``, or one
-dimension for a square matrix. With :math:`K=\min(M,N)`, the decomposition
-modes are:
+Pass the row and column counts to ``qr_decomposition(M, N)``. The row count
+``M`` is required. For a square matrix, omit ``N`` and pass any graph name
+by keyword, e.g. ``qr_decomposition(8, name="QR")``. With :math:`K=\min(M,N)`,
+the decomposition modes are:
 
 .. list-table::
    :header-rows: 1
