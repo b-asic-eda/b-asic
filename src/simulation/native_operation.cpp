@@ -267,6 +267,11 @@ std::optional<native_operation> compile_native_operation(nb::handle op, std::siz
 			}
 			return double(a >= b);
 		};
+	} else if (type == operation_type::bool2) {
+		auto const table = nb::cast<unsigned>(op.attr("_boolean_truth_table"));
+		evaluate = [=](auto x) -> number {
+			return boolean_result(table, x[0] != number{}, x.size() == 2 && x[1] != number{}) ? 1.0 : 0.0;
+		};
 	} else if (type == operation_type::select) {
 		evaluate = [](auto x) {
 			return x[0] != number{} ? x[1] : x[2];

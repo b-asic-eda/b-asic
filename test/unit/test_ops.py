@@ -3,6 +3,7 @@
 from inspect import isclass
 
 from b_asic import (
+    boolean_operations,
     comparison_operations,
     core_operations,
     fft_operations,
@@ -17,6 +18,7 @@ from b_asic.operation import Operation
 
 def test_module_exports_all_builtin_operations():
     modules = (
+        boolean_operations,
         comparison_operations,
         core_operations,
         fft_operations,

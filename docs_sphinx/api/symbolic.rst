@@ -96,12 +96,11 @@ assembles its already-real operands directly. Explicit ComplexToReal operations
 retain the necessary real/imaginary projections, which SymPy simplifies when
 its input is known to be real.
 
-Comparison predicates and their named subclasses can drive Select operations.
+Comparisons and :doc:`Boolean gates <boolean_operations>` can drive Select operations.
 Select and ReplaceZero produce SymPy
 :class:`~sympy.functions.elementary.piecewise.Piecewise` expressions. Intermediate
 comparison results remain predicates for selection; comparisons exposed as graph
 outputs, delay updates, or arithmetic inputs use 0/1 ``Piecewise`` indicators.
-Select conditions are assumed to come from Comparison operations or subclasses.
 
 CopySign uses ``Piecewise((-Abs(a), b < 0), (Abs(a), True))``: the magnitude
 comes from the first input and the sign from the second. Real arithmetic does

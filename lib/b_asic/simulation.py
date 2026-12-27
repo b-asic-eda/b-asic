@@ -41,6 +41,7 @@ InputProvider = Num | Sequence[Num] | InputFunction
 _ScalarEvaluation = Callable[[dict[ResultKey, Num]], Num]
 _BUILTIN_OPERATION_MODULES = frozenset(
     {
+        "b_asic.boolean_operations",
         "b_asic.comparison_operations",
         "b_asic.core_operations",
         "b_asic.fft_operations",

@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Literal
 
+from b_asic.boolean_operations import TwoInputBooleanMode, _BooleanOperation
 from b_asic.code_printer.printer import _UNSET, CODE, WLS, Printer, _Unset
 from b_asic.code_printer.util import bin_str
 from b_asic.code_printer.vhdl import (
@@ -217,6 +218,8 @@ class VhdlPrinter(Printer):
                 return super().print_operation(pe, **kwargs)
             name = f"print_{pe.operation_type.__name__}_{kind.value}"
             printer = getattr(self, name, None)
+            if printer is None and issubclass(pe.operation_type, _BooleanOperation):
+                printer = self.print_TwoInputBoolean_boolean
             wls, code = self._operation_body(pe, f"_{kind.value}", printer, **kwargs)
             return self._apply_output_casts(pe, wls, code, **kwargs)
 
@@ -1619,6 +1622,44 @@ class VhdlPrinter(Printer):
                         code, 3, f'{expressions[predicate]} when b"{selection}",'
                     )
             common.write(code, 3, "'-' when others;")
+
+    def print_TwoInputBoolean_boolean(
+        self, pe: "ProcessingElement", **kwargs
+    ) -> tuple[WLS, CODE]:
+        """Emit only the functions assigned to this PE, using its local codes."""
+        declarations, code = io.StringIO(), io.StringIO()
+        common.signal_declaration(declarations, "res_overflow_0", "std_logic")
+
+        def expression(mode):
+            expressions = {
+                TwoInputBooleanMode.FALSE: "'0'",
+                TwoInputBooleanMode.TRUE: "'1'",
+                TwoInputBooleanMode.A: "op_0",
+                TwoInputBooleanMode.B: "op_1",
+                TwoInputBooleanMode.NOT: "not op_0",
+                TwoInputBooleanMode.NOT_B: "not op_1",
+                TwoInputBooleanMode.AND_NOT: "op_0 and not op_1",
+                TwoInputBooleanMode.NOT_AND: "not op_0 and op_1",
+                TwoInputBooleanMode.OR_NOT: "op_0 or not op_1",
+                TwoInputBooleanMode.NOT_OR: "not op_0 or op_1",
+            }
+            return expressions.get(mode, f"op_0 {mode.value} op_1")
+
+        control = pe.control_table.get("mode")
+        if control is None:
+            gate = expression(pe.processes[0].operation.mode)
+            common.write(code, 1, f"res_overflow_0 <= {gate};")
+        else:
+            modes = {
+                control.values[p.start_time]: p.operation.mode for p in pe.processes
+            }
+            common.write(code, 1, "with mode select")
+            common.write(code, 2, "res_overflow_0 <=")
+            for index, mode in sorted(modes.items()):
+                bits = bin_str(index, control.bits)
+                common.write(code, 3, f'{expression(mode)} when b"{bits}",')
+            common.write(code, 3, "'-' when others;")
+        return [], (declarations.getvalue(), code.getvalue())
 
     def print_Select_integer(
         self, pe: "ProcessingElement", **kwargs

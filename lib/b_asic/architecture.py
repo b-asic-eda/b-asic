@@ -620,9 +620,19 @@ class ProcessingElement(Resource):
 
     @property
     def control_table(self) -> dict[str, ControlTable]:
+        from b_asic.boolean_operations import TwoInputBoolean  # noqa: PLC0415
         from b_asic.core_operations import ConstantGivensRotation  # noqa: PLC0415
         from b_asic.special_operations import MemoryRead, MemoryWrite  # noqa: PLC0415
 
+        if self.operation_type is TwoInputBoolean:
+            # Encode only the functions actually scheduled on this PE.
+            modes = sorted({p.operation.mode for p in self.processes})
+            if len(modes) == 1:
+                return {}
+            codes = {mode: i for i, mode in enumerate(modes)}
+            values = {p.start_time: codes[p.operation.mode] for p in self.processes}
+            bits = (len(modes) - 1).bit_length()
+            return {"mode": ControlTable("mode", (bits, 0), values, False)}
         if issubclass(self.operation_type, (MemoryRead, MemoryWrite)):
             # Addresses are external interface controls; memory names are metadata.
             return {}

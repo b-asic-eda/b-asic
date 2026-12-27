@@ -4,6 +4,20 @@ from functools import partial
 
 import pytest
 
+from b_asic.boolean_operations import (
+    And,
+    AndNot,
+    Nand,
+    Nor,
+    Not,
+    NotAnd,
+    NotOr,
+    Or,
+    OrNot,
+    TwoInputBoolean,
+    Xnor,
+    Xor,
+)
 from b_asic.code_printer import ReciprocalGenerator, VhdlPrinter
 from b_asic.comparison_operations import (
     Comparison,
@@ -268,6 +282,37 @@ def test_comparison_operator(tmp_path, assert_golden, name, factory, format_name
         ops = [factory(a, b)]
     pe = make_pe(ops, start_times=range(len(ops)))
     check_pe(tmp_path, assert_golden, f"operators/{name}/{format_name}", printer, pe)
+
+
+@pytest.mark.parametrize(
+    "gate", [And, Or, Xor, Nand, Nor, Xnor, AndNot, NotAnd, OrNot, NotOr, Not]
+)
+def test_boolean_gate(tmp_path, assert_golden, gate):
+    printer = VhdlPrinter(dt=FIXED_FORMATS["q1_7"])
+    check_pe(
+        tmp_path,
+        assert_golden,
+        f"operators/{gate.type_name()}/boolean",
+        printer,
+        make_pe([gate()]),
+    )
+
+
+@pytest.mark.parametrize(
+    "modes", [("not",), ("or", "not"), ("xor", "and_not", "not", "xor")]
+)
+def test_two_input_boolean(tmp_path, assert_golden, modes):
+    printer = VhdlPrinter(dt=FIXED_FORMATS["q1_7"])
+    pe = make_pe(
+        [TwoInputBoolean(mode) for mode in modes], start_times=range(len(modes))
+    )
+    check_pe(
+        tmp_path,
+        assert_golden,
+        f"operators/two_input_boolean/{len(set(modes))}_modes",
+        printer,
+        pe,
+    )
 
 
 @pytest.mark.parametrize(

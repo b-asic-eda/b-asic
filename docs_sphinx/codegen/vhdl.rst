@@ -93,6 +93,7 @@ Operation                                  Fixed-point  Floating-point  Integer 
 Input, Output, Constant, DontCare, Select  Both         Both            Yes      Yes
 ConstantSelect, ConstantSemiSelect         Both         Both            Yes      Yes
 ConditionalSwap                            Both         Both            Yes      Yes
+Boolean gates, Not, TwoInputBoolean        No           No              No       Yes
 MemoryRead, MemoryWrite                    Both         Both            Yes      Yes
 Addition, Subtraction, AddSub              Both         Both (IP)       Yes      No
 Negation                                   Both         Both            Yes      No

@@ -41,6 +41,7 @@ from qtpy.QtWidgets import (
     QStatusBar,
 )
 
+import b_asic.boolean_operations
 import b_asic.core_operations
 import b_asic.fft_operations
 import b_asic.special_operations
@@ -828,7 +829,12 @@ class SFGMainWindow(QMainWindow):
             for comp in dir(namespace)
             if hasattr(getattr(namespace, comp), "type_name")
             and (
-                namespace not in (b_asic.wdf_operations, b_asic.fft_operations)
+                namespace
+                not in (
+                    b_asic.wdf_operations,
+                    b_asic.fft_operations,
+                    b_asic.boolean_operations,
+                )
                 or (
                     not comp.startswith("_")
                     and getattr(getattr(namespace, comp), "__module__", None)
@@ -1022,6 +1028,10 @@ class SFGMainWindow(QMainWindow):
         for namespace, operation_list in self._operation_palettes:
             operation_list.clear()
             self.add_operations_from_namespace(namespace, operation_list)
+            if namespace is b_asic.core_operations:
+                self.add_operations_from_namespace(
+                    b_asic.boolean_operations, operation_list
+                )
         self._logger.info("Finished refreshing operation list.")
 
     def _on_list_widget_item_clicked(self, item) -> None:

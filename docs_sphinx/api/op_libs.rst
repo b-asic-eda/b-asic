@@ -14,6 +14,7 @@ module, for example::
     core_operations.rst
     special_arithmetic_operations.rst
     comparison_operations.rst
+    boolean_operations.rst
     special_operations.rst
     utility_operations.rst
     wdf_operations.rst

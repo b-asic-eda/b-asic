@@ -390,6 +390,12 @@ struct arithmetic final {
 		auto const type = info.type;
 		auto const output = info.output_index;
 		auto evaluate = evaluator{};
+		if (type == operation_type::bool2) {
+			auto const table = nb::cast<unsigned>(op.attr("_boolean_truth_table"));
+			return [=](auto x) -> value {
+				return boolean_result(table, truth(x[0]), x.size() == 2 && truth(x[1]));
+			};
+		}
 		if (type == operation_type::select || type == operation_type::cswap || type == operation_type::cselect ||
 			type == operation_type::csemiselect) {
 			// Only the data path determines how the selected value is represented.

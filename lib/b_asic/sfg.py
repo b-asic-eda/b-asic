@@ -4556,8 +4556,8 @@ class SFG(AbstractOperation):
         real AddSub operations (including their power-of-two scaling), Comparison
         predicates, selectors (including ConditionalSwap), ReplaceZero,
         ReplaceZeroWithIndicator, SafeReciprocal and SafeReciprocalWithIndicator.
-        Selector conditions must come from
-        Comparison operations or subclasses. Exposed predicate values use 0/1
+        Selector conditions must come from comparisons or Boolean gates.
+        Exposed predicate values use 0/1
         real indicators. Conditional stateful graphs and those using reciprocal
         square roots emit a noncomputable step.
         Composite operations without a Lean hook are expanded via ``to_sfg()``;
@@ -4577,6 +4577,7 @@ class SFG(AbstractOperation):
         >>> SFG(x, Output(x + 1)).to_lean()
         'fun (x0 : Real) =>\n  let v0 : Real := (1 : Real)\n  let v1 : Real := (x0 + v0)\n  v1'
         """
+        from b_asic.boolean_operations import _BooleanOperation  # noqa: PLC0415
         from b_asic.comparison_operations import (  # noqa: PLC0415
             Comparison,
             ReplaceZero,
@@ -4616,7 +4617,9 @@ class SFG(AbstractOperation):
                 break
         delays = sorted(graph.find_by_type(Delay), key=lambda op: op.graph_id)
         predicates = {
-            op.output(0) for op in graph.operations if isinstance(op, Comparison)
+            op.output(0)
+            for op in graph.operations
+            if isinstance(op, (Comparison, _BooleanOperation))
         }
         noncomputable_step = bool(predicates) or any(
             isinstance(
@@ -4647,8 +4650,10 @@ class SFG(AbstractOperation):
             value = expression(port.connected_source)
             if predicate:
                 if port.connected_source not in predicates:
+                    if isinstance(port.operation, _BooleanOperation):
+                        return f"({value} ≠ (0 : Real))"
                     raise NotImplementedError(
-                        "Lean Select conditions must come from a Comparison operation."
+                        "Lean Select conditions must come from a Comparison or Boolean operation."
                     )
                 return value
             if port.connected_source in predicates:
@@ -4662,13 +4667,22 @@ class SFG(AbstractOperation):
                 raise ValueError("Lean export does not support combinational cycles.")
             visiting.add(port)
             op = port.operation
-            inputs = [
-                source(input_port, predicate=isinstance(op, _Selector) and index == 0)
-                for index, input_port in enumerate(op.inputs)
-            ]
+            if isinstance(op, _BooleanOperation):
+                required = op.inputs_required_for_output(port.index)
+                inputs = [
+                    source(p, predicate=True) if p.index in required else "False"
+                    for p in op.inputs
+                ]
+            else:
+                inputs = [
+                    source(
+                        input_port, predicate=isinstance(op, _Selector) and index == 0
+                    )
+                    for index, input_port in enumerate(op.inputs)
+                ]
             result = op._lean(inputs, port.index)
             name = f"v{len(bindings)}"
-            result_type = "Prop" if isinstance(op, Comparison) else "Real"
+            result_type = "Prop" if port in predicates else "Real"
             bindings.append(f"  let {name} : {result_type} := {result}")
             values[port] = name
             visiting.remove(port)
