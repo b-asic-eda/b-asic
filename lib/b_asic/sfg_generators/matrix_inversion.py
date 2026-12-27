@@ -72,6 +72,7 @@ from b_asic.sfg_generators.matrix_decomposition import (
     _partial_pivot,
     _pivot_reciprocal,
     _qr_addsub,
+    _qr_apply_right,
     _qr_factorization,
     _qr_mac,
     _qr_reciprocal,
@@ -1971,43 +1972,6 @@ def _qr_upper_inverse(R, arithmetic, pivot_inverses):
             for k in range(i + 1, j + 1):
                 value = _qr_mac(arithmetic, value, R[i][k], result[k][j])
             result[i][j] = _qr_mac(arithmetic, None, result[i][i], value, False)
-    return result
-
-
-def _qr_apply_right(matrix, transformations, arithmetic, method):
-    """Apply :math:`Q^H` from the right without forming :math:`Q`."""
-    result = [row.copy() for row in matrix]
-    for transformation in reversed(transformations):
-        if method == "householder":
-            k, vector, beta = transformation
-            for row in result:
-                projection = None
-                for offset, value in enumerate(vector):
-                    projection = _qr_mac(arithmetic, projection, row[k + offset], value)
-                scale = _qr_mac(arithmetic, None, beta, projection)
-                for offset, value in enumerate(vector):
-                    row[k + offset] = _qr_mac(
-                        arithmetic,
-                        row[k + offset],
-                        scale,
-                        arithmetic.conjugate(value),
-                        False,
-                    )
-        elif method == "fast_givens":
-            k, i, *coefficients = transformation
-            for row in result:
-                row[k], row[i] = _fast_rotate(
-                    arithmetic, row[k], row[i], *coefficients, right=True
-                )
-        else:
-            k, i, cosine, sine = transformation
-            # Reversing the pair on both sides transposes the rotation
-            # when the cosine is conjugated, without negating the sine.
-            conjugate_cosine = arithmetic.conjugate(cosine)
-            for row in result:
-                row[i], row[k] = _qr_rotate(
-                    arithmetic, row[i], row[k], conjugate_cosine, sine
-                )
     return result
 
 

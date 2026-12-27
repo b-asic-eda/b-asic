@@ -5,8 +5,9 @@ Matrix decompositions
 .. currentmodule:: b_asic.sfg_generators
 
 Choose a factorization based on the input matrix and the factors you
-need. LU and QR accept general square matrices, while Cholesky and LDLT exploit
-symmetry or Hermitian structure. For singular values or eigenvalues,
+need. QR accepts rectangular and square matrices. LU accepts general square
+matrices, while Cholesky and LDLT exploit symmetry or Hermitian structure.
+For singular values or eigenvalues,
 see :ref:`svd-evd-methods` for the available methods and their assumptions.
 
 .. list-table::
@@ -19,8 +20,8 @@ see :ref:`svd-evd-methods` for the available methods and their assumptions.
      - Factor a general square matrix as :math:`PA=LU` with partial pivoting.
        Return both triangular factors and the final row permutation.
    * - :func:`qr_decomposition`
-     - Factor a square matrix into an orthogonal or unitary factor and an
-       upper triangular factor, optionally with a column permutation.
+     - Factor a general matrix into a matrix with orthonormal columns and
+       an upper trapezoidal factor, optionally with a column permutation.
    * - :func:`cholesky_decomposition`
      - Factor a positive-definite matrix as :math:`A = LL^H`.
    * - :func:`ldlt_decomposition`
@@ -62,8 +63,34 @@ API reference
 QR methods and column pivoting
 ==============================
 
-:func:`qr_decomposition` and :func:`qr_matrix_inverse` accept the same
-factorization options. The default is Householder unless ``pe="givens"``
+Pass the row and column counts to ``qr_decomposition(M, N)``, or one
+dimension for a square matrix. With :math:`K=\min(M,N)`, the decomposition
+modes are:
+
+.. list-table::
+   :header-rows: 1
+
+   * - ``mode``
+     - Q
+     - R
+   * - ``"reduced"`` (default)
+     - :math:`M\times K`
+     - :math:`K\times N`
+   * - ``"complete"``
+     - :math:`M\times M`
+     - :math:`M\times N`
+   * - ``"r"``
+     - Not formed
+     - :math:`K\times N`
+
+For tall inputs, reduced QR applies the stored transformations in reverse
+from the right to the first :math:`K` rows of the identity to form
+:math:`Q^H`. This avoids building the remaining columns of Q. For wide
+and square matrices, reduced and complete QR have the same shapes.
+
+:func:`qr_matrix_inverse` still requires a square matrix and uses ``mode``
+to select the inverse recovery algorithm. Both generators support the
+following methods. Householder is the default unless ``pe="givens"``
 selects sequential Givens.
 
 .. list-table::
@@ -90,7 +117,9 @@ Only ``"givens"`` and ``"tree_givens"`` support the dedicated ``pe="givens"``
 rotation. Fast Givens trades normalization for comparisons, swaps and
 row-scale updates. Its name does not imply a shorter scheduled latency.
 
-With ``pivoting="none"`` (default), the outputs are Q and packed R.
+Outputs are Q in row-major order (unless omitted), then packed R. All
+modes emit the same :math:`KN-K(K-1)/2` entries of R, in row order at
+positions :math:`i\le j`. Zero rows in complete QR are implicit.
 With ``pivoting="index"`` or ``"tournament"`` the graph appends a vector
 of zero-based column indices. Both choose the largest remaining column
 norm below and including the current diagonal. Ties favor the first
@@ -100,13 +129,16 @@ nonparticipating columns. For example::
     import numpy as np
     from b_asic.sfg_generators import qr_decomposition
 
-    A = np.array([[1., 4., 0.], [0., 1., 0.], [0., 0., 3.]])
-    graph = qr_decomposition(3, method="tree_givens", pivoting="index")
+    A = np.array([[1., 4.], [0., 1.], [2., 0.]])
+    m, n = A.shape
+    k = min(m, n)
+    graph = qr_decomposition(m, n, method="tree_givens", pivoting="index")
     values = np.asarray(graph.evaluate_outputs(A.ravel()))
-    Q = values[:9].reshape(3, 3)
-    R = np.zeros_like(A)
-    R[np.triu_indices(3)] = values[9:15]
-    p = values[15:].astype(int)
+    Q = values[:m*k].reshape(m, k)
+    R = np.zeros((k, n))
+    R[np.triu_indices(k, m=n)] = values[m*k:-n]
+    p = values[-n:].astype(int)
+    np.testing.assert_allclose(Q.T @ Q, np.eye(k), atol=1e-12)
     np.testing.assert_allclose(A[:, p], Q @ R, atol=1e-12)
 
 The permutation has one real signal per index even for split complex
