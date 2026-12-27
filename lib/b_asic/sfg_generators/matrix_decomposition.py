@@ -361,8 +361,15 @@ class _PivotRoute:
     decisions: list[tuple[int, int, SignalSourceProvider]]
     won: dict[int, SignalSourceProvider] | None
 
-    def apply(self, rows, a, *, reverse=False):
-        """Route rows or transposed columns without repeating comparisons."""
+    def apply(
+        self,
+        rows,
+        a,
+        *,
+        reverse=False,
+        keep: Literal["all", "winner", "others"] = "all",
+    ):
+        """Route rows, optionally keeping just the winner or the remaining rows."""
 
         def select_row(condition, yes, no):
             return [
@@ -371,20 +378,27 @@ class _PivotRoute:
             ]
 
         routed = rows.copy()
-        if self.won is not None:
-            # Exchanging just the winner and row zero is self-inverse.
-            for i, j, swap in self.decisions:
-                routed[i] = select_row(swap, routed[j], routed[i])
+        if keep == "winner" or self.won is not None:
+            # Only the winner needs the forward tree. With index routing
+            # all other rows just choose between their input and row zero.
+            if keep != "others":
+                for i, j, swap in self.decisions:
+                    routed[i] = select_row(swap, routed[j], routed[i])
+            if keep == "winner":
+                return routed[:1]
             for i in range(1, len(rows)):
                 routed[i] = select_row(self.won[i], rows[0], rows[i])
         else:
             for i, j, swap in reversed(self.decisions) if reverse else self.decisions:
+                if keep == "others" and swap is self.decisions[-1][2]:
+                    routed[j] = select_row(swap, routed[i], routed[j])
+                    continue
                 pairs = [
                     _swap_scalar(swap, x, y, a)
                     for x, y in zip(routed[i], routed[j], strict=True)
                 ]
                 routed[i], routed[j] = map(list, zip(*pairs, strict=True))
-        return routed
+        return routed[1:] if keep == "others" else routed
 
 
 def _partial_pivot(rows, pivoting, a, column=0):
@@ -493,7 +507,16 @@ def qr_decomposition(
     *,
     mode: Literal["reduced", "complete", "r"] = "reduced",
     method: Literal[
-        "householder", "givens", "tree_givens", "fast_givens", "cholesky", "cholesky2"
+        "householder",
+        "givens",
+        "tree_givens",
+        "fast_givens",
+        "cholesky",
+        "cholesky2",
+        "cgs",
+        "cgs2",
+        "mgs",
+        "mgs2",
     ]
     | None = None,
     pivoting: Literal["none", "index", "tournament"] = "none",
@@ -520,8 +543,8 @@ def qr_decomposition(
     Parameters
     ----------
     M : int
-        Positive number of rows. Only the Cholesky methods require full
-        column rank.
+        Positive number of rows. Householder and Givens support rank-deficient
+        inputs.
     N : int, optional
         Positive number of columns. One dimension alone specifies a square
         matrix. The previous ``qr_decomposition(N, name)`` form is also accepted.
@@ -530,9 +553,9 @@ def qr_decomposition(
     mode : {"reduced", "complete", "r"}, default: "reduced"
         Reduced QR returns :math:`M\times K` Q and :math:`K\times N` R.
         Complete QR returns :math:`M\times M` Q and :math:`M\times N` R.
-        ``"r"`` skips forming Q. All three modes use identical packed R
-        layouts, omitting structural zeros below the diagonal.
-    method : {"householder", "givens", "tree_givens", "fast_givens", "cholesky", "cholesky2"}, optional
+        ``"r"`` omits Q outputs, computing only the basis vectors needed
+        for R. All three modes omit structural zeros below the diagonal.
+    method : {"householder", "givens", "tree_givens", "fast_givens", "cholesky", "cholesky2", "cgs", "cgs2", "mgs", "mgs2"}, optional
         Default to Householder reflections unless ``pe="givens"`` is selected.
         ``"givens"`` eliminates entries sequentially against the pivot row.
         ``"tree_givens"`` rotates disjoint pairs in a balanced reduction.
@@ -545,6 +568,13 @@ def qr_decomposition(
         Both require :math:`M\ge N`, full column rank, no pivoting and a
         positive-definite computed Gram matrix. Tall inputs support only
         ``"reduced"`` and ``"r"``. Use Householder for ill-conditioned inputs.
+
+        Classical Gram-Schmidt (``"cgs"``) projects the original column onto
+        each basis vector. Modified Gram-Schmidt (``"mgs"``) projects the
+        updated residual instead. ``"cgs2"`` and ``"mgs2"`` repeat the pass
+        before normalization and add the corrections to R. The first
+        :math:`K` columns after any pivoting must be independent. Complete
+        tall QR extends Q with orthogonalized coordinate vectors.
     pivoting : {"none", "index", "tournament"}, default: "none"
         With pivoting, select the largest trailing column norm at each
         step, preferring the first current column on ties. ``"index"``
@@ -2668,12 +2698,19 @@ def _validate_decomposition_arguments(N, pe, *, allow_givens=False):
 
 
 _CHOLESKY_QR_METHODS = {"cholesky": "Cholesky", "cholesky2": "Two-pass Cholesky"}
+_GRAM_SCHMIDT_METHODS = {
+    "cgs": "Classical Gram-Schmidt",
+    "cgs2": "Two-pass classical Gram-Schmidt",
+    "mgs": "Modified Gram-Schmidt",
+    "mgs2": "Two-pass modified Gram-Schmidt",
+}
 _QR_METHODS = {
     "householder": "Householder",
     "givens": "Givens",
     "tree_givens": "Tree Givens",
     "fast_givens": "Fast Givens",
     **_CHOLESKY_QR_METHODS,
+    **_GRAM_SCHMIDT_METHODS,
 }
 
 
@@ -2942,17 +2979,18 @@ def _fast_scale(values, a):
     )
 
 
+def _qr_column_norm(a, column):
+    """Reduce magnitudes in a balanced tree, including single-row pivots."""
+    if len(column) == 1:
+        return _magnitude(column[0], a)
+    return _balanced_reduce([_real_or_magnitude(x, a) for x in column], Hypot)
+
+
 def _qr_column_pivot(R, k, a, pivoting, scales, *, keep_norm):
     """Choose a trailing norm, but exchange whole columns including earlier rows."""
     columns = list(zip(*(row[k:] for row in R), strict=True))
-    if len(R) == k + 1 and scales is None:
-        # A wide matrix has a final pivot with only one residual row.
-        scores = [_magnitude(col[k], a) for col in columns]
-    elif scales is None:
-        scores = [
-            _balanced_reduce([_real_or_magnitude(x, a) for x in col[k:]], Hypot)
-            for col in columns
-        ]
+    if scales is None:
+        scores = [_qr_column_norm(a, col[k:]) for col in columns]
     else:
         # Fast Givens stores rows with squared lengths d_i. Score the
         # corresponding normalized columns without normalizing the rows.
@@ -3058,6 +3096,136 @@ def _qr_apply_right(matrix, transformations, arithmetic, method):
     return result
 
 
+def _gram_schmidt_projection(a, q, qh, source, residual, *, update=True):
+    """Project source onto q and subtract that component from the residual."""
+    coefficient = None
+    for left, right in zip(qh, source, strict=True):
+        coefficient = _qr_mac(a, coefficient, left, right)
+    if update:
+        residual = [
+            _qr_mac(a, x, qi, coefficient, False)
+            for x, qi in zip(residual, q, strict=True)
+        ]
+    return coefficient, residual
+
+
+def _complete_gram_schmidt(a, basis, adjoint, modified, twice):
+    """Extend a thin basis using the least represented coordinate at each step."""
+    m = len(basis[0])
+    # ||(I - QQ^H)e_i||^2 = 1 - ||Q[i,:]||^2. Select the longest
+    # projection without forming an M x M projector or trying zero columns.
+    energies = [_qr_squared_norm(a, row) for row in zip(*basis, strict=True)]
+    while len(basis) < m:
+        route, _ = _pivot_tree([-a.real_signal(x) for x in energies], "tournament")
+        indices = [Constant(i) for i in range(m)]
+        for i, j, swap in route.decisions:
+            indices[i] = _select_data(swap, indices[j], indices[i])
+        column = [
+            a.from_components(ConstantSelect(condition=Equal(indices[0], Constant(i))))
+            for i in range(m)
+        ]
+        for _ in range(2 if twice else 1):
+            source = column
+            for q, qh in zip(basis, adjoint, strict=True):
+                _, column = _gram_schmidt_projection(
+                    a, q, qh, column if modified else source, column
+                )
+        inv = a.from_components(
+            SafeReciprocal(_qr_column_norm(a, column), real_valued=True)
+        )
+        q = [_qr_mac(a, None, x, inv) for x in column]
+        basis.append(q)
+        adjoint.append([a.conjugate(x, lazy=True) for x in q])
+        if len(basis) < m:
+            energies = [
+                _qr_addsub(a, energy, _qr_squared_norm(a, [x]))
+                for energy, x in zip(energies, q, strict=True)
+            ]
+
+
+def _gram_schmidt_qr(matrix, a, method, *, form_q, reduced, for_inverse, pivoting):
+    """Build Q by columns, sharing each normalized column across trailing updates."""
+    m, n = len(matrix), len(matrix[0])
+    k = min(m, n)
+    modified = method in ("mgs", "mgs2")
+    twice = method in ("cgs2", "mgs2")
+    original = list(zip(*matrix, strict=True))
+    residuals = original.copy()
+    # Keep R by columns so all previously computed entries follow a pivot.
+    coefficients = [[] for _ in range(n)]
+    basis, adjoint, inverses, routes = [], [], [], []
+    for j in range(n):
+        norm = None
+        if pivoting != "none" and j < k and j + 1 < n:
+            scores = [_qr_column_norm(a, col) for col in residuals[j:]]
+            route, norm = _pivot_tree(scores, pivoting, keep_score=not twice or j == 0)
+            routes.append(route)
+            # At the last wide CGS pivot only the winning residual is
+            # normalized. Remaining projections read original columns.
+            if j and j + 1 == k and method == "cgs":
+                residuals[j] = route.apply(residuals[j:], a, keep="winner")[0]
+            else:
+                residuals[j:] = route.apply(residuals[j:], a)
+            if j:
+                coefficients[j:] = route.apply(coefficients[j:], a)
+            if not modified:
+                # CGS needs the original columns for future dot products, but
+                # never again needs the original of the selected column.
+                original[j + 1 :] = (
+                    route.apply(original[j:], a, keep="others") if j else residuals[1:]
+                )
+
+        column = residuals[j]
+        if twice and j:
+            # Reorthogonalize against the entire existing basis, not twice
+            # against each vector in succession. R records both projections.
+            source = column
+            for i, (q, qh) in enumerate(zip(basis, adjoint, strict=True)):
+                correction, column = _gram_schmidt_projection(
+                    a,
+                    q,
+                    qh,
+                    column if modified else source,
+                    column,
+                    update=j < k or (modified and i + 1 < k),
+                )
+                coefficients[j][i] = _qr_addsub(a, coefficients[j][i], correction)
+        if j >= k:
+            continue
+        if norm is None:
+            norm = _qr_column_norm(a, column)
+        coefficients[j].append(a.from_components(norm))
+        if not form_q and j + 1 == n:
+            break
+        reciprocal = Reciprocal if for_inverse else SafeReciprocal
+        inv = a.from_components(reciprocal(norm, real_valued=True))
+        if for_inverse:
+            inverses.append(inv)
+        q = [_qr_mac(a, None, x, inv) for x in column]
+        _materialize_split(a, [q])
+        qh = [a.conjugate(x, lazy=True) for x in q]
+        basis.append(q)
+        adjoint.append(qh)
+        for t in range(j + 1, n):
+            # CGS projections read the same input independently. MGS feeds
+            # each updated residual into the next projection.
+            need_residual = modified or t < k or pivoting != "none"
+            coefficient, residuals[t] = _gram_schmidt_projection(
+                a,
+                q,
+                qh,
+                residuals[t] if modified else original[t],
+                residuals[t],
+                update=twice or (j + 1 < k and need_residual),
+            )
+            coefficients[t].append(coefficient)
+
+    if form_q and not reduced and m > n:
+        _complete_gram_schmidt(a, basis, adjoint, modified, twice)
+    R = [[None if i > j else coefficients[j][i] for j in range(n)] for i in range(k)]
+    return R, adjoint if form_q else None, [], inverses, routes
+
+
 def _qr_factorization(
     matrix,
     arithmetic,
@@ -3069,6 +3237,16 @@ def _qr_factorization(
     pivoting="none",
 ):
     """Return R, optional Q^H, implicit updates, reciprocal pivots and column routes."""
+    if method in _GRAM_SCHMIDT_METHODS:
+        return _gram_schmidt_qr(
+            matrix,
+            arithmetic,
+            method,
+            form_q=form_q,
+            reduced=reduced,
+            for_inverse=for_inverse,
+            pivoting=pivoting,
+        )
     if method in _CHOLESKY_QR_METHODS:
         return _cholesky_qr(
             matrix, arithmetic, method, form_q=form_q, for_inverse=for_inverse

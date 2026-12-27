@@ -1,4 +1,4 @@
-"""QR column permutations, rotation variants and Cholesky QR."""
+"""QR column permutations, rotation variants, Cholesky QR and Gram-Schmidt."""
 
 import numpy as np
 import pytest
@@ -17,10 +17,14 @@ from b_asic.sfg_generators import (
     schur_matrix_inverse,
 )
 from b_asic.sfg_generators.matrix_decomposition import _givens_pairs
-from b_asic.special_arithmetic_operations import SafeReciprocalWithIndicator
+from b_asic.special_arithmetic_operations import (
+    SafeReciprocal,
+    SafeReciprocalWithIndicator,
+)
 
 _METHODS = ("householder", "givens", "tree_givens", "fast_givens")
 _CHOLESKY_METHODS = ("cholesky", "cholesky2")
+_GS_METHODS = ("cgs", "cgs2", "mgs", "mgs2")
 
 
 def _pack(values, data_type):
@@ -143,7 +147,7 @@ def test_cholesky_qr_options_and_schur_leaf(method):
     )
 
 
-@pytest.mark.parametrize("method", _METHODS)
+@pytest.mark.parametrize("method", _METHODS + _GS_METHODS)
 @pytest.mark.parametrize(("m", "n"), [(5, 3), (3, 5), (4, 1), (1, 4), (3, 3)])
 @pytest.mark.parametrize(
     ("data_type", "pivoting", "pe"),
@@ -186,7 +190,15 @@ def test_rectangular_qr_modes(method, m, n, data_type, pivoting, pe):
     sample = rng.normal(size=(m, n))
     if data_type != "real":
         sample = sample + 1j * rng.normal(size=(m, n))
-    for matrix in [sample, np.zeros_like(sample), np.ones_like(sample)]:
+    if method in _GS_METHODS:
+        # Complete QR must not assume a particular coordinate is independent.
+        samples = [sample, np.eye(m, n), np.eye(m, n)[::-1]]
+        for graph in (reduced, complete, r_only):
+            assert all(port.signals for op in graph.operations for port in op.outputs)
+        assert len(r_only.find_by_type(SafeReciprocal)) == min(m, n - 1)
+    else:
+        samples = [sample, np.zeros_like(sample), np.ones_like(sample)]
+    for matrix in samples:
         _factors(reduced, matrix, data_type, pivoting)
         _factors(complete, matrix, data_type, pivoting, complete=True)
         inputs = _pack(matrix, data_type)
@@ -199,7 +211,7 @@ def test_rectangular_qr_modes(method, m, n, data_type, pivoting, pe):
         )
 
 
-@pytest.mark.parametrize("method", _METHODS)
+@pytest.mark.parametrize("method", _METHODS + _GS_METHODS)
 @pytest.mark.parametrize("pivoting", ["index", "tournament"])
 def test_wide_qr_last_pivot_uses_magnitude(method, pivoting):
     graph = qr_decomposition(2, 4, method=method, pivoting=pivoting)
@@ -234,7 +246,7 @@ def test_qr_dimensions_and_legacy_name():
         qr_decomposition(2, 3, mode="unknown")
 
 
-@pytest.mark.parametrize("method", _METHODS)
+@pytest.mark.parametrize("method", _METHODS + _GS_METHODS)
 @pytest.mark.parametrize("pivoting", ["index", "tournament"])
 @pytest.mark.parametrize("data_type", ["real", "complex", "split"])
 def test_column_pivots(method, pivoting, data_type):
@@ -262,7 +274,48 @@ def test_column_pivots(method, pivoting, data_type):
     matrix[:, 0] = [1.0, 4.0, 0.0, 0.0, 0.0]
     p = _factors(graph, matrix, data_type, pivoting)
     np.testing.assert_array_equal(p, [1, 3, 2, 4, 0])
-    _factors(graph, np.zeros_like(matrix), data_type, pivoting)
+    if method not in _GS_METHODS:
+        _factors(graph, np.zeros_like(matrix), data_type, pivoting)
+
+
+def test_gram_schmidt_reorthogonalization():
+    # Nearly parallel columns expose the difference between projecting the
+    # original column (CGS) and projecting the updated residual (MGS).
+    matrix = np.vstack((np.ones(4), 1e-6 * np.eye(4)))
+    errors = {}
+    for method in _GS_METHODS:
+        graph = qr_decomposition(5, 4, method=method)
+        values = np.asarray(graph.evaluate_outputs(matrix.ravel()))
+        q = values[:20].reshape(5, 4)
+        r = np.zeros((4, 4))
+        r[np.triu_indices(4)] = values[20:]
+        np.testing.assert_allclose(q @ r, matrix, atol=1e-14)
+        errors[method] = np.linalg.norm(q.T @ q - np.eye(4))
+    assert errors["cgs"] > errors["mgs"] > 1e-13
+    assert max(errors["cgs2"], errors["mgs2"]) < 1e-13
+
+
+@pytest.mark.parametrize("method", _GS_METHODS)
+def test_gram_schmidt_scaling_and_options(method):
+    graph = qr_decomposition(3, 2, method=method)
+    for scale in (1e-200, 1e200):
+        matrix = np.array([[3.0, 1.0], [4.0, 2.0], [0.0, 1.0]]) * scale
+        values = np.asarray(graph.evaluate_outputs(matrix.ravel()))
+        q = values[:6].reshape(3, 2)
+        r = np.zeros((2, 2))
+        r[np.triu_indices(2)] = values[6:]
+        np.testing.assert_allclose(q @ (r / scale), matrix / scale, atol=1e-12)
+        np.testing.assert_allclose(q.T @ q, np.eye(2), atol=1e-12)
+    assert np.isfinite(graph.evaluate_outputs(np.zeros(6))).all()
+    with pytest.raises(ValueError, match="pe must be"):
+        qr_decomposition(3, method=method, pe="givens")
+    for mode in ("implicitq", "implicitq_eqs"):
+        with pytest.raises(ValueError, match="mode"):
+            qr_matrix_inverse(3, method=method, mode=mode)
+        with pytest.raises(ValueError, match="mode"):
+            schur_matrix_inverse(
+                4, leaf_method="qr", leaf_options={"method": method, "mode": mode}
+            )
 
 
 @pytest.mark.parametrize(
@@ -285,6 +338,12 @@ def test_column_pivots(method, pivoting, data_type):
     + [
         (method, "none", "mads", mode)
         for method in _CHOLESKY_METHODS
+        for mode in ("eqs", "mult")
+    ]
+    + [
+        (method, pivoting, "mads", mode)
+        for method in _GS_METHODS
+        for pivoting in ("none", "index", "tournament")
         for mode in ("eqs", "mult")
     ],
 )
@@ -311,6 +370,9 @@ def test_qr_variant_inverse(method, pivoting, pe, mode, structure, data_type, pr
         mem=True,
     )
     graph.validate_signal_types()
+    if method in _GS_METHODS:
+        assert len(graph.find_by_type(Reciprocal)) == n
+        assert not graph.find_by_type(SafeReciprocal)
     if method in _CHOLESKY_METHODS:
         assert not graph.find_by_type(Reciprocal)
         assert len(graph.find_by_type(ReciprocalSquareRoot)) == n * (
@@ -378,13 +440,17 @@ def test_unpivoted_givens_singular_pairs_and_scaling(method):
         )
 
 
-@pytest.mark.parametrize("method", _METHODS)
+@pytest.mark.parametrize("method", _METHODS + _GS_METHODS)
 def test_pivoted_qr_leaf_and_scalar(method):
     graph = schur_matrix_inverse(
         4,
         structure="general",
         leaf_method="qr",
-        leaf_options={"method": method, "pivoting": "index", "mode": "implicitq"},
+        leaf_options={
+            "method": method,
+            "pivoting": "index",
+            "mode": "eqs" if method in _GS_METHODS else "implicitq",
+        },
     )
     matrix = np.arange(16.0).reshape(4, 4) + np.diag([1.0, 8.0, 2.0, 9.0])
     np.testing.assert_allclose(

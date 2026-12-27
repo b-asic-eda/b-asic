@@ -62,6 +62,7 @@ from b_asic.sfg_generators._matrix_arithmetic import _MatrixArithmetic
 from b_asic.sfg_generators._validation import _positive_int, _validate_choice
 from b_asic.sfg_generators.matrix_decomposition import (
     _CHOLESKY_QR_METHODS,
+    _GRAM_SCHMIDT_METHODS,
     _QR_METHODS,
     _cholesky_decomposition,
     _fast_rotate,
@@ -1728,8 +1729,10 @@ def vandermonde_matrix_inverse(
 
 
 def _validate_qr_inverse_mode(method, mode):
-    if method in _CHOLESKY_QR_METHODS and mode not in ("eqs", "mult"):
-        raise ValueError('Cholesky QR requires mode="eqs" or "mult"')
+    if mode in ("eqs", "mult"):
+        return
+    if method in _CHOLESKY_QR_METHODS or method in _GRAM_SCHMIDT_METHODS:
+        raise ValueError(f'{_QR_METHODS[method]} QR requires mode="eqs" or "mult"')
 
 
 def qr_matrix_inverse(
@@ -1739,7 +1742,16 @@ def qr_matrix_inverse(
     structure: Literal["general", "symmetric", "hermitian"] = "hermitian",
     mode: Literal["eqs", "mult", "implicitq", "implicitq_eqs"] = "eqs",
     method: Literal[
-        "householder", "givens", "tree_givens", "fast_givens", "cholesky", "cholesky2"
+        "householder",
+        "givens",
+        "tree_givens",
+        "fast_givens",
+        "cholesky",
+        "cholesky2",
+        "cgs",
+        "cgs2",
+        "mgs",
+        "mgs2",
     ]
     | None = None,
     pivoting: Literal["none", "index", "tournament"] = "none",
@@ -1781,7 +1793,7 @@ def qr_matrix_inverse(
         Unrolling all columns can give the same arithmetic as ``"eqs"``.
         With packed output, implicit updates can still require
         upper-triangular intermediate entries.
-    method : {"householder", "givens", "tree_givens", "fast_givens", "cholesky", "cholesky2"}, optional
+    method : {"householder", "givens", "tree_givens", "fast_givens", "cholesky", "cholesky2", "cgs", "cgs2", "mgs", "mgs2"}, optional
         Default to Householder reflections unless ``pe="givens"`` is selected.
         Sequential and tree Givens reuse the reciprocal of each final
         rotation norm. Fast Givens uses modified rotations; the diagonal
@@ -1789,6 +1801,9 @@ def qr_matrix_inverse(
         ``"cholesky"`` and ``"cholesky2"`` use one or two Cholesky QR passes
         and reuse the reciprocal diagonals. They require ``"eqs"`` or
         ``"mult"``, no pivoting and a positive-definite computed Gram matrix.
+        Gram-Schmidt (``"cgs"``, ``"cgs2"``, ``"mgs"``, ``"mgs2"``) also
+        requires ``"eqs"`` or ``"mult"`` but supports column pivoting.
+        The two-pass variants reorthogonalize before normalization.
     pivoting : {"none", "index", "tournament"}, default: "none"
         Optional largest-norm column pivoting as in :func:`qr_decomposition`.
         Both pivoted modes restore the inverse row order before packing.
