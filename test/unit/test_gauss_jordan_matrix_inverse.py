@@ -14,7 +14,7 @@ from b_asic.comparison_operations import (
 )
 from b_asic.sfg_generators import gauss_jordan_matrix_inverse
 from b_asic.sfg_generators._matrix_arithmetic import _MatrixArithmetic
-from b_asic.sfg_generators.matrix_inversion import _gauss_jordan_pivot
+from b_asic.sfg_generators.matrix_decomposition import _partial_pivot
 from b_asic.signal_type import SignalType
 from b_asic.special_arithmetic_operations import (
     SafeReciprocal,
@@ -98,7 +98,7 @@ def test_pivot_routing_and_ties(pivoting, expected):
     # Inspect the row permutation itself: the final inverse would hide it.
     a = _MatrixArithmetic("real", "four", None)
     rows = [[a.input(i, 0, False), a.constant(i)] for i in range(5)]
-    routed, _ = _gauss_jordan_pivot(rows, pivoting, a)
+    routed, _, _ = _partial_pivot(rows, pivoting, a)
     graph = a.graph(
         [
             a.output(i, j, x, False)
@@ -117,7 +117,7 @@ def test_pivot_routing_and_ties(pivoting, expected):
 def test_index_pivot_reuses_final_comparison_for_unpaired_row(n):
     a = _MatrixArithmetic("real", "four", None)
     rows = [[a.input(i, 0, False)] for i in range(n)]
-    routed, _ = _gauss_jordan_pivot(rows, "index", a)
+    routed, _, _ = _partial_pivot(rows, "index", a)
     pivot, last = routed[0][0], routed[-1][0]
     control = pivot.input(0).connected_source
     assert isinstance(control.operation, GreaterThan)
@@ -144,7 +144,7 @@ def test_index_pivot_reuses_final_comparison_for_unpaired_row(n):
 def test_index_pivot_routes_only_the_winner(n):
     a = _MatrixArithmetic("real", "four", None)
     rows = [[a.input(i, 0, False)] for i in range(n)]
-    routed, _ = _gauss_jordan_pivot(rows, "index", a)
+    routed, _, _ = _partial_pivot(rows, "index", a)
     graph = a.graph(
         [a.output(i, 0, row[0], False) for i, row in enumerate(routed)], "Pivot"
     )

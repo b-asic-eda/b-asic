@@ -6,7 +6,8 @@ Dense matrix inversion
 
 These generators compute the inverse of a dense square matrix. Most
 use the packed lower triangle of a symmetric or Hermitian matrix. For a
-general matrix, use :func:`gauss_jordan_matrix_inverse` or Schur-complement
+general matrix, use :func:`lu_matrix_inverse`,
+:func:`gauss_jordan_matrix_inverse` or Schur-complement
 inversion with ``structure="general"``.
 For matrices with a known diagonal or block pattern, see
 :doc:`structured_matrix_inversion`.
@@ -17,6 +18,9 @@ For matrices with a known diagonal or block pattern, see
 
    * - Generator
      - Description
+   * - :func:`lu_matrix_inverse`
+     - Invert a general matrix using pivoted LU, triangular inversion and
+       a right solve. Uses full row-major input and output.
    * - :func:`gauss_jordan_matrix_inverse`
      - Invert a general matrix with tournament or index-based partial
        pivoting, or without pivoting. Uses full row-major input and output.
@@ -43,6 +47,8 @@ For matrices with a known diagonal or block pattern, see
 API reference
 =============
 
+.. autofunction:: lu_matrix_inverse
+
 .. autofunction:: gauss_jordan_matrix_inverse
 
 .. autofunction:: qr_matrix_inverse
@@ -63,8 +69,15 @@ API reference
 
 .. autoclass:: Leaf
 
-Gauss-Jordan pivoting
-=====================
+LU and Gauss-Jordan pivoting
+============================
+
+:func:`lu_decomposition` and :func:`lu_matrix_inverse` use the same
+row-routing choices as :func:`gauss_jordan_matrix_inverse`. For
+:math:`PA=LU`, the LU inverse graph reuses the pivot reciprocals to
+invert :math:`U`, solves :math:`YL=U^{-1}` and returns :math:`YP`.
+The permutation is applied by replaying the row exchanges in reverse
+order on the columns, without another search or a matrix product.
 
 All three modes use a fixed graph. Pivot choices change the values passed
 by multiplexers, not the memory addresses or the number of stages.
@@ -95,13 +108,15 @@ are known identity entries, the graph uses
 
 For example, this matrix needs a row swap in the first stage::
 
-    from b_asic.sfg_generators import gauss_jordan_matrix_inverse
+    from b_asic.sfg_generators import gauss_jordan_matrix_inverse, lu_matrix_inverse
 
-    graph = gauss_jordan_matrix_inverse(2, pivoting="index", singular_output=True)
-    *inverse, failed = graph.evaluate_outputs([0, 1, 1, 0])
-    assert inverse == [0, 1, 1, 0] and failed == 0
+    for generator in (lu_matrix_inverse, gauss_jordan_matrix_inverse):
+        graph = generator(2, pivoting="index", singular_output=True)
+        *inverse, failed = graph.evaluate_outputs([0, 1, 1, 0])
+        assert inverse == [0, 1, 1, 0] and failed == 0
 
-By default, each pivot uses a single-output ``SafeReciprocal``.
+In both inverse graphs, each pivot uses a single-output ``SafeReciprocal``
+by default.
 With ``singular_output=True``, ``SafeReciprocalWithIndicator`` also flags
 zero pivots. Discard the matrix if the final flag is 1.
 The flag reports an exactly zero computed pivot, not a condition estimate.

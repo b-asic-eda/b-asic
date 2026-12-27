@@ -4,7 +4,7 @@ Signal flow graph generators for matrix decompositions.
 Cholesky, LDLT, tridiagonalization and dense eigenvalue decomposition read
 the packed lower triangle of a real symmetric (:math:`A^T=A`) or complex
 Hermitian (:math:`A^H=A`) matrix. The superscript :math:`H` denotes the
-conjugate transpose. QR and SVD accept general matrices in row-major order.
+conjugate transpose. LU, QR and SVD accept general matrices in row-major order.
 
 Indices start at zero. Entry :math:`(i,j)` has address :math:`p=i(i+1)/2+j`
 in the packed lower triangle (:math:`i\ge j`) or :math:`p=iN+j` in a full
@@ -17,10 +17,12 @@ import math
 from dataclasses import dataclass
 from typing import Literal
 
-from b_asic.boolean_operations import And
+from b_asic.boolean_operations import And, AndNot, Or
 from b_asic.comparison_operations import (
     ConditionalSwap,
+    ConstantSelect,
     ConstantSemiSelect,
+    Equal,
     GreaterThan,
     GreaterThanOrEqual,
     Select,
@@ -39,6 +41,7 @@ from b_asic.core_operations import (
     Reciprocal,
     SquareRoot,
 )
+from b_asic.port import SignalSourceProvider
 from b_asic.sfg import SFG
 from b_asic.sfg_generators._matrix_arithmetic import _MatrixArithmetic
 from b_asic.sfg_generators._validation import (
@@ -228,6 +231,249 @@ def ldlt_decomposition(
     return arithmetic.graph(outputs, "LDLT decomposition" if name is None else name)
 
 
+def lu_decomposition(
+    N: int,
+    name: str | None = None,
+    *,
+    pivoting: Literal["tournament", "index", "none"] = "tournament",
+    singular_output: bool = False,
+    pe: Literal["addsub", "mads"] | None = None,
+    mem: bool = False,
+    data_type: Literal["real", "complex", "split"] = "real",
+    multiplication_method: Literal["four", "three", "threealt"] = "four",
+) -> SFG:
+    r"""
+    Factor a general square matrix as :math:`PA=LU` with partial pivoting.
+
+    The permutation vector ``p`` gives the original row indices in their
+    final order: ``A[p, :] = L @ U``. The diagonal of L is one. Each pivot
+    moves whole rows, including multipliers computed in previous columns.
+
+    Parameters
+    ----------
+    N : int
+        Positive matrix dimension.
+    name : str, optional
+        Graph name. Defaults to ``"LU decomposition"``.
+    pivoting : {"tournament", "index", "none"}, default: "tournament"
+        Choose the largest magnitude in each active column, preferring
+        the first current row on ties. Tournament routing may reorder
+        other rows; index routing swaps only the winner and pivot row.
+        Without pivoting, nonzero pivots are required.
+    singular_output : bool, default: False
+        Append a real ``singular`` flag for any exactly zero computed
+        pivot. Reciprocals are guarded. Discard factors on breakdown.
+    pe : {"addsub", "mads", None}, optional
+        Use AddSub, multiply-add/subtract, or separate arithmetic operations.
+    mem : bool, default: False
+        Use named memories ``"A"``, ``"L"``, ``"U"``, ``"p"`` and optionally
+        ``"singular"``, each starting at address zero.
+    data_type : {"real", "complex", "split"}, default: "real"
+        Split arithmetic interleaves real and imaginary components of A,
+        L and U, including diagonals. Permutation and flag remain real.
+    multiplication_method : {"four", "three", "threealt"}, default: "four"
+        Complex product implementation for split arithmetic.
+
+    Returns
+    -------
+    :class:`~b_asic.sfg.SFG`
+        Full row-major input A. Outputs are the packed lower triangle of L
+        and upper triangle of U in row order, both including the diagonal,
+        followed by N zero-based row indices and the optional flag.
+    """
+    _validate_pivot_arguments(N, pe, pivoting, singular_output)
+    a = _MatrixArithmetic(data_type, multiplication_method, pe)
+    matrix = _general_matrix_input(N, a, mem, memory_name="A")
+    lu, _, routes, singular = _lu_factorization(
+        matrix, a, pivoting, singular_output, for_inverse=False
+    )
+    outputs = [
+        a.output(
+            i,
+            j,
+            a.constant(1) if i == j else lu[i][j],
+            mem,
+            name=f"L[{i},{j}]",
+            memory_name="L",
+        )
+        for i in range(N)
+        for j in range(i + 1)
+    ]
+    outputs.extend(
+        a.output(
+            i,
+            j,
+            lu[i][j],
+            mem,
+            name=f"U[{i},{j}]",
+            memory_name="U",
+            address=i * (2 * N - i + 1) // 2 + j - i,
+            real_valued=False,
+        )
+        for i in range(N)
+        for j in range(i, N)
+    )
+    real = _MatrixArithmetic("real", multiplication_method, pe)
+    permutation = [[real.constant(i)] for i in range(N)]
+    for k, route in enumerate(routes):
+        permutation[k:] = route.apply(permutation[k:], real)
+    outputs.extend(
+        real.output(i, 0, row[0], mem, name=f"p[{i}]", memory_name="p", address=i)
+        for i, row in enumerate(permutation)
+    )
+    if singular_output:
+        outputs.append(
+            real.output(0, 0, singular, mem, name="singular", memory_name="singular")
+        )
+    return a.graph(outputs, "LU decomposition" if name is None else name)
+
+
+def _validate_pivot_arguments(N, pe, pivoting, singular_output):
+    _validate_decomposition_arguments(N, pe)
+    _validate_choice(pivoting, "pivoting", ("tournament", "index", "none"))
+    if not isinstance(singular_output, bool):
+        raise TypeError("singular_output must be a bool")
+
+
+def _general_matrix_input(N, a, mem, *, memory_name=""):
+    """Read a full matrix without assuming real diagonal entries."""
+    return [
+        [
+            a.input(
+                i, j, mem, address=i * N + j, memory_name=memory_name, real_valued=False
+            )
+            for j in range(N)
+        ]
+        for i in range(N)
+    ]
+
+
+@dataclass
+class _PivotRoute:
+    """Comparison tree and optional one-hot controls for a winner-only swap."""
+
+    decisions: list[tuple[int, int, SignalSourceProvider]]
+    won: dict[int, SignalSourceProvider] | None
+
+    def apply(self, rows, a, *, reverse=False):
+        """Route rows or transposed columns without repeating comparisons."""
+
+        def select_row(condition, yes, no):
+            return [
+                x if x is y else _select_scalar(condition, x, y, a)
+                for x, y in zip(yes, no, strict=True)
+            ]
+
+        routed = rows.copy()
+        if self.won is not None:
+            # Exchanging just the winner and row zero is self-inverse.
+            for i, j, swap in self.decisions:
+                routed[i] = select_row(swap, routed[j], routed[i])
+            for i in range(1, len(rows)):
+                routed[i] = select_row(self.won[i], rows[0], rows[i])
+        else:
+            for i, j, swap in reversed(self.decisions) if reverse else self.decisions:
+                pairs = [
+                    _swap_scalar(swap, x, y, a)
+                    for x, y in zip(routed[i], routed[j], strict=True)
+                ]
+                routed[i], routed[j] = map(list, zip(*pairs, strict=True))
+        return routed
+
+
+def _partial_pivot(rows, pivoting, a, column=0):
+    """Route active rows and retain the controls for permutation recovery."""
+    n = len(rows)
+    if n == 1 or pivoting == "none":
+        pivot = rows[0][column]
+        divisor = pivot if a.data_type == "real" else _magnitude(pivot, a)
+        return rows, divisor, _PivotRoute([], None)
+
+    scores = [_magnitude(row[column], a) for row in rows]
+    decisions = []
+    # Each subtree keeps its winner in the leftmost slot. Unpaired rows
+    # advance without padding. A strict comparison preserves ties on the left.
+    stride = 1
+    while stride < n:
+        for i in range(0, n - stride, 2 * stride):
+            j = i + stride
+            swap = GreaterThan(scores[j], scores[i])
+            decisions.append((i, j, swap))
+            if 2 * stride < n or a.data_type != "real":
+                scores[i] = Select(swap, scores[j], scores[i])
+        stride *= 2
+
+    won = None
+    if pivoting == "index":
+        # Walk the tree backwards to enable only the winning leaf. Track
+        # the leftmost subtree's loss; row zero needs no enable.
+        _, j, final_swap = decisions[-1]
+        won = {j: final_swap}
+        left_lost = final_swap
+        for i, j, swap in reversed(decisions[:-1]):
+            if i == 0:
+                won[j] = AndNot(swap, left_lost)
+                if j > 1:
+                    left_lost = Or(left_lost, swap)
+            else:
+                won[j] = And(won[i], swap)
+                won[i] = AndNot(won[i], swap)
+    route = _PivotRoute(decisions, won)
+    routed = route.apply(rows, a)
+    return routed, routed[0][column] if a.data_type == "real" else scores[0], route
+
+
+def _pivot_reciprocal(pivot, divisor, a, singular_output, singular):
+    """Guard a signed real pivot or a complex pivot with known magnitude."""
+    if singular_output:
+        reciprocal, failed = SafeReciprocalWithIndicator(
+            divisor, real_valued=True
+        ).outputs
+        singular = failed if singular is None else Max(singular, failed)
+    else:
+        reciprocal = SafeReciprocal(divisor, real_valued=True)
+    inv = a.from_components(reciprocal)
+    if a.data_type != "real":
+        # Scale twice rather than squaring the magnitude, which may overflow.
+        phase = _qr_mac(a, None, a.conjugate(pivot), inv)
+        inv = _qr_mac(a, None, phase, inv)
+    return inv, singular
+
+
+def _lu_factorization(matrix, a, pivoting, singular_output, *, for_inverse):
+    """Store multipliers below U and route them with the active rows."""
+    n = len(matrix)
+    lu = [row.copy() for row in matrix]
+    routes = []
+    reciprocals = []
+    singular = None
+    for k in range(n - 1):
+        lu[k:], divisor, route = _partial_pivot(lu[k:], pivoting, a, k)
+        routes.append(route)
+        inv, singular = _pivot_reciprocal(
+            lu[k][k], divisor, a, singular_output, singular
+        )
+        reciprocals.append(inv)
+        for i in range(k + 1, n):
+            lu[i][k] = _qr_mac(a, None, lu[i][k], inv)
+            for j in range(k + 1, n):
+                lu[i][j] = _qr_mac(a, lu[i][j], lu[i][k], lu[k][j], False)
+
+    # The final pivot has no rows below it. Only inversion needs its reciprocal.
+    if for_inverse or singular_output:
+        pivot = lu[-1][-1]
+        divisor = pivot if a.data_type == "real" else _magnitude(pivot, a)
+        if for_inverse:
+            inv, singular = _pivot_reciprocal(
+                pivot, divisor, a, singular_output, singular
+            )
+            reciprocals.append(inv)
+        else:
+            failed = ConstantSelect(condition=Equal(divisor, Constant(0)))
+            singular = failed if singular is None else Max(singular, failed)
+    return lu, reciprocals, routes, singular
+
+
 def qr_decomposition(
     N: int,
     name: str | None = None,
@@ -295,15 +541,7 @@ def qr_decomposition(
     """
     method = _validate_qr_arguments(N, method, pe)
     arithmetic = _MatrixArithmetic(data_type, multiplication_method, pe)
-    matrix = [
-        [
-            arithmetic.input(
-                i, j, mem, address=i * N + j, memory_name="A", real_valued=False
-            )
-            for j in range(N)
-        ]
-        for i in range(N)
-    ]
+    matrix = _general_matrix_input(N, arithmetic, mem, memory_name="A")
     R, QH = _qr_decomposition(matrix, arithmetic, method)
     entries = [
         ("Q", i, j, i * N + j, arithmetic.conjugate(QH[j][i]))

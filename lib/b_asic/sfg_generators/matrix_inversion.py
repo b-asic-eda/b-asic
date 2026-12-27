@@ -8,7 +8,7 @@ denote transpose and conjugate transpose, respectively.
 With ``data_type="complex"`` or ``data_type="split"``, the dense factorization
 generators invert Hermitian input matrices by default. Their default
 ``data_type="real"`` uses symmetric matrices.
-:func:`gauss_jordan_matrix_inverse` uses general matrices with optional
+:func:`gauss_jordan_matrix_inverse` and :func:`lu_matrix_inverse` use general matrices with optional
 partial pivoting. :func:`schur_matrix_inverse` additionally supports general
 and complex symmetric matrices through its ``structure`` argument.
 Cholesky algorithms require positive definite input matrices.
@@ -32,7 +32,7 @@ The upper triangle follows from :math:`A^T=A` for symmetric matrices or
 :math:`A^H=A` for Hermitian matrices. Split graphs store the real and imaginary
 parts at :math:`2p` and :math:`2p+1`, respectively, occupying :math:`N(N+1)`
 real locations. Dense block and tile algorithms use this same external
-layout regardless of their internal partitioning. Gauss-Jordan and Schur
+layout regardless of their internal partitioning. LU, Gauss-Jordan and Schur
 inversion with ``structure="general"`` use full row-major interfaces.
 
 The specialized structured generators have compact interfaces. Toeplitz
@@ -56,31 +56,103 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
-from b_asic.boolean_operations import And, AndNot, Or
-from b_asic.comparison_operations import GreaterThan, Select
-from b_asic.core_operations import Max
 from b_asic.sfg import SFG
 from b_asic.sfg_generators._matrix_arithmetic import _MatrixArithmetic
 from b_asic.sfg_generators._validation import _positive_int, _validate_choice
 from b_asic.sfg_generators.matrix_decomposition import (
     _cholesky_decomposition,
+    _general_matrix_input,
     _ldlt_decomposition,
+    _lu_factorization,
     _magnitude,
+    _partial_pivot,
+    _pivot_reciprocal,
     _qr_addsub,
     _qr_factorization,
     _qr_mac,
     _qr_reciprocal,
     _qr_rotate,
-    _select_scalar,
-    _swap_scalar,
     _validate_decomposition_arguments,
+    _validate_pivot_arguments,
     _validate_qr_arguments,
 )
-from b_asic.special_arithmetic_operations import (
-    SafeReciprocal,
-    SafeReciprocalWithIndicator,
-)
 from b_asic.special_operations import MemoryWrite, Output
+
+
+def lu_matrix_inverse(
+    N: int,
+    name: str | None = None,
+    *,
+    pivoting: Literal["tournament", "index", "none"] = "tournament",
+    singular_output: bool = False,
+    pe: Literal["addsub", "mads"] | None = None,
+    mem: bool = False,
+    data_type: Literal["real", "complex", "split"] = "real",
+    multiplication_method: Literal["four", "three", "threealt"] = "four",
+) -> SFG:
+    r"""
+    Invert a general square matrix by LU factorization with partial pivoting.
+
+    Factor :math:`PA=LU`, invert the upper triangle using the pivot
+    reciprocals, then solve :math:`YL=U^{-1}` from right to left. Replay
+    the row exchanges in reverse as column exchanges to obtain
+    :math:`A^{-1}=YP` without forming a permutation matrix.
+
+    Parameters
+    ----------
+    N : int
+        Positive matrix dimension.
+    name : str, optional
+        Graph name. Defaults to ``"LU matrix-inversion"``.
+    pivoting : {"tournament", "index", "none"}, default: "tournament"
+        Use the largest magnitude in each active column, breaking ties by
+        first current row. Tournament routing may reorder nonwinning rows;
+        index routing swaps only the winner with the pivot. Without pivoting
+        all leading principal submatrices must be nonsingular.
+    singular_output : bool, default: False
+        Append a real ``singular`` flag for any exactly zero computed pivot.
+        Pivots are guarded in all modes. Discard the result on breakdown.
+        This flag is not a condition estimate.
+    pe : {"addsub", "mads", None}, optional
+        Use AddSub, multiply-add/subtract, or separate arithmetic operations.
+    mem : bool, default: False
+        Use consecutive addresses from zero in the default unnamed memory.
+        The optional status follows the last inverse entry.
+    data_type : {"real", "complex", "split"}, default: "real"
+        Use real, native complex or interleaved real and imaginary signals.
+        Complex diagonal entries are allowed.
+    multiplication_method : {"four", "three", "threealt"}, default: "four"
+        Complex product implementation for split arithmetic.
+
+    Returns
+    -------
+    :class:`~b_asic.sfg.SFG`
+        Full row-major ``A[i,j]`` inputs and ``res[i,j]`` outputs, with
+        :math:`N^2` signals each or :math:`2N^2` in split mode, plus the
+        optional single status output.
+    """
+    _validate_pivot_arguments(N, pe, pivoting, singular_output)
+    a = _MatrixArithmetic(data_type, multiplication_method, pe)
+    matrix = _general_matrix_input(N, a, mem)
+    lu, reciprocals, routes, singular = _lu_factorization(
+        matrix, a, pivoting, singular_output, for_inverse=True
+    )
+    inverse = _qr_upper_inverse(lu, a, reciprocals)
+    # L has unit diagonal. Start below U^-1 with an implicit zero.
+    for row_index, row in enumerate(inverse):
+        for j in range(N - 2, -1, -1):
+            value = row[j] if j >= row_index else None
+            for k in range(N - 1, j, -1):
+                value = _qr_mac(a, value, row[k], lu[k][j], False)
+            row[j] = value
+
+    columns = list(zip(*inverse, strict=True))
+    for k in reversed(range(len(routes))):
+        columns[k:] = routes[k].apply(columns[k:], a, reverse=True)
+    rows = list(zip(*columns, strict=True))
+    return _general_inverse_graph(
+        rows, a, mem, singular, "LU matrix-inversion" if name is None else name
+    )
 
 
 def gauss_jordan_matrix_inverse(
@@ -138,34 +210,20 @@ def gauss_jordan_matrix_inverse(
         :math:`N^2` signals each, or :math:`2N^2` in split mode, plus
         the optional single status output.
     """
-    _validate_decomposition_arguments(N, pe)
-    _validate_choice(pivoting, "pivoting", ("tournament", "index", "none"))
-    if not isinstance(singular_output, bool):
-        raise TypeError("singular_output must be a bool")
+    _validate_pivot_arguments(N, pe, pivoting, singular_output)
     a = _MatrixArithmetic(data_type, multiplication_method, pe)
     zero, one = a.constant(0), a.constant(1)
-    rows = [
-        [a.input(i, j, mem, address=i * N + j, real_valued=False) for j in range(N)]
-        + [one if i == j else zero for j in range(N)]
-        for i in range(N)
-    ]
+    rows = _general_matrix_input(N, a, mem)
+    for i, row in enumerate(rows):
+        row.extend(one if i == j else zero for j in range(N))
     singular = None
     for k in range(N):
         # Completed columns are known identity columns. Drop them, so the
         # current pivot column is always at offset zero in every row.
-        rows[k:], divisor = _gauss_jordan_pivot(rows[k:], pivoting, a)
-        if singular_output:
-            reciprocal, failed = SafeReciprocalWithIndicator(
-                divisor, real_valued=True
-            ).outputs
-            singular = failed if singular is None else Max(singular, failed)
-        else:
-            reciprocal = SafeReciprocal(divisor, real_valued=True)
-        inv = a.from_components(reciprocal)
-        if data_type != "real":
-            # Scale twice rather than squaring the magnitude, which may overflow.
-            phase = _qr_mac(a, None, a.conjugate(rows[k][0]), inv)
-            inv = _qr_mac(a, None, phase, inv)
+        rows[k:], divisor, _ = _partial_pivot(rows[k:], pivoting, a)
+        inv, singular = _pivot_reciprocal(
+            rows[k][0], divisor, a, singular_output, singular
+        )
 
         # Skip the identity entries that are still known at graph construction.
         pivot = []
@@ -184,13 +242,25 @@ def gauss_jordan_matrix_inverse(
                     for value, entry in zip(row[1:], pivot, strict=True)
                 ]
 
+    return _general_inverse_graph(
+        rows,
+        a,
+        mem,
+        singular,
+        "Gauss-Jordan matrix-inversion" if name is None else name,
+    )
+
+
+def _general_inverse_graph(rows, a, mem, singular, name):
+    """Emit full row-major outputs followed by an optional real flag."""
+    N = len(rows)
     outputs = [
         a.output(i, j, value, mem, address=i * N + j, real_valued=False)
         for i, row in enumerate(rows)
         for j, value in enumerate(row)
     ]
-    if singular_output:
-        address = N * N * (2 if data_type == "split" else 1)
+    if singular is not None:
+        address = N * N * (2 if a.data_type == "split" else 1)
         flag = (
             MemoryWrite(
                 address=address, in0=singular, name="singular", real_valued=True
@@ -199,65 +269,7 @@ def gauss_jordan_matrix_inverse(
             else Output(singular, name="singular", real_valued=True)
         )
         outputs.append((flag,))
-    return a.graph(outputs, "Gauss-Jordan matrix-inversion" if name is None else name)
-
-
-def _gauss_jordan_pivot(rows, pivoting, a):
-    """Route active rows and return the signed real pivot or complex magnitude."""
-    n = len(rows)
-    if n == 1 or pivoting == "none":
-        pivot = rows[0][0]
-        return rows, pivot if a.data_type == "real" else _magnitude(pivot, a)
-
-    def select_row(condition, yes, no):
-        return [
-            x if x is y else _select_scalar(condition, x, y, a)
-            for x, y in zip(yes, no, strict=True)
-        ]
-
-    winners = rows.copy()
-    scores = [_magnitude(row[0], a) for row in rows]
-    decisions = []
-    # Each subtree keeps its winner in the leftmost slot. Unpaired rows
-    # advance without padding. A strict comparison preserves ties on the left.
-    stride = 1
-    while stride < n:
-        for i in range(0, n - stride, 2 * stride):
-            j = i + stride
-            swap = GreaterThan(scores[j], scores[i])
-            left, right = winners[i], winners[j]
-            if pivoting == "index":
-                winners[i] = select_row(swap, right, left)
-                decisions.append((i, j, swap))
-            else:
-                pairs = [
-                    _swap_scalar(swap, x, y, a)
-                    for x, y in zip(left, right, strict=True)
-                ]
-                winners[i], winners[j] = map(list, zip(*pairs, strict=True))
-            # Only complex normalization needs the final winning magnitude.
-            if 2 * stride < n or a.data_type != "real":
-                scores[i] = Select(swap, scores[j], scores[i])
-        stride *= 2
-
-    if pivoting == "index":
-        # Walk the tree backwards to enable only the winning leaf. The final
-        # comparison directly enables the right subtree. Track the leftmost
-        # subtree's *loss* to avoid an inverter; row 0 needs no enable.
-        _, j, final_swap = decisions.pop()
-        won = {j: final_swap}
-        left_lost = final_swap
-        for i, j, swap in reversed(decisions):
-            if i == 0:
-                won[j] = AndNot(swap, left_lost)
-                if j > 1:
-                    left_lost = Or(left_lost, swap)
-            else:
-                won[j] = And(won[i], swap)
-                won[i] = AndNot(won[i], swap)
-        for i in range(1, n):
-            winners[i] = select_row(won[i], rows[0], rows[i])
-    return winners, winners[0][0] if a.data_type == "real" else scores[0]
+    return a.graph(outputs, name)
 
 
 def toeplitz_matrix_inverse(
