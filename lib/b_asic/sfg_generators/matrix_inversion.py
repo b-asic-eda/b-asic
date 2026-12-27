@@ -70,13 +70,18 @@ from b_asic.sfg_generators.matrix_decomposition import (
     _qr_mac,
     _qr_reciprocal,
     _qr_rotate,
+    _select_data,
     _select_scalar,
+    _swap_scalar,
     _validate_decomposition_arguments,
     _validate_qr_arguments,
 )
-from b_asic.special_arithmetic_operations import SafeReciprocal
+from b_asic.signal_type import SignalType
+from b_asic.special_arithmetic_operations import (
+    SafeReciprocal,
+    SafeReciprocalWithIndicator,
+)
 from b_asic.special_operations import MemoryWrite, Output
-from b_asic.utility_operations import Sink
 
 
 def gauss_jordan_matrix_inverse(
@@ -150,11 +155,13 @@ def gauss_jordan_matrix_inverse(
         # Completed columns are known identity columns. Drop them, so the
         # current pivot column is always at offset zero in every row.
         rows[k:], divisor = _gauss_jordan_pivot(rows[k:], pivoting, a)
-        reciprocal, failed = SafeReciprocal(divisor, real_valued=True).outputs
         if singular_output:
+            reciprocal, failed = SafeReciprocalWithIndicator(
+                divisor, real_valued=True
+            ).outputs
             singular = failed if singular is None else Max(singular, failed)
         else:
-            Sink(failed)
+            reciprocal = SafeReciprocal(divisor, real_valued=True)
         inv = a.from_components(reciprocal)
         if data_type != "real":
             # Scale twice rather than squaring the magnitude, which may overflow.
@@ -211,7 +218,11 @@ def _gauss_jordan_pivot(rows, pivoting, a):
 
     winners = rows.copy()
     scores = [_magnitude(row[0], a) for row in rows]
-    labels = [Constant(i) for i in range(n)] if pivoting == "index" else []
+    labels = (
+        [Constant(i, signal_type=SignalType.INTEGER) for i in range(n)]
+        if pivoting == "index"
+        else []
+    )
     indices = labels.copy()
     # Each subtree keeps its winner in the leftmost slot. Unpaired rows
     # advance without padding. A strict comparison preserves ties on the left.
@@ -221,11 +232,15 @@ def _gauss_jordan_pivot(rows, pivoting, a):
             j = i + stride
             swap = GreaterThan(scores[j], scores[i])
             left, right = winners[i], winners[j]
-            winners[i] = select_row(swap, right, left)
             if pivoting == "index":
-                indices[i] = Select(swap, indices[j], indices[i])
+                winners[i] = select_row(swap, right, left)
+                indices[i] = _select_data(swap, indices[j], indices[i])
             else:
-                winners[j] = select_row(swap, left, right)
+                pairs = [
+                    _swap_scalar(swap, x, y, a)
+                    for x, y in zip(left, right, strict=True)
+                ]
+                winners[i], winners[j] = map(list, zip(*pairs, strict=True))
             # Only complex normalization needs the final winning magnitude.
             if 2 * stride < n or a.data_type != "real":
                 scores[i] = Select(swap, scores[j], scores[i])
@@ -1705,7 +1720,7 @@ def qr_matrix_inverse(
     must be nonsingular but need not be positive definite.
     Column norms use :class:`~b_asic.core_operations.Hypot` to
     avoid overflow and underflow from squaring the entries.
-    Givens rotations use :class:`~b_asic.special_arithmetic_operations.SafeReciprocal`
+    Givens rotations use :class:`~b_asic.special_arithmetic_operations.SafeReciprocalWithIndicator`
     to guard intermediate zero norms. The final rotation in each
     column uses the nonzero diagonal pivot of :math:`R` and shares its reciprocal
     with the triangular solve or inversion.

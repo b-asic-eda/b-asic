@@ -390,6 +390,39 @@ struct arithmetic final {
 		auto const type = info.type;
 		auto const output = info.output_index;
 		auto evaluate = evaluator{};
+		if (type == operation_type::select || type == operation_type::cswap || type == operation_type::cselect ||
+			type == operation_type::csemiselect) {
+			// Only the data path determines how the selected value is represented.
+			auto const integer = info.integer_output;
+			auto const boolean = info.boolean_output;
+			auto literal_value = [&](char const* name) -> value {
+				if (boolean)
+					return truth(from_python(op.attr(name), false));
+				return integer ? value{as_integer(op.attr(name))} : from_python(op.attr(name));
+			};
+			if (type == operation_type::cselect) {
+				auto const yes = literal_value("value0"), no = literal_value("value1");
+				return [=](auto x) {
+					return truth(x[0]) ? yes : no;
+				};
+			}
+			auto selected = [this, integer, boolean](value const& v) -> value {
+				if (boolean)
+					return truth(v);
+				return integer ? value{as_integer(to_python(v))} : cast_output(v);
+			};
+			if (type == operation_type::csemiselect) {
+				auto const constant = literal_value("value");
+				auto const on_true = nb::cast<bool>(op.attr("constant_on_true"));
+				return [=](auto x) {
+					return truth(x[0]) == on_true ? constant : selected(x[1]);
+				};
+			}
+			auto const first_on_true = type == operation_type::select || output == 1;
+			return [=](auto x) {
+				return selected(x[truth(x[0]) == first_on_true ? 1 : 2]);
+			};
+		}
 		if (info.integer_output || info.integer_operands) {
 			// Bind integer operations before selecting the algorithm's numeric format.
 			auto kernel = info.integer_output ? nb::module_::import_("b_asic.simulation").attr("_integer_kernel")(op) : nb::none();
@@ -399,11 +432,6 @@ struct arithmetic final {
 					return v;
 				};
 			}
-			if (type == operation_type::select)
-				return [this, integer = info.integer_output](auto x) -> value {
-					auto const& selected = truth(x[0]) ? x[1] : x[2];
-					return integer ? value{as_integer(to_python(selected))} : cast_output(selected);
-				};
 			if (info.integer_operands && nb::hasattr(op, "comparison_type")) {
 				auto symbol = nb::cast<std::string>(op.attr("comparison_type"));
 				int comparison;
@@ -552,10 +580,6 @@ struct arithmetic final {
 				if (truth(imag(x[0])) || truth(imag(x[1])))
 					throw nb::type_error("RealToComplex requires real inputs");
 				return join(x[0], x[1]);
-			};
-		else if (type == operation_type::select)
-			evaluate = [](auto x) {
-				return truth(x[0]) ? x[1] : x[2];
 			};
 		else if (type == operation_type::rshift || type == operation_type::lshift || type == operation_type::shift) {
 			auto const amount = nb::cast<int>(op.attr("value"));

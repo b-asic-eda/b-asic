@@ -14,6 +14,7 @@ import apytypes as apy
 import numpy as np
 from apytypes.typing import APyArray, APyScalar
 
+from b_asic.comparison_operations import _Selector
 from b_asic.core_operations import (
     Addition,
     AddSub,
@@ -188,6 +189,7 @@ def _bind_scalar_evaluation(
     keys: tuple[ResultKey, ...],
     data_type: DataType | None,
     integer: bool,
+    boolean: bool,
 ) -> _ScalarEvaluation | None:
     # Custom classes (including subclasses of built-ins) retain their evaluator.
     if (
@@ -200,6 +202,10 @@ def _bind_scalar_evaluation(
     ):
         return None
 
+    if boolean and isinstance(op, _Selector):
+        # A literal one must stay true even when the algorithm format cannot represent it.
+        select = _bind_inputs(op.evaluate, keys, None)
+        return lambda results: bool(select(results) != 0)
     if integer:
         kernel = _integer_kernel(op)
         if kernel is not None:
@@ -435,7 +441,7 @@ class Simulation:
                 for i, op in enumerate(graph.input_operations)
                 if resolved[op.output(0)] is SignalType.BOOLEAN
             ]
-            if SignalType.INTEGER in resolved.values()
+            if self._data_type is not None or SignalType.INTEGER in resolved.values()
             else []
         )
         integer_keys = set()
@@ -527,7 +533,13 @@ class Simulation:
                 )
                 integer = key in integer_keys
                 evaluate_scalar = (
-                    _bind_scalar_evaluation(op, input_keys, self._data_type, integer)
+                    _bind_scalar_evaluation(
+                        op,
+                        input_keys,
+                        self._data_type,
+                        integer,
+                        resolved[port] is SignalType.BOOLEAN,
+                    )
                     if dependencies == input_keys
                     else None
                 )

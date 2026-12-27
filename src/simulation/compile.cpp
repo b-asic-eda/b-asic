@@ -48,16 +48,20 @@ public:
 		ASIC_DEBUG_MSG("Compiling code...");
 		this->initialize_code(nb::cast<std::size_t>(sfg.attr("input_count")), nb::cast<std::size_t>(sfg.attr("output_count")));
 		auto const resolved = nb::cast<nb::dict>(sfg.attr("validate_signal_types")());
-		for (auto [port, kind] : resolved)
-			if (nb::cast<std::string>(kind) == "integer")
+		for (auto [port, kind] : resolved) {
+			auto const type = nb::cast<std::string>(kind);
+			if (type == "integer")
 				m_integer_ports.insert(port.ptr());
+			else if (type == "boolean")
+				m_boolean_ports.insert(port.ptr());
+		}
 		m_code.has_integers = !m_integer_ports.empty();
 		m_finite |= m_code.has_integers;
 		for (auto input : sfg.attr("input_operations")) {
 			auto kind = nb::cast<std::string>(resolved[input.attr("outputs")[nb::int_{0}]]);
-			m_code.input_kinds.push_back(kind == "integer"                            ? input_kind::integer :
-											 kind == "boolean" && m_code.has_integers ? input_kind::boolean :
-																						input_kind::algorithm);
+			m_code.input_kinds.push_back(kind == "integer"                 ? input_kind::integer :
+											 kind == "boolean" && m_finite ? input_kind::boolean :
+																			 input_kind::algorithm);
 		}
 		auto deferred_delays = delay_queue{};
 		this->add_outputs(sfg, deferred_delays);
@@ -73,6 +77,7 @@ private:
 		return m_integer_ports.count(port.ptr()) != 0;
 	}
 	std::unordered_set<PyObject*> m_integer_ports;
+	std::unordered_set<PyObject*> m_boolean_ports;
 	struct sfg_info final {
 		nb::handle sfg;
 		std::size_t prefix_length;
@@ -318,8 +323,14 @@ private:
 				bool integer_operands = false;
 				for (auto port : op.attr("inputs"))
 					integer_operands |= is_integer(port);
-				m_code.finite_operations.push_back(
-					{nb::borrow<nb::object>(op), input_count, output_index, type, m_code.integer_results[*result_index], integer_operands});
+				auto const boolean_output = m_boolean_ports.count(op.attr("outputs")[nb::int_{output_index}].ptr()) != 0;
+				m_code.finite_operations.push_back({nb::borrow<nb::object>(op),
+													input_count,
+													output_index,
+													type,
+													m_code.integer_results[*result_index],
+													integer_operands,
+													boolean_output});
 				this->add_operation_inputs(op, output_index, input_count, prefix, sfg_stack, deferred_delays);
 				this->add_instruction(instruction_type::finite, *result_index, std::ptrdiff_t{1} - static_cast<std::ptrdiff_t>(input_count))
 					.index = index;

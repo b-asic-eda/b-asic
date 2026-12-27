@@ -12,10 +12,13 @@ from numpy import abs as np_abs
 from numpy import complexfloating
 
 from b_asic.comparison_operations import (
+    ConstantSelect,
+    ConstantSemiSelect,
     Equal,
     GreaterThan,
     GreaterThanOrEqual,
     LessThan,
+    ReplaceZero,
     Select,
 )
 from b_asic.core_operations import (
@@ -58,11 +61,14 @@ __all__ = [
     "JacobiPivotParams",
     "ReplaceZeroWithIndicator",
     "SafeReciprocal",
+    "SafeReciprocalWithIndicator",
 ]
 
 
 class _ZeroGuard(_RealValuedOperation):
-    """Common interface for a guarded result and a numeric zero indicator."""
+    """Common interface for a guarded result and an optional zero indicator."""
+
+    _has_indicator = True
 
     def __init__(
         self,
@@ -75,7 +81,7 @@ class _ZeroGuard(_RealValuedOperation):
     ) -> None:
         super().__init__(
             input_count=1,
-            output_count=2,
+            output_count=2 if self._has_indicator else 1,
             name=name,
             input_sources=[in0],
             latency=latency,
@@ -130,9 +136,8 @@ class ReplaceZeroWithIndicator(_ZeroGuard):
     def evaluate(self, x, data_type=None):
         if isinstance(x, SignalSourceProvider):
             x = self._rewrite_input(x)
-            zero, one = Constant(0), Constant(1)
-            is_zero = Equal(x, zero)
-            return Select(is_zero, one, x), Select(is_zero, one, zero)
+            is_zero = Equal(x, Constant(0))
+            return ConstantSemiSelect(1, is_zero, x), ConstantSelect(1, 0, is_zero)
         if self.real_valued:
             x = x.real
         return (1, 1) if x == 0 else (x, 0)
@@ -151,6 +156,37 @@ class ReplaceZeroWithIndicator(_ZeroGuard):
 
 class SafeReciprocal(_ZeroGuard):
     r"""
+    Return one at zero and :math:`1/x` otherwise.
+
+    With ``real_valued=True``, use only the real part of the input.
+    Expansion replaces zero with one before taking the reciprocal.
+    Use :class:`SafeReciprocalWithIndicator` when the zero flag is needed.
+    """
+
+    _has_indicator = False
+
+    @classmethod
+    def type_name(cls) -> TypeName:
+        return TypeName("saferec")
+
+    @classmethod
+    def _from_Reciprocal(cls, op: Reciprocal) -> "SFG":
+        """Change division by zero from infinity to one."""
+        return _simplified_sfg(
+            op, lambda inputs: cls(inputs[0], name=op.name, real_valued=op.real_valued)
+        )
+
+    def evaluate(self, x, data_type=None):
+        if isinstance(x, SignalSourceProvider):
+            safe = ReplaceZero(1, x, real_valued=self.real_valued)
+            return Reciprocal(safe, real_valued=self.real_valued)
+        if self.real_valued:
+            x = x.real
+        return 1 if x == 0 else 1 / x
+
+
+class SafeReciprocalWithIndicator(_ZeroGuard):
+    r"""
     Return a guarded reciprocal and a numeric zero indicator.
 
     In port order the outputs are :math:`(1, 1)` at zero and
@@ -158,9 +194,8 @@ class SafeReciprocal(_ZeroGuard):
     :class:`~b_asic.core_operations.Reciprocal` to the first output of
     :class:`ReplaceZeroWithIndicator`, so even a zero input never divides by zero.
 
-    ``graph.rewrite(SafeReciprocal, Reciprocal)`` terminates the unused indicator
-    with a :class:`~b_asic.utility_operations.Sink`. This changes the result at
-    zero from infinity to one.
+    ``graph.rewrite(SafeReciprocalWithIndicator, SafeReciprocal)`` terminates
+    the unused indicator with a :class:`~b_asic.utility_operations.Sink`.
 
     Parameters
     ----------
@@ -180,11 +215,11 @@ class SafeReciprocal(_ZeroGuard):
 
     @classmethod
     def type_name(cls) -> TypeName:
-        return TypeName("saferec")
+        return TypeName("saferecind")
 
     @classmethod
-    def _from_Reciprocal(cls, op: Reciprocal) -> "SFG":
-        """Replace a reciprocal while exposing only the guarded result."""
+    def _from_SafeReciprocal(cls, op: SafeReciprocal) -> "SFG":
+        """Expose only the guarded result of a two-output implementation."""
         from b_asic.utility_operations import Sink  # noqa: PLC0415
 
         def build(inputs):
@@ -290,7 +325,9 @@ class ConditionalNegation(AbstractOperation):
                 return Select(
                     GreaterThan(control, zero),
                     value,
-                    Select(LessThan(control, zero), -value, zero),
+                    ConstantSemiSelect(
+                        0, LessThan(control, zero), -value, constant_on_true=False
+                    ),
                 )
             return Multiplication(value, CopySign(Constant(1), control))
         if value.imag != 0 or control.imag != 0:
@@ -439,9 +476,14 @@ class JacobiPivot(AbstractOperation):
             if self.threshold == 0:
                 return Constant(0), magnitude
             active = GreaterThanOrEqual(magnitude, Constant(self.threshold))
-            zero = Constant(0)
-            retained = Select(active, zero, x) if self.retain_small_pivots else zero
-            return retained, Select(active, magnitude, zero)
+            retained = (
+                ConstantSemiSelect(0, active, x)
+                if self.retain_small_pivots
+                else Constant(0)
+            )
+            return retained, ConstantSemiSelect(
+                0, active, magnitude, constant_on_true=False
+            )
         if x.imag != 0:
             raise ValueError("JacobiPivot does not support complex inputs")
         x = x.real
@@ -575,7 +617,7 @@ class JacobiParameters(AbstractOperation):
             else GreaterThan(r, Constant(0))
         )
         # Select evaluates both branches. Keep both divisors nonzero at (0, 0).
-        safe = Select(active, r, Constant(1))
+        safe = ConstantSemiSelect(1, active, r, constant_on_true=False)
         magnitude = Absolute(delta, real_valued=True)
         scale = Max(magnitude, safe)
         d = Division(magnitude, scale, real_valued=True)
@@ -583,7 +625,7 @@ class JacobiParameters(AbstractOperation):
         ratio = Division(
             CopySign(twice_r, delta), d + Hypot(d, twice_r), real_valued=True
         )
-        t = Select(active, ratio, Constant(0))
+        t = ConstantSemiSelect(0, active, ratio, constant_on_true=False)
         c = Reciprocal(Hypot(Constant(1), t), real_valued=True)
         return c, t * c, t * r
 

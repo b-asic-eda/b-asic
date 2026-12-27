@@ -4,7 +4,7 @@ from collections import deque
 from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, cast
 
-from b_asic.comparison_operations import Comparison, Select
+from b_asic.comparison_operations import Comparison, _Selector
 from b_asic.core_operations import (
     MAD,
     MADS,
@@ -62,6 +62,10 @@ def _real_outputs(graph: "SFG", types: dict[Port, SignalType]) -> set[OutputPort
             known = op.value.imag == 0
         elif isinstance(op, ConstantMultiplication):
             known = op.value.imag == 0 and op.input(0).connected_source in real
+        elif isinstance(op, _Selector):
+            known = all(
+                op.param(name).imag == 0 for name in op._constant_parameters
+            ) and all(port.connected_source in real for port in op.inputs[1:])
         elif isinstance(
             op,
             (
@@ -76,7 +80,6 @@ def _real_outputs(graph: "SFG", types: dict[Port, SignalType]) -> set[OutputPort
                 Min,
                 Max,
                 Comparator,
-                Select,
                 LeftShift,
                 RightShift,
                 Shift,

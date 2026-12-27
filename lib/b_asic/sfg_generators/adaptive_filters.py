@@ -8,7 +8,7 @@ from numbers import Number
 from operator import add
 from typing import Literal, get_args
 
-from b_asic.comparison_operations import GreaterThan, ReplaceZero, Select
+from b_asic.comparison_operations import ConstantSemiSelect, GreaterThan, ReplaceZero
 from b_asic.core_operations import (
     Absolute,
     ComplexConjugate,
@@ -232,10 +232,11 @@ class _LMSUpdate:
                 # A tiny FFT roundoff residual in a zero tap must not
                 # turn into a full attraction step on the next block.
                 magnitude = Absolute(weight, real_valued=self.arithmetic.real)
-                phase = Select(
+                phase = ConstantSemiSelect(
+                    0,
                     GreaterThan(magnitude, Constant(self.epsilon)),
                     weight / ReplaceZero(1, magnitude, real_valued=True),
-                    Constant(0),
+                    constant_on_true=False,
                 )
                 base = weight - (len(errors) * self.step_size * self.attraction) * phase
             weight.input(0).connect(base + correction)

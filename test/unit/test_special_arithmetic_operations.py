@@ -17,6 +17,8 @@ from b_asic import (
     AddSubMinMaxMode,
     ConditionalNegation,
     Constant,
+    ConstantSelect,
+    ConstantSemiSelect,
     CopySign,
     Equal,
     FastSimulation,
@@ -35,8 +37,10 @@ from b_asic import (
     ProcessCollection,
     ProcessingElement,
     Reciprocal,
+    ReplaceZero,
     ReplaceZeroWithIndicator,
     SafeReciprocal,
+    SafeReciprocalWithIndicator,
     Select,
     SignalType,
     Simulation,
@@ -45,7 +49,9 @@ from b_asic import (
 from b_asic.data_type import DataType
 
 
-@pytest.mark.parametrize("kind", [ReplaceZeroWithIndicator, SafeReciprocal])
+@pytest.mark.parametrize(
+    "kind", [ReplaceZeroWithIndicator, SafeReciprocalWithIndicator]
+)
 @pytest.mark.parametrize("real_valued", [None, True])
 def test_zero_guard(kind, real_valued):
     source = Input()
@@ -57,16 +63,21 @@ def test_zero_guard(kind, real_valued):
     assert [port.latency_offset for port in copied.outputs] == [3, 1]
     graph = SFG(source, [Output(port) for port in op.outputs])
     expanded = graph.expand(kind)
-    if kind is SafeReciprocal:
+    if kind is SafeReciprocalWithIndicator:
         assert len(expanded.find_by_type(Reciprocal)) == 1
         assert len(expanded.find_by_type(ReplaceZeroWithIndicator)) == 1
         expanded = expanded.expand(ReplaceZeroWithIndicator)
     assert len(expanded.find_by_type(Equal)) == 1
+    assert len(expanded.find_by_type(ConstantSemiSelect)) == 1
+    assert len(expanded.find_by_type(ConstantSelect)) == 1
     assert not expanded.find_by_type(Subtraction)
     for sample in (0, -0.0, 1e-300, -2, 1j, 3 + 4j, math.inf):
         x = sample.real if real_valued else sample
         safe = 1 if x == 0 else x
-        expected = [1 / safe if kind is SafeReciprocal else safe, int(x == 0)]
+        expected = [
+            1 / safe if kind is SafeReciprocalWithIndicator else safe,
+            int(x == 0),
+        ]
         assert graph.evaluate(sample) == expected
         assert expanded.evaluate(sample) == expected
     for g in (graph, expanded):
@@ -81,7 +92,9 @@ def test_zero_guard(kind, real_valued):
         )
 
 
-@pytest.mark.parametrize("kind", [ReplaceZeroWithIndicator, SafeReciprocal])
+@pytest.mark.parametrize(
+    "kind", [ReplaceZeroWithIndicator, SafeReciprocalWithIndicator]
+)
 @pytest.mark.parametrize("simulator", [Simulation, FastSimulation])
 def test_zero_guard_fixed_point(kind, simulator):
     source = Input()
@@ -89,7 +102,26 @@ def test_zero_guard_fixed_point(kind, simulator):
     graph = SFG(source, [Output(port) for port in op.outputs])
     sim = simulator(graph, [[0, -2]], data_type=DataType(wl=(4, 8)))
     assert sim.step() == [1, 1]
-    assert sim.step() == ([-0.5, 0] if kind is SafeReciprocal else [-2, 0])
+    assert sim.step() == ([-0.5, 0] if kind is SafeReciprocalWithIndicator else [-2, 0])
+
+
+@pytest.mark.parametrize("real_valued", [None, True])
+def test_safe_reciprocal(real_valued):
+    source = Input()
+    op = SafeReciprocal(source, real_valued=real_valued)
+    assert op.output_count == 1
+    graph = SFG(source, Output(op))
+    expanded = graph.expand(SafeReciprocal)
+    assert len(expanded.find_by_type(ReplaceZero)) == 1
+    assert len(expanded.find_by_type(Reciprocal)) == 1
+    converted = graph.complex_to_real()
+    for sample in (0, -0.0, -2, 1j, 3 + 4j):
+        x = sample.real if real_valued else sample
+        expected = 1 if x == 0 else 1 / x
+        assert graph.evaluate(sample) == expanded.evaluate(sample) == expected
+        assert converted.evaluate(sample.real, sample.imag) == pytest.approx(
+            [expected.real, expected.imag]
+        )
 
 
 def test_conditional_negation():
@@ -102,7 +134,8 @@ def test_conditional_negation():
     assert len(expanded.find_by_type(GreaterThan)) == 1
     assert len(expanded.find_by_type(LessThan)) == 1
     assert len(expanded.find_by_type(Negation)) == 1
-    assert len(expanded.find_by_type(Select)) == 2
+    assert len(expanded.find_by_type(Select)) == 1
+    assert len(expanded.find_by_type(ConstantSemiSelect)) == 1
     for g in (graph, expanded):
         assert g.evaluate(-3, 2) == -3
         assert g.evaluate(-3, -2) == 3
@@ -235,7 +268,7 @@ def test_jacobi_parameters_graph():
     assert not expanded.find_by_type(JacobiParameters)
     flat = graph.flatten(expand=True)
     assert not flat.find_by_type(JacobiParameters)
-    assert flat.find_by_type(Select)
+    assert len(flat.find_by_type(ConstantSemiSelect)) == 2
     for g in (graph, expanded, flat):
         assert g.evaluate(0, 0) == [1, 0, 0]
         assert g.evaluate(-1, 0.125) == [1, 0, 0]

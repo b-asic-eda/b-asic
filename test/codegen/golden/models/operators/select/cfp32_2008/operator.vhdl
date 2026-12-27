@@ -18,7 +18,7 @@ entity operator is
         clk : in std_logic;
         en : in std_logic;
         schedule_cnt : in unsigned(2 downto 0);
-        p_0_in : in signed(31 downto 0);
+        p_0_in : in std_logic;
         p_1_in : in complex;
         p_2_in : in complex;
         p_0_out : out complex
@@ -29,10 +29,10 @@ architecture rtl of operator is
 
     -- Pipeline, operand, and control signals
     signal res_overflow_0_reg_0 : complex := (re => (others => '0'), im => (others => '0'));
-    signal p_0_in_reg_0 : signed(31 downto 0) := (others => '0');
+    signal p_0_in_reg_0 : std_logic := '0';
     signal p_1_in_reg_0 : complex := (re => (others => '0'), im => (others => '0'));
     signal p_2_in_reg_0 : complex := (re => (others => '0'), im => (others => '0'));
-    signal op_0 : signed(31 downto 0);
+    signal op_0 : std_logic;
     signal op_1 : complex;
     signal op_2 : complex;
 
@@ -59,6 +59,6 @@ begin
     p_0_out <= res_overflow_0_reg_0;
 
     -- Arithmetic core
-    res_overflow_0 <= op_1 when op_0 /= 0 else op_2;
+    res_overflow_0 <= op_1 when op_0 = '1' else op_2;
 
 end architecture rtl;

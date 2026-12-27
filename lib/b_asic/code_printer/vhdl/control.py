@@ -14,7 +14,7 @@ from b_asic.code_printer.vhdl._control_compression import (
     CompressionStrategy,
     merge_dont_cares,
 )
-from b_asic.comparison_operations import ReplaceZero
+from b_asic.comparison_operations import ConstantSelect, ConstantSemiSelect, ReplaceZero
 from b_asic.core_operations import Constant
 from b_asic.data_type import NumRepresentation, _VhdlDataType
 from b_asic.quantization import OverflowMode
@@ -196,11 +196,12 @@ def pe_control_table(
     if pe.operation_type is ReplaceZeroWithIndicator and dt.is_complex:
         values = {p.start_time: bool(p.operation.real_valued) for p in pe.processes}
         return {"real_only": ControlTable("real_only", (1, 0), values, False)}
-    if not issubclass(pe.operation_type, (Constant, ReplaceZero)):
+    selector = issubclass(pe.operation_type, (ConstantSelect, ConstantSemiSelect))
+    if not selector and not issubclass(pe.operation_type, (Constant, ReplaceZero)):
         return pe.control_table
     kind = pe.processes[0].operation.output(0).signal_type
     dt = dt.for_signal_type(kind)
-    if kind != SignalType.ALGORITHM:
+    if not selector and kind != SignalType.ALGORITHM:
         return pe.control_table
     components = ("real", "imag") if dt.is_complex else ("real",)
     tables = {}
@@ -210,15 +211,29 @@ def pe_control_table(
             tables["real_only"] = ControlTable("real_only", (1, 0), values, False)
         elif any(p.operation.value.imag != 0 for p in pe.processes):
             raise ValueError("A complex ReplaceZero value requires a complex data type")
-    for component in components:
-        name = f"value_{component}" if dt.is_complex else "value"
-        values = {
-            process.start_time: constant_bits(
-                getattr(process.operation.value, component), dt
-            )
-            for process in pe.processes
-        }
-        tables[name] = ControlTable(name, (dt.bits, 0), values, False)
+    if pe.operation_type is ConstantSemiSelect:
+        values = {p.start_time: p.operation.constant_on_true for p in pe.processes}
+        tables["constant_on_true"] = ControlTable(
+            "constant_on_true", (1, 0), values, False
+        )
+    parameters = pe.operation_type._constant_parameters if selector else ("value",)
+    for parameter in parameters:
+        literals = {p.start_time: p.operation.param(parameter) for p in pe.processes}
+        if (
+            selector
+            and not dt.is_complex
+            and any(v.imag != 0 for v in literals.values())
+        ):
+            raise ValueError("A complex selector value requires a complex data type")
+        for component in components:
+            name = f"{parameter}_{component}" if dt.is_complex else parameter
+            values = {
+                time: constant_bits(getattr(value, component), dt)
+                if kind == SignalType.ALGORITHM
+                else int(value.real) % (1 << dt.bits)
+                for time, value in literals.items()
+            }
+            tables[name] = ControlTable(name, (dt.bits, 0), values, False)
     return tables
 
 

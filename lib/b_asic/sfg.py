@@ -4552,8 +4552,9 @@ class SFG(AbstractOperation):
         value, square root, reciprocal, reciprocal square root, copy-sign,
         min/max, comparators, radix-2 butterflies,
         real AddSub operations (including their power-of-two scaling), Comparison
-        predicates, Select, ReplaceZero, ReplaceZeroWithIndicator, and
-        SafeReciprocal. Select conditions must come from
+        predicates, selectors (including ConditionalSwap), ReplaceZero,
+        ReplaceZeroWithIndicator, SafeReciprocal and SafeReciprocalWithIndicator.
+        Selector conditions must come from
         Comparison operations or subclasses. Exposed predicate values use 0/1
         real indicators. Conditional stateful graphs and those using reciprocal
         square roots emit a noncomputable step.
@@ -4577,7 +4578,7 @@ class SFG(AbstractOperation):
         from b_asic.comparison_operations import (  # noqa: PLC0415
             Comparison,
             ReplaceZero,
-            Select,
+            _Selector,
         )
         from b_asic.core_operations import (  # noqa: PLC0415
             CopySign,
@@ -4660,7 +4661,7 @@ class SFG(AbstractOperation):
             visiting.add(port)
             op = port.operation
             inputs = [
-                source(input_port, predicate=isinstance(op, Select) and index == 0)
+                source(input_port, predicate=isinstance(op, _Selector) and index == 0)
                 for index, input_port in enumerate(op.inputs)
             ]
             result = op._lean(inputs, port.index)

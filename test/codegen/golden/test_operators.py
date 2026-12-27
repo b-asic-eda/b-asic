@@ -8,6 +8,9 @@ from b_asic.code_printer import ReciprocalGenerator, VhdlPrinter
 from b_asic.comparison_operations import (
     Comparison,
     ComparisonType,
+    ConditionalSwap,
+    ConstantSelect,
+    ConstantSemiSelect,
     Equal,
     GreaterThan,
     GreaterThanOrEqual,
@@ -270,18 +273,40 @@ def test_comparison_operator(tmp_path, assert_golden, name, factory, format_name
 @pytest.mark.parametrize(
     "format_name", ["q1_7", "cq2_6", "fp16", "cfp32_2008", *INTEGER_FORMATS, "boolean"]
 )
-def test_select_operator(tmp_path, assert_golden, format_name):
+@pytest.mark.parametrize(
+    "name", ["select", "constant_select", "constant_semi_select", "conditional_swap"]
+)
+def test_select_operator(tmp_path, assert_golden, format_name, name):
     kind, printer = _operand_format(format_name)
-    condition = Input(
-        signal_type=SignalType.INTEGER if printer.is_complex else SignalType.BOOLEAN
-    )
-    op = Select(condition, Input(signal_type=kind), Input(signal_type=kind))
+    condition = Input(signal_type=SignalType.BOOLEAN)
+    if kind == SignalType.BOOLEAN:
+        x, y = 1, 0
+    elif kind == SignalType.INTEGER:
+        x, y = -37, 19
+    elif printer.is_complex:
+        x, y = 0.5 - 0.25j, -0.75
+    else:
+        x, y = 0.5, -0.75
+    if name == "constant_select":
+        ops = [
+            ConstantSelect(x, y, condition, signal_type=kind),
+            ConstantSelect(y, x, condition, signal_type=kind),
+        ]
+    elif name == "constant_semi_select":
+        a = Input(signal_type=kind)
+        ops = [
+            ConstantSemiSelect(x, condition, a),
+            ConstantSemiSelect(y, condition, a, constant_on_true=False),
+        ]
+    else:
+        factory = ConditionalSwap if name == "conditional_swap" else Select
+        ops = [factory(condition, Input(signal_type=kind), Input(signal_type=kind))]
     check_pe(
         tmp_path,
         assert_golden,
-        f"operators/select/{format_name}",
+        f"operators/{name}/{format_name}",
         printer,
-        make_pe([op]),
+        make_pe(ops),
     )
 
 

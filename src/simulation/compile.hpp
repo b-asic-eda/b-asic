@@ -24,6 +24,7 @@ struct simulation_code final {
 		operation_type type;
 		bool integer_output;
 		bool integer_operands;
+		bool boolean_output;
 	};
 	struct custom_operation final {
 		// Python function used to evaluate the custom operation.

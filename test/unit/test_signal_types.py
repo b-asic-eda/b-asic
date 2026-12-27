@@ -226,9 +226,10 @@ def test_comparison_integer_storage(cls):
 
 
 @pytest.mark.parametrize("value", [0, 1, -1, 2])
-def test_select_integer_condition(value):
-    condition = Input(signal_type=SignalType.INTEGER)
-    graph = SFG([condition], [Output(Select(condition, Constant(3), Constant(4)))])
+def test_select_integer_nonzero(value):
+    source = Input(signal_type=SignalType.INTEGER)
+    condition = NotEqual(source, Constant(0))
+    graph = SFG([source], [Output(Select(condition, Constant(3), Constant(4)))])
     assert graph.evaluate_outputs([value]) == [3 if value else 4]
 
 

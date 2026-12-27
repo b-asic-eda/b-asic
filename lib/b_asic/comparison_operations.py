@@ -10,13 +10,14 @@ from b_asic.core_operations import (
     Addition,
     Constant,
     Multiplication,
+    _evaluate_literal,
     _lean_literal,
     _RealValuedOperation,
     _simplified_sfg,
 )
 from b_asic.operation import AbstractOperation, _ComplexPair
 from b_asic.port import SignalSourceProvider
-from b_asic.signal_type import SignalType
+from b_asic.signal_type import SignalType, _literal_signal_types
 from b_asic.types import Name, Num, TypeName
 
 if TYPE_CHECKING:
@@ -26,6 +27,9 @@ if TYPE_CHECKING:
 __all__ = [
     "Comparison",
     "ComparisonType",
+    "ConditionalSwap",
+    "ConstantSelect",
+    "ConstantSemiSelect",
     "Equal",
     "GreaterThan",
     "GreaterThanOrEqual",
@@ -252,19 +256,59 @@ class NotEqual(_FixedComparison):
     _predicate = ComparisonType.NOT_EQUAL
 
 
-class Select(AbstractOperation):
+class _Selector(AbstractOperation):
+    """Keep scalar control separate from the common data path."""
+
+    _polymorphic_signal_types = frozenset()
+    _constant_parameters: tuple[str, ...] = ()
+
+    def _signal_type_constraints(self):
+        choices = set(SignalType) if self.signal_type is None else {self.signal_type}
+        for name in self._constant_parameters:
+            choices &= _literal_signal_types(self.param(name))
+        return [
+            ((self.input(0),), {SignalType.BOOLEAN}),
+            ((*self.inputs[1:], *self.outputs), choices),
+        ]
+
+    def _branches(self, inputs, output_index, literal):
+        """Return the true and false alternatives for one output."""
+        return inputs[1], inputs[2]
+
+    def _sympy(self, inputs, output_index, context):
+        yes, no = self._branches(inputs, output_index, context.number)
+        return context.sp.Piecewise((yes, inputs[0]), (no, True))
+
+    def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
+        yes, no = self._branches(inputs, output_index, _lean_literal)
+        return f"(if {inputs[0]} then {yes} else {no})"
+
+    def _complex_to_real(
+        self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
+    ) -> Sequence[_ComplexPair]:
+        """Route both components with the same scalar condition."""
+        parts = []
+        for index, component in enumerate(("real", "imag")):
+            op = cast(Self, self.copy(condition=inputs[0].re))
+            for name in self._constant_parameters:
+                op.set_param(name, getattr(self.param(name), component))
+            for port, pair in zip(op.inputs[1:], inputs[1:], strict=True):
+                port.connect(pair[index])
+            parts.append(op.outputs)
+        return [_ComplexPair(re, im) for re, im in zip(*parts, strict=True)]
+
+
+class Select(_Selector):
     """
     Select ``in0`` when condition is true, otherwise ``in1``.
 
-    The condition uses boolean or integer storage; zero is false and nonzero is
-    true. The two data inputs and output share one inferred logical type. Both
-    data branches are evaluated and statically scheduled.
+    The condition is boolean. The two data inputs and output share one
+    inferred logical type. Both data branches are evaluated and statically
+    scheduled.
 
     SymPy and Lean export assume the condition comes from a Comparison or
     subclass, using Piecewise and an if expression, respectively.
     """
-
-    _polymorphic_signal_types = frozenset()
 
     def __init__(
         self,
@@ -290,36 +334,174 @@ class Select(AbstractOperation):
     def type_name(cls) -> TypeName:
         return TypeName("select")
 
-    def _sympy(self, inputs, output_index, context):
-        condition, when_true, when_false = inputs
-        return context.sp.Piecewise((when_true, condition), (when_false, True))
-
-    def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
-        condition, when_true, when_false = inputs
-        return f"(if {condition} then {when_true} else {when_false})"
-
-    def _signal_type_constraints(self):
-        return [
-            ((self.input(0),), {SignalType.BOOLEAN, SignalType.INTEGER}),
-            ((self.input(1), self.input(2), self.output(0)), set(SignalType)),
-        ]
-
     def evaluate(self, condition, a, b, data_type=None) -> Num | Self:
         if isinstance(condition, SignalSourceProvider):
             return cast(Self, self.copy(condition=condition, in0=a, in1=b))
-        return a if condition else b
+        return a if condition != 0 else b
 
-    def _complex_to_real(
-        self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
-    ) -> Sequence[_ComplexPair]:
-        """Use the same scalar condition for both components of the data."""
-        condition, a, b = inputs
-        return [
-            _ComplexPair(
-                Select(condition.re, a.re, b.re, name=self.name),
-                Select(condition.re, a.im, b.im, name=self.name),
-            )
-        ]
+
+class ConstantSelect(_Selector):
+    """
+    Return ``value0`` for true and ``value1`` for false.
+
+    The only input is the boolean condition. The constants are
+    parameters, not scheduled inputs. The output type is inferred from the
+    literals and consumers unless constrained by ``signal_type``.
+    """
+
+    _constant_parameters = ("value0", "value1")
+    _polymorphic_signal_types = frozenset(SignalType)
+
+    def __init__(
+        self,
+        value0: Num = 1,
+        value1: Num = 0,
+        condition: SignalSourceProvider | None = None,
+        name: Name = "",
+        latency: int | None = None,
+        latency_offsets: dict[str, int] | None = None,
+        execution_time: int | None = None,
+        signal_type: SignalType | None = None,
+    ) -> None:
+        super().__init__(
+            1,
+            1,
+            name=name,
+            input_sources=[condition],
+            latency=latency,
+            latency_offsets=latency_offsets,
+            execution_time=execution_time,
+        )
+        self.set_param("value0", value0)
+        self.set_param("value1", value1)
+        self.signal_type = signal_type
+
+    @classmethod
+    def type_name(cls) -> TypeName:
+        return TypeName("cselect")
+
+    @property
+    def value0(self) -> Num:
+        """Value selected when the condition is nonzero."""
+        return self.param("value0")
+
+    @property
+    def value1(self) -> Num:
+        """Value selected when the condition is zero."""
+        return self.param("value1")
+
+    def _branches(self, inputs, output_index, literal):
+        return literal(self.value0), literal(self.value1)
+
+    def evaluate(self, condition, data_type=None) -> Num | Self:
+        if isinstance(condition, SignalSourceProvider):
+            return cast(Self, self.copy(condition=condition))
+        value = self.value0 if condition != 0 else self.value1
+        return _evaluate_literal(self, value, data_type)
+
+
+class ConstantSemiSelect(_Selector):
+    """
+    Select between the parameter ``value`` and the input ``in0``.
+
+    Input port 0 is the boolean condition; port 1 carries data.
+    By default true selects the constant. Set ``constant_on_true=False``
+    to select the constant on false instead.
+    """
+
+    _constant_parameters = ("value",)
+
+    def __init__(
+        self,
+        value: Num = 0,
+        condition: SignalSourceProvider | None = None,
+        in0: SignalSourceProvider | None = None,
+        *,
+        constant_on_true: bool = True,
+        name: Name = "",
+        latency: int | None = None,
+        latency_offsets: dict[str, int] | None = None,
+        execution_time: int | None = None,
+    ) -> None:
+        super().__init__(
+            2,
+            1,
+            name=name,
+            input_sources=[condition, in0],
+            latency=latency,
+            latency_offsets=latency_offsets,
+            execution_time=execution_time,
+        )
+        if not isinstance(constant_on_true, bool):
+            raise TypeError("constant_on_true must be a bool")
+        self.set_param("value", value)
+        self.set_param("constant_on_true", constant_on_true)
+
+    @classmethod
+    def type_name(cls) -> TypeName:
+        return TypeName("csemiselect")
+
+    @property
+    def value(self) -> Num:
+        """Constant data branch."""
+        return self.param("value")
+
+    @property
+    def constant_on_true(self) -> bool:
+        """Whether a nonzero condition selects the constant."""
+        return self.param("constant_on_true")
+
+    def _branches(self, inputs, output_index, literal):
+        value = literal(self.value)
+        return (value, inputs[1]) if self.constant_on_true else (inputs[1], value)
+
+    def evaluate(self, condition, a, data_type=None) -> Num | Self:
+        if isinstance(condition, SignalSourceProvider):
+            return cast(Self, self.copy(condition=condition, in0=a))
+        if (condition != 0) == self.constant_on_true:
+            return _evaluate_literal(self, self.value, data_type)
+        return a
+
+
+class ConditionalSwap(_Selector):
+    """
+    Exchange ``in0`` and ``in1`` when the boolean condition is true.
+
+    Output ports 0 and 1 retain the input order when the condition is false.
+    Both data inputs and both outputs share one inferred logical type.
+    """
+
+    def __init__(
+        self,
+        condition: SignalSourceProvider | None = None,
+        in0: SignalSourceProvider | None = None,
+        in1: SignalSourceProvider | None = None,
+        name: Name = "",
+        latency: int | None = None,
+        latency_offsets: dict[str, int] | None = None,
+        execution_time: int | None = None,
+    ) -> None:
+        super().__init__(
+            3,
+            2,
+            name=name,
+            input_sources=[condition, in0, in1],
+            latency=latency,
+            latency_offsets=latency_offsets,
+            execution_time=execution_time,
+        )
+
+    @classmethod
+    def type_name(cls) -> TypeName:
+        return TypeName("cswap")
+
+    def _branches(self, inputs, output_index, literal):
+        return inputs[2 - output_index], inputs[1 + output_index]
+
+    def evaluate(self, condition, a, b, data_type=None):
+        if isinstance(condition, SignalSourceProvider):
+            return cast(Self, self.copy(condition=condition, in0=a, in1=b)).outputs
+        return (b, a) if condition != 0 else (a, b)
 
 
 class ReplaceZero(_RealValuedOperation):
