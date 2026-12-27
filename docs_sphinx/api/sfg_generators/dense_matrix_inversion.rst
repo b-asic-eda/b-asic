@@ -86,8 +86,12 @@ by multiplexers, not the memory addresses or the number of stages.
        when the input itself is nonsingular.
 
 Both trees choose the greatest magnitude in the active column, breaking
-ties by the lowest current row index. For example, this matrix needs a
-row swap in the first stage::
+ties by the lowest current row index. Tournament routing uses one
+``ConditionalSwap`` per pair of variable entries. When one or both branches
+are known identity entries or row labels, the graph uses
+``ConstantSemiSelect`` or ``ConstantSelect`` instead.
+
+For example, this matrix needs a row swap in the first stage::
 
     from b_asic.sfg_generators import gauss_jordan_matrix_inverse
 
@@ -95,7 +99,9 @@ row swap in the first stage::
     *inverse, failed = graph.evaluate_outputs([0, 1, 1, 0])
     assert inverse == [0, 1, 1, 0] and failed == 0
 
-With ``singular_output=True``, discard the matrix if the final flag is 1.
+By default, each pivot uses a single-output ``SafeReciprocal``.
+With ``singular_output=True``, ``SafeReciprocalWithIndicator`` also flags
+zero pivots. Discard the matrix if the final flag is 1.
 The flag reports an exactly zero computed pivot, not a condition estimate.
 It occupies one real output even with ``data_type="split"``, after all
 interleaved real and imaginary components.

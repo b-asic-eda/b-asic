@@ -32,7 +32,13 @@ from b_asic.code_printer.vhdl.complex_product import (
 from b_asic.code_printer.vhdl.generators import GeneratedCore, OperationGenerator
 from b_asic.code_printer.vhdl.reciprocal import ReciprocalGenerator
 from b_asic.code_printer.vhdl.util import signed_type
-from b_asic.comparison_operations import Comparison, ComparisonType, Select
+from b_asic.comparison_operations import (
+    Comparison,
+    ComparisonType,
+    ConditionalSwap,
+    ConstantSelect,
+    ConstantSemiSelect,
+)
 from b_asic.core_operations import (
     MAD,
     MADS,
@@ -205,13 +211,8 @@ class VhdlPrinter(Printer):
                 return self._apply_output_casts(pe, wls, code, **kwargs)
         with self._data_format(self._dt.for_resource(pe)):
             inputs, outputs = pe.processes[0].operation.port_types
-            # Select's condition is control; its two data inputs determine the
-            # numeric printer, just as Comparison's operands determine its printer.
-            kind = (
-                inputs[1]
-                if issubclass(pe.operation_type, Select)
-                else next(iter(outputs or inputs), SignalType.ALGORITHM)
-            )
+            # Selectors have a control input but always return the data type.
+            kind = next(iter(outputs or inputs), SignalType.ALGORITHM)
             if kind == SignalType.ALGORITHM:
                 return super().print_operation(pe, **kwargs)
             name = f"print_{pe.operation_type.__name__}_{kind.value}"
@@ -1655,14 +1656,30 @@ class VhdlPrinter(Printer):
     def _print_select(self, pe: "ProcessingElement", **kwargs) -> tuple[WLS, CODE]:
         declarations, code = io.StringIO(), io.StringIO()
         common.signal_declaration(declarations, "res_overflow_0", self.type_str)
-        condition = (
-            "op_0 = '1'"
-            if pe.processes[0].operation.input(0).signal_type == SignalType.BOOLEAN
-            else "op_0 /= 0"
-        )
-        common.write(code, 1, f"res_overflow_0 <= op_1 when {condition} else op_2;")
+        condition = "op_0 = '1'"
+        yes, no = "op_1", "op_2"
+        if pe.operation_type is ConstantSelect:
+            yes, no = self._encoded_constant("value0"), self._encoded_constant("value1")
+        elif pe.operation_type is ConstantSemiSelect:
+            condition = f"({condition}) = (constant_on_true = '1')"
+            yes, no = self._encoded_constant("value"), "op_1"
+        elif pe.operation_type is ConditionalSwap:
+            common.signal_declaration(declarations, "res_overflow_1", self.type_str)
+            common.write(code, 1, f"res_overflow_1 <= op_1 when {condition} else op_2;")
+            yes, no = "op_2", "op_1"
+        common.write(code, 1, f"res_overflow_0 <= {yes} when {condition} else {no};")
         # Selection copies an already formatted value, including complex records.
         return [], (declarations.getvalue(), code.getvalue())
+
+    print_ConstantSelect = _print_select
+    print_ConstantSelect_boolean = _print_select
+    print_ConstantSelect_integer = _print_select
+    print_ConstantSemiSelect = _print_select
+    print_ConstantSemiSelect_boolean = _print_select
+    print_ConstantSemiSelect_integer = _print_select
+    print_ConditionalSwap = _print_select
+    print_ConditionalSwap_boolean = _print_select
+    print_ConditionalSwap_integer = _print_select
 
     # ------------------------------
     # Fixed-point operation printers
@@ -1919,22 +1936,21 @@ class VhdlPrinter(Printer):
         declarations, code = io.StringIO(), io.StringIO()
         common.signal_declaration(declarations, "res_overflow_0", self.type_str)
 
-        def decode(name: str) -> str:
-            word = f"std_logic_vector({name})"
-            if self.vhdl_2008:
-                if self._dt.num_repr == NumRepresentation.FLOATING_POINT:
-                    return f"to_float({word}, {self.exp_bits}, {self.man_bits})"
-                function = "to_sfixed" if self._dt.is_signed else "to_ufixed"
-                return f"{function}({word}, {self.int_bits - 1}, {-self.frac_bits})"
-            return f"{self.scalar_type_name}({word})"
-
-        value = (
-            f"(re => {decode('value_real')}, im => {decode('value_imag')})"
-            if self.is_complex
-            else decode("value")
-        )
+        value = self._encoded_constant("value")
         common.write(code, 1, f"res_overflow_0 <= {value};")
         return [], (declarations.getvalue(), code.getvalue())
+
+    def _encoded_constant(self, name: str) -> str:
+        """Decode a control word in the PE's output format."""
+        if self._dt.is_boolean:
+            return f"{name}(0)"
+
+        def decode(word: str) -> str:
+            return self._dt.scalar_from_bits(f"std_logic_vector({word})")
+
+        if self.is_complex:
+            return f"(re => {decode(name + '_real')}, im => {decode(name + '_imag')})"
+        return decode(name)
 
     def print_Input_fixed_point_real(
         self, pe: "ProcessingElement", **kwargs

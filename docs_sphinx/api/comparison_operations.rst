@@ -19,16 +19,29 @@ of ``"<"``, ``"<="``, ``">"``, ``">="``, ``"=="``, and ``"!="``. Equality suppor
 complex values; ordered comparisons require real values. These operations do
 not overload Python object equality or ordering.
 
-``Select(condition, in0, in1)`` accepts boolean or integer conditions and returns
-``in0`` when its condition is nonzero, otherwise ``in1``. Both data branches
-execute under the static schedule.
+``Select(condition, in0, in1)`` returns ``in0`` when its Boolean condition is
+true, otherwise ``in1``. To test an integer, use ``NotEqual(x, Constant(0))``
+as the condition. Both data branches execute under the static schedule.
 The data inputs must have the same logical type, which is also the output type.
+
+Use the following variants to avoid routing constants or duplicating a
+compare-exchange pair. All require a Boolean condition on input port 0.
+
+* ``ConstantSelect(1, 0, condition)`` emits one for true and zero for false.
+  Its only input is the control signal. Both literals are parameters, so
+  neither requires a data port in the graph or in VHDL. Use ``signal_type``
+  to constrain the output when its consumers do not determine the desired type.
+* ``ConstantSemiSelect(0, condition, x)`` emits zero for true and ``x`` for
+  false. Pass ``constant_on_true=False`` to reverse the branches.
+* ``left, right = ConditionalSwap(condition, a, b).outputs`` gives ``(b, a)``
+  for true and ``(a, b)`` for false. Unlike ``Comparator``, it does not compare
+  the data itself: one predicate can exchange every entry of two matrix rows.
 
 For example, this graph selects positive input samples and counts them::
 
     from b_asic import (
-        Addition, Constant, Delay, GreaterThan,
-        Input, Output, Select, SFG, SignalType,
+        Addition, Constant, ConstantSemiSelect, Delay, GreaterThan,
+        Input, Output, SFG, SignalType,
     )
 
     source = Input(signal_type=SignalType.ALGORITHM)
@@ -36,7 +49,7 @@ For example, this graph selects positive input samples and counts them::
     state = Delay(initial_value=0)
     count = Addition(state, positive)
     state <<= count
-    selected = Select(positive, source, Constant(0))
+    selected = ConstantSemiSelect(0, positive, source, constant_on_true=False)
     graph = SFG([source], [Output(selected), Output(count)])
 
     assert graph.output(0).signal_type is SignalType.ALGORITHM
@@ -92,8 +105,9 @@ predicates. Ordered predicates share one widened subtraction and, when needed,
 a zero check; equality-only PEs share one equality check and optional inversion.
 Fixed-point and integer comparisons can share that PE by sign/zero-extending
 their raw operands at its multiplexers. Both operands of each comparison retain
-the same binary point. ``Select`` selects its printer by the data inputs and
-handles its boolean condition separately.
+the same binary point. Selectors use the output data format and a separate
+``std_logic`` control input. A shared processing element stores
+the constant branches and their polarity in its scheduled control words.
 
 .. automodule:: b_asic.comparison_operations
    :members:

@@ -2,7 +2,17 @@
 
 import pytest
 
-from b_asic import Input, MemoryRead, MemoryWrite, Output, Select, SignalType
+from b_asic import (
+    ConditionalSwap,
+    ConstantSelect,
+    ConstantSemiSelect,
+    Input,
+    MemoryRead,
+    MemoryWrite,
+    Output,
+    Select,
+    SignalType,
+)
 from b_asic.architecture import ProcessingElement
 from b_asic.code_printer import VhdlPrinter
 from b_asic.data_type import DataType, NumRepresentation
@@ -296,9 +306,8 @@ end;
     "fmt", ["fixed_complex", "unsigned_complex", "float_real", "float_complex"]
 )
 @pytest.mark.parametrize("package", [False, True])
-@pytest.mark.parametrize("condition_kind", [SignalType.BOOLEAN, SignalType.INTEGER])
 @pytest.mark.parametrize("latency", [0, 3])
-def test_select_formats(tmp_path, fmt, package, condition_kind, latency):
+def test_select_formats(tmp_path, fmt, package, latency):
     floating = fmt.startswith("float")
     complex_data = fmt.endswith("complex")
     wl = (4, 6) if floating else (2, 3)
@@ -312,9 +321,8 @@ def test_select_formats(tmp_path, fmt, package, condition_kind, latency):
             is_signed=fmt != "unsigned_complex",
         ),
         vhdl_2008=package,
-        integer_bits=5,
     )
-    condition, a, b = Input(signal_type=condition_kind), Input(), Input()
+    condition, a, b = Input(signal_type=SignalType.BOOLEAN), Input(), Input()
     pe = make_pe(
         [(0, Select(condition, a, b, latency=latency, execution_time=1))], "selector"
     )
@@ -345,13 +353,8 @@ def test_select_formats(tmp_path, fmt, package, condition_kind, latency):
         )
 
     checks = [f"a <= {value(first)}; b <= {value(second)};"]
-    for cond in [0, 1, 0] if condition_kind == SignalType.BOOLEAN else [0, -1, 3, 0]:
-        expression = (
-            f"'{cond}'"
-            if condition_kind == SignalType.BOOLEAN
-            else f"to_signed({cond}, 5)"
-        )
-        checks.append(f"condition <= {expression};")
+    for cond in [0, 1, 0]:
+        checks.append(f"condition <= '{cond}';")
         if latency:
             checks.extend(
                 ["clk <= '0'; wait for 1 ns; clk <= '1'; wait for 1 ns;"] * latency
@@ -368,9 +371,6 @@ def test_select_formats(tmp_path, fmt, package, condition_kind, latency):
             checks.append(
                 f'assert {result} = "{expected[i]:0{bits}b}" severity failure;'
             )
-    condition_type = (
-        "std_logic" if condition_kind == SignalType.BOOLEAN else "signed(4 downto 0)"
-    )
     simulate(
         tmp_path,
         sources,
@@ -383,7 +383,7 @@ use ieee.float_pkg.all;
 entity tb is end;
 architecture sim of tb is
     signal a, b, result : {printer._dt.type_str};
-    signal condition : {condition_type};
+    signal condition : std_logic;
     signal clk : std_logic := '0';
 begin
     dut : entity work.selector port map (
@@ -391,6 +391,59 @@ begin
         p_1_in => a, p_2_in => b, p_0_out => result);
     process begin
         {chr(10).join(checks)}
+        report "PASS";
+        wait;
+    end process;
+end;
+""",
+    )
+
+
+@pytest.mark.vhdl
+def test_scheduled_constant_selectors_and_swap(tmp_path):
+    printer = VhdlPrinter(dt=DataType((3, 2)))
+    p, x = Input(signal_type=SignalType.BOOLEAN), Input()
+    options = {"latency": 0, "execution_time": 1}
+    constants = make_pe(
+        [
+            (0, ConstantSelect(1.5, -2, p, **options)),
+            (1, ConstantSelect(-1, 0.5, p, **options)),
+        ],
+        "constants",
+    )
+    semi = make_pe(
+        [
+            (0, ConstantSemiSelect(-0.5, p, x, **options)),
+            (1, ConstantSemiSelect(2, p, x, constant_on_true=False, **options)),
+        ],
+        "semi",
+    )
+    swap = make_pe([(0, ConditionalSwap(p, Input(), Input(), **options))], "exchange")
+    sources = [write_pe(tmp_path, printer, pe) for pe in (constants, semi, swap)]
+    simulate(
+        tmp_path,
+        sources,
+        """library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+entity tb is end;
+architecture sim of tb is
+    signal cnt : unsigned(2 downto 0) := "000";
+    signal p : std_logic := '0';
+    signal a, b, u, v : signed(4 downto 0);
+begin
+    c : entity work.constants port map ('0', '1', cnt, p, a);
+    s : entity work.semi port map ('0', '1', cnt, p, to_signed(3, 5), b);
+    x : entity work.exchange port map ('0', '1', cnt, p, a, b, u, v);
+    process begin
+        wait for 1 ns;
+        assert u = -8 and v = 3 severity failure;
+        p <= '1'; wait for 1 ns;
+        assert u = -2 and v = 6 severity failure;
+        cnt <= "001"; wait for 1 ns;
+        assert u = 3 and v = -4 severity failure;
+        p <= '0'; wait for 1 ns;
+        assert u = 2 and v = 8 severity failure;
         report "PASS";
         wait;
     end process;

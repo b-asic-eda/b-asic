@@ -81,7 +81,8 @@ def sfg_to_python(
                 )
                 for attr, value in params_filtered.items()
             }
-            params = {k: v for k, v in params.items() if v or v is False}
+            # Zero can override a nonzero constructor default, e.g. ConstantSelect(0, 1).
+            params = {k: v for k, v in params.items() if v is not None}
             if params.get("latency_offsets") is not None:
                 params["latency_offsets"] = {
                     k: v for k, v in params["latency_offsets"].items() if v is not None

@@ -3,12 +3,23 @@
 import numpy as np
 import pytest
 
-from b_asic.comparison_operations import Equal, GreaterThan, Select
+from b_asic.comparison_operations import (
+    ConditionalSwap,
+    ConstantSelect,
+    ConstantSemiSelect,
+    Equal,
+    GreaterThan,
+    Select,
+)
 from b_asic.sfg_generators import gauss_jordan_matrix_inverse
 from b_asic.sfg_generators._matrix_arithmetic import _MatrixArithmetic
 from b_asic.sfg_generators.matrix_inversion import _gauss_jordan_pivot
-from b_asic.special_arithmetic_operations import SafeReciprocal
+from b_asic.special_arithmetic_operations import (
+    SafeReciprocal,
+    SafeReciprocalWithIndicator,
+)
 from b_asic.special_operations import Input, MemoryRead, MemoryWrite, Output
+from b_asic.utility_operations import Sink
 
 
 def _pack(matrix, data_type):
@@ -106,6 +117,11 @@ def test_static_pivot_network(pivoting):
     graph = gauss_jordan_matrix_inverse(n, pivoting=pivoting)
     comparisons = n * (n - 1) // 2
     assert len(graph.find_by_type(SafeReciprocal)) == n
+    assert not graph.find_by_type(SafeReciprocalWithIndicator)
+    assert not graph.find_by_type(Sink)
+    assert bool(graph.find_by_type(ConditionalSwap)) == (pivoting == "tournament")
+    for selector in (ConstantSelect, ConstantSemiSelect):
+        assert bool(graph.find_by_type(selector)) == (pivoting != "none")
     assert len(graph.find_by_type(GreaterThan)) == (
         0 if pivoting == "none" else comparisons
     )
@@ -125,6 +141,7 @@ def test_guarded_pivots(pivoting, data_type):
     graph = gauss_jordan_matrix_inverse(
         2, pivoting=pivoting, singular_output=True, data_type=data_type
     )
+    assert len(graph.find_by_type(SafeReciprocalWithIndicator)) == 2
     for matrix, failed in [
         (np.array([[0, 1], [1, 0]]), pivoting == "none"),
         (np.array([[0, 1], [0, 1]]), True),

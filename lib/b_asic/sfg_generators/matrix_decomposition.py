@@ -17,7 +17,14 @@ import math
 from dataclasses import dataclass
 from typing import Literal
 
-from b_asic.comparison_operations import GreaterThan, GreaterThanOrEqual, Select
+from b_asic.comparison_operations import (
+    ConditionalSwap,
+    ConstantSelect,
+    ConstantSemiSelect,
+    GreaterThan,
+    GreaterThanOrEqual,
+    Select,
+)
 from b_asic.core_operations import (
     Absolute,
     Constant,
@@ -46,6 +53,7 @@ from b_asic.special_arithmetic_operations import (
     JacobiPivot,
     JacobiPivotParams,
     SafeReciprocal,
+    SafeReciprocalWithIndicator,
 )
 from b_asic.utility_operations import Sink
 
@@ -254,7 +262,7 @@ def qr_decomposition(
     method : {"householder", "givens"}, optional
         Default to Householder reflections unless ``pe="givens"`` is selected.
         Both methods use :class:`~b_asic.core_operations.Hypot` for column norms.
-        Givens rotations use :class:`~b_asic.special_arithmetic_operations.SafeReciprocal`
+        Givens rotations use :class:`~b_asic.special_arithmetic_operations.SafeReciprocalWithIndicator`
         to select the identity rotation when :math:`a=b=0`.
     pe : {"addsub", "mads", "givens", None}, optional
         Select AddSub, multiply-add/subtract, or separate arithmetic operations.
@@ -1002,11 +1010,11 @@ def _divide_tridiagonal(d, edges, iterations, threshold, real, kernel, *, rows):
             continue
         # Eq. (3.3): use the updated differences, not rounded d[j] - value.
         column = [
-            _qr_mac(real, None, v, _safe_inverse(real, gap))
+            _qr_mac(real, None, v, SafeReciprocal(gap, real_valued=True))
             for v, gap in zip(z, distances, strict=True)
         ]
         length = _column_norm(real, column[0], column[1:])
-        inv = _safe_inverse(real, length)
+        inv = SafeReciprocal(length, real_valued=True)
         for j, row in basis.items():
             entry = None
             for x, y in zip(row, column, strict=True):
@@ -1015,11 +1023,6 @@ def _divide_tridiagonal(d, edges, iterations, threshold, real, kernel, *, rows):
                 Select(active[i], _qr_mac(real, None, entry, inv), row[i])
             )
     return values, vectors
-
-
-def _safe_inverse(real, value):
-    """Keep reciprocals finite at zero, including on masked graph branches."""
-    return Reciprocal(real.replace_zero(value), real_valued=True)
 
 
 def _deflate_poles(d, z, basis, rho, threshold, real):
@@ -1031,7 +1034,7 @@ def _deflate_poles(d, z, basis, rho, threshold, real):
             swap = GreaterThan(d[i], d[i + 1])
             for row in (d, z, *basis.values()):
                 x, y = row[i : i + 2]
-                row[i], row[i + 1] = Select(swap, y, x), Select(swap, x, y)
+                row[i], row[i + 1] = _swap_data(swap, x, y)
 
     # Our z has norm sqrt(2), not one. Bound ||T|| by ||D|| + 2 rho.
     scale = Max(Absolute(d[0], real_valued=True), Absolute(d[-1], real_valued=True))
@@ -1039,7 +1042,9 @@ def _deflate_poles(d, z, basis, rho, threshold, real):
     tol = Max(threshold, (8 * math.ulp(1.0)) * scale)
     for i, v in enumerate(z):
         coupling = _qr_mac(real, None, rho, Absolute(v, real_valued=True))
-        z[i] = Select(GreaterThan(math.sqrt(2) * coupling, tol), v, Constant(0))
+        z[i] = ConstantSemiSelect(
+            0, GreaterThan(math.sqrt(2) * coupling, tol), v, constant_on_true=False
+        )
 
     # Carry the surviving component to the right, also across zero weights.
     for i in range(n - 1):
@@ -1049,10 +1054,12 @@ def _deflate_poles(d, z, basis, rho, threshold, real):
         gs = _qr_mac(real, None, gap, s)
         error = Absolute(_qr_mac(real, None, gs, c), real_valued=True)
         merge = GreaterThanOrEqual(tol, error)
-        shift = Select(merge, _qr_mac(real, None, gs, s), Constant(0))
+        shift = ConstantSemiSelect(
+            0, merge, _qr_mac(real, None, gs, s), constant_on_true=False
+        )
         d[i] = _qr_addsub(real, d[i], shift)
         d[j] = _qr_addsub(real, d[j], shift, False)
-        z[i], z[j] = Select(merge, Constant(0), z[i]), Select(merge, norm, z[j])
+        z[i], z[j] = ConstantSemiSelect(0, merge, z[i]), Select(merge, norm, z[j])
         for row in basis.values():
             x, y = _qr_rotate(real, row[i], row[j], c, s)
             row[i], row[j] = Select(merge, x, row[i]), Select(merge, y, row[j])
@@ -1068,7 +1075,10 @@ def _secular_root(d, weights, active, rho, i, iterations, real, *, form_vector):
     # A lower bound: retain only the i-th term on the left and put all
     # remaining mass at the nearest pole on the right.
     fraction = _qr_mac(
-        real, None, weights[i], _safe_inverse(real, _qr_addsub(real, gap, 2 * rho))
+        real,
+        None,
+        weights[i],
+        SafeReciprocal(_qr_addsub(real, gap, 2 * rho), real_valued=True),
     )
     offset = _qr_mac(real, None, fraction, gap)
     distances = [
@@ -1083,7 +1093,9 @@ def _secular_root(d, weights, active, rho, i, iterations, real, *, form_vector):
         left = left_deriv = right_deriv = None
         right = Constant(1)
         for j, w in enumerate(weights):
-            inv = _safe_inverse(real, -distances[j] if j <= i else distances[j])
+            inv = SafeReciprocal(
+                -distances[j] if j <= i else distances[j], real_valued=True
+            )
             term = _qr_mac(real, None, w, inv)
             if j <= i:
                 left = term if left is None else _qr_addsub(real, left, term)
@@ -1094,11 +1106,12 @@ def _secular_root(d, weights, active, rho, i, iterations, real, *, form_vector):
 
         # Match L/(1 + tau/h) to R + R' tau/(1 - tau/g).
         # The smaller quadratic root is evaluated without subtraction.
-        h = _qr_mac(real, None, left, _safe_inverse(real, left_deriv))
-        residual = Select(
+        h = _qr_mac(real, None, left, SafeReciprocal(left_deriv, real_valued=True))
+        residual = ConstantSemiSelect(
+            0,
             active[i],
             Max(Constant(0), _qr_addsub(real, left, right, False)),
-            Constant(0),
+            constant_on_true=False,
         )
         x = _qr_mac(real, None, residual, h)
         if g is None:
@@ -1110,7 +1123,7 @@ def _secular_root(d, weights, active, rho, i, iterations, real, *, form_vector):
             radical = SquareRoot(_qr_mac(real, None, x, cross), real_valued=True)
             disc = Hypot(_qr_addsub(real, x, y, False), 2 * radical)
             denom = _qr_addsub(real, _qr_addsub(real, x, y), disc)
-            ratio = _qr_mac(real, None, 2 * x, _safe_inverse(real, denom))
+            ratio = _qr_mac(real, None, 2 * x, SafeReciprocal(denom, real_valued=True))
             # Leave a gap even if the step rounds to one. The predecessor
             # of one in BF16 is also representable in FP16, FP32 and FP64.
             tau = _qr_mac(real, None, Min(ratio, Constant(1 - 2**-8)), g)
@@ -1603,9 +1616,11 @@ def _svd_normalize(U, norms, threshold, a, *, values_only):
         if values_only:
             continue
         active = GreaterThanOrEqual(length, threshold)
-        safe = Select(active, length, Constant(1))
+        safe = ConstantSemiSelect(1, active, length, constant_on_true=False)
         inv = a.from_components(
-            Select(active, Reciprocal(safe, real_valued=True), Constant(0))
+            ConstantSemiSelect(
+                0, active, Reciprocal(safe, real_valued=True), constant_on_true=False
+            )
         )
         for row in U:
             row[j] = _qr_mac(a, None, row[j], inv)
@@ -1630,14 +1645,16 @@ def _svd_half_angle(num, den, active, real, kernel):
     if kernel.use_jacobi_pivot_params:
         # The block test already gated both angles. Pass the signed half
         # numerator so the operation can apply its sign to the sine.
-        pivot = Select(active, 0.5 * num, Constant(0))
+        pivot = ConstantSemiSelect(0, active, 0.5 * num, constant_on_true=False)
         c, s, shift, residual = JacobiPivotParams(den, pivot).outputs
         Sink(shift)
         Sink(residual)
         return c, s
     if kernel.fused:
         # Use 2r = |num| and restore the numerator sign on the sine.
-        r = Select(active, 0.5 * Absolute(num, real_valued=True), Constant(0))
+        r = ConstantSemiSelect(
+            0, active, 0.5 * Absolute(num, real_valued=True), constant_on_true=False
+        )
         c, s, shift = JacobiParameters(den, r).outputs
         Sink(shift)
         return c, ConditionalNegation(s, num, zero_at_zero=False)
@@ -1645,7 +1662,7 @@ def _svd_half_angle(num, den, active, real, kernel):
     # Copy the denominator sign without multiplying two potentially tiny values.
     signed = ConditionalNegation(num, den, zero_at_zero=False)
     ratio = _jacobi_ratio(signed, real.replace_zero(divisor), real, kernel)
-    t = Select(active, ratio, Constant(0))
+    t = ConstantSemiSelect(0, active, ratio, constant_on_true=False)
     return _jacobi_cos_sin(t, real)
 
 
@@ -1675,18 +1692,56 @@ def _svd_real_rotations(x, y, z, w, active, real, kernel):
     return (cl, cl, sl, sl), (cr, cr, sr, sr)
 
 
+def _select_data(active, yes, no):
+    """Keep literal branches in the selector rather than on scheduled ports."""
+    if isinstance(yes, Constant):
+        if isinstance(no, Constant):
+            return ConstantSelect(
+                yes.value, no.value, active, signal_type=yes.signal_type
+            )
+        return ConstantSemiSelect(yes.value, active, no)
+    if isinstance(no, Constant):
+        return ConstantSemiSelect(no.value, active, yes, constant_on_true=False)
+    return Select(active, yes, no)
+
+
+def _swap_data(active, left, right):
+    """Use one exchange for variable data, retaining literal specialization."""
+    if left is right:
+        return left, right
+    if isinstance(left, Constant) or isinstance(right, Constant):
+        return _select_data(active, right, left), _select_data(active, left, right)
+    return ConditionalSwap(active, left, right).outputs
+
+
+def _swap_scalar(active, left, right, a):
+    """Exchange two matrix entries, sharing control across split components."""
+    if left is right or a.data_type != "split":
+        return _swap_data(active, left, right)
+    lr, li = a.components(left)
+    rr, ri = a.components(right)
+    lr, rr = _swap_data(active, lr, rr)
+    if li is not None or ri is not None:
+        li, ri = _swap_data(
+            active,
+            li if li is not None else Constant(0),
+            ri if ri is not None else Constant(0),
+        )
+    return a.from_components(lr, li), a.from_components(rr, ri)
+
+
 def _select_scalar(active, yes, no, a):
     """Select a scalar, operating componentwise only in split mode."""
     if a.data_type != "split":
-        return Select(active, yes, no)
+        return _select_data(active, yes, no)
     yr, yi = a.components(yes)
     nr, ni = a.components(no)
-    re = Select(active, yr, nr)
+    re = _select_data(active, yr, nr)
     if yi is None and ni is None:
         return a.from_components(re)
     return a.from_components(
         re,
-        Select(
+        _select_data(
             active,
             yi if yi is not None else Constant(0),
             ni if ni is not None else Constant(0),
@@ -1694,14 +1749,14 @@ def _select_scalar(active, yes, no, a):
     )
 
 
-def _svd_complex_left(x, y, z, w, active, a, real):
+def _svd_complex_left(x, y, z, w, active, a):
     """Complete an orthogonalized complex block to a unitary left rotation."""
     # Normalize the longer column so a rank-one block never needs its null vector.
     first = Hypot(_magnitude(x, a), _magnitude(z, a))
     second = Hypot(_magnitude(y, a), _magnitude(w, a))
     use_first = GreaterThanOrEqual(first, second)
     length = Select(use_first, first, second)
-    inv = a.from_components(Reciprocal(real.replace_zero(length), real_valued=True))
+    inv = a.from_components(SafeReciprocal(length, real_valued=True))
     c = _select_scalar(use_first, x, a.conjugate(w), a)
     s = _select_scalar(use_first, -a.conjugate(z), y, a)
     c = _select_scalar(active, _qr_mac(a, None, c, inv), a.constant(1), a)
@@ -1751,7 +1806,7 @@ def _two_sided_step(matrix, U, V, p, q, threshold, a, real, keep_p, keep_q, kern
             )
     if a.data_type != "real":
         left = _svd_complex_left(
-            matrix[p][p], matrix[p][q], matrix[q][p], matrix[q][q], active, a, real
+            matrix[p][p], matrix[p][q], matrix[q][p], matrix[q][q], active, a
         )
     c, c_conj, lower, upper = left
     for k in range(len(matrix)):
@@ -1861,7 +1916,7 @@ def _jacobi_parameters(
         # supplies its magnitude and keeps its complex phase outside the PE.
         value = _real_or_magnitude(pivot, a)
         if gate is not None:
-            value = Select(gate, value, Constant(0))
+            value = ConstantSemiSelect(0, gate, value, constant_on_true=False)
         cutoff = threshold if kernel.check_pivot_threshold else None
         params = JacobiPivotParams(
             delta, value, threshold=cutoff.value if cutoff is not None else 0
@@ -1887,7 +1942,11 @@ def _jacobi_parameters(
         if kernel.fused:
             # Two-sided complex SVD gates on the block, not the Gram pivot.
             enabled = active if active is not None else gate
-            magnitude = Select(enabled, r, Constant(0)) if enabled is not None else r
+            magnitude = (
+                ConstantSemiSelect(0, enabled, r, constant_on_true=False)
+                if enabled is not None
+                else r
+            )
             c, s, shift = JacobiParameters(delta, magnitude).outputs
             safe_r = real.replace_zero(magnitude) if need_phase else None
         else:
@@ -1923,7 +1982,7 @@ def _jacobi_tangent(delta, r, active, gate, real, kernel, *, need_phase):
     else:
         if active is None:
             active = GreaterThan(r, Constant(0))
-        safe_r = radius = Select(active, r, Constant(1))
+        safe_r = radius = ConstantSemiSelect(1, active, r, constant_on_true=False)
     twice_r = (
         _qr_addsub(real, radius, radius) if kernel.double_with_addition else 2 * radius
     )
@@ -1934,9 +1993,9 @@ def _jacobi_tangent(delta, r, active, gate, real, kernel, *, need_phase):
     numerator = CopySign(twice_r, delta)
     t = _jacobi_ratio(numerator, denominator, real, kernel)
     if active is not None:
-        t = Select(active, t, Constant(0))
+        t = ConstantSemiSelect(0, active, t, constant_on_true=False)
     if gate is not None:
-        t = Select(gate, t, Constant(0))
+        t = ConstantSemiSelect(0, gate, t, constant_on_true=False)
     return t, safe_r
 
 
@@ -2299,7 +2358,7 @@ def _qr_addsub(arithmetic, left, right, is_add=True):
 
 def _safe_norm_reciprocal(arithmetic, norm):
     """Lift both real outputs of a guarded norm reciprocal into matrix arithmetic."""
-    inverse, is_zero = SafeReciprocal(norm, real_valued=True).outputs
+    inverse, is_zero = SafeReciprocalWithIndicator(norm, real_valued=True).outputs
     return arithmetic.from_components(inverse), arithmetic.from_components(is_zero)
 
 

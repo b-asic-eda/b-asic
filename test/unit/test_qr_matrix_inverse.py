@@ -19,7 +19,7 @@ from b_asic.sfg import SFG
 from b_asic.sfg_generators import qr_decomposition, qr_matrix_inverse
 from b_asic.sfg_generators._matrix_arithmetic import _MatrixArithmetic
 from b_asic.sfg_generators.matrix_decomposition import _qr_decomposition, _qr_rotate
-from b_asic.special_arithmetic_operations import SafeReciprocal
+from b_asic.special_arithmetic_operations import SafeReciprocalWithIndicator
 from b_asic.special_operations import Input, MemoryRead, MemoryWrite, Output
 
 
@@ -128,7 +128,7 @@ def test_givens_inverse_shares_final_pivot_reciprocals(mode, data_type):
     # Six rotations supply the first three pivot inverses. Only the last
     # diagonal entry needs a separate reciprocal.
     assert len(graph.find_by_type(Reciprocal)) == 4
-    assert len(graph.find_by_type(SafeReciprocal)) == 3
+    assert len(graph.find_by_type(SafeReciprocalWithIndicator)) == 3
 
     # The first two rotations encounter (0, 0) before a nonzero first pivot.
     matrix = np.array([[0, 2, 0, 0], [2, 1, 1, 0], [0, 1, 3, 2], [0, 0, 2, 4.0]])
@@ -144,7 +144,7 @@ def test_givens_inverse_shares_final_pivot_reciprocals(mode, data_type):
 
 def test_givens_decomposition_guards_all_rotations():
     graph = qr_decomposition(4, pe="givens")
-    assert len(graph.find_by_type(SafeReciprocal)) == 6
+    assert len(graph.find_by_type(SafeReciprocalWithIndicator)) == 6
     result = graph.evaluate_outputs(np.zeros(16))
     np.testing.assert_array_equal(np.reshape(result[:16], (4, 4)), np.eye(4))
     np.testing.assert_array_equal(result[16:], np.zeros(10))

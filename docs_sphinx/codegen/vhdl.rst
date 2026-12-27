@@ -82,7 +82,7 @@ Supported operations and data formats
 **Both** means the printer supports real and complex data. **No** means
 there is no built-in PE implementation: rewrite the graph using supported
 operations or supply your own VHDL. For comparisons, use the operand format;
-for ``Select``, use the data inputs, not the condition.
+for selectors, use the data output, not the condition.
 
 For entries marked **IP**, set ``fp_backend="amd"`` and supply the matching
 AMD floating-point cores. The printer generates the connections, not the cores.
@@ -91,6 +91,8 @@ AMD floating-point cores. The printer generates the connections, not the cores.
 Operation                                  Fixed-point  Floating-point  Integer  Boolean
 =========================================  ===========  ==============  =======  =======
 Input, Output, Constant, DontCare, Select  Both         Both            Yes      Yes
+ConstantSelect, ConstantSemiSelect         Both         Both            Yes      Yes
+ConditionalSwap                            Both         Both            Yes      Yes
 MemoryRead, MemoryWrite                    Both         Both            Yes      Yes
 Addition, Subtraction, AddSub              Both         Both (IP)       Yes      No
 Negation                                   Both         Both            Yes      No
@@ -117,6 +119,7 @@ Hypot                                      No           No              No      
 ImaginaryMultiplication                    Complex      Complex         No       No
 LeftShift, RightShift, Shift               No           No              No       No
 SafeReciprocal                             No           No              No       No
+SafeReciprocalWithIndicator                No           No              No       No
 JacobiParameters, JacobiPivotParams        No           No              No       No
 ComplexToReal, RealToComplex               No           No              No       No
 FFT rotations, butterflies and Winograd    No           No              No       No

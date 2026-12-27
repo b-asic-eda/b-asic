@@ -56,7 +56,10 @@ def test_scalar_control_and_delay(kind, split_io):
     a, b = Input(), Input()
     control = Input(signal_type=kind, real_valued=False)
     delayed = Delay(control)
-    graph = SFG([a, control, b], [Output(Select(delayed, a, b)), Output(delayed)])
+    condition = (
+        delayed if kind == SignalType.BOOLEAN else NotEqual(delayed, Constant(0))
+    )
+    graph = SFG([a, control, b], [Output(Select(condition, a, b)), Output(delayed)])
     converted = graph.complex_to_real(split_io=split_io)
 
     data = (SignalType.ALGORITHM,) * (2 if split_io else 1)
@@ -66,7 +69,11 @@ def test_scalar_control_and_delay(kind, split_io):
     (delay,) = converted.find_by_type(Delay)
     selectors = converted.find_by_type(Select)
     assert len(selectors) == 2
-    assert all(op.input(0).connected_source is delay.output(0) for op in selectors)
+    predicate = delay
+    if kind == SignalType.INTEGER:
+        (predicate,) = converted.find_by_type(NotEqual)
+        assert predicate.input(0).connected_source is delay.output(0)
+    assert all(op.input(0).connected_source is predicate.output(0) for op in selectors)
     assert delayed.complex_to_real().port_types == ((kind,), (kind,))
 
 

@@ -5,7 +5,21 @@ import math
 import apytypes as apy
 import pytest
 
-from b_asic import ReplaceZero, ReplaceZeroWithIndicator, SafeReciprocal, ops
+from b_asic import (
+    ConditionalSwap,
+    ConstantSelect,
+    ConstantSemiSelect,
+    FastSimulation,
+    GreaterThan,
+    OverflowMode,
+    ReplaceZero,
+    ReplaceZeroWithIndicator,
+    SafeReciprocalWithIndicator,
+    Select,
+    SignalType,
+    Simulation,
+    ops,
+)
 from b_asic.core_operations import CopySign
 from b_asic.data_type import DataType
 from b_asic.save_load_structure import sfg_to_python
@@ -14,6 +28,113 @@ from b_asic.sfg_generators import qr_decomposition, qr_matrix_inverse
 from b_asic.sfg_generators._matrix_arithmetic import _MatrixArithmetic
 from b_asic.sfg_generators.matrix_decomposition import _safe_norm_reciprocal
 from b_asic.special_operations import Input, Output
+
+
+@pytest.mark.parametrize("condition", [False, True])
+def test_selector_branches(condition):
+    p = Input(signal_type=SignalType.BOOLEAN)
+    a, b = Input(), Input()
+    swap = ConditionalSwap(p, a, b, name="exchange", latency=3, execution_time=1)
+    branches = [
+        ConstantSelect(0, 2j, p),
+        ConstantSemiSelect(1j, p, a),
+        ConstantSemiSelect(-2, p, b, constant_on_true=False),
+        *swap.outputs,
+    ]
+    graph = SFG([p, a, b], [Output(port) for port in branches])
+    x, y = 2 - 3j, 4 + 5j
+    expected = [0, 1j, y, y, x] if condition else [2j, x, -2, x, y]
+    assert graph.evaluate(condition, x, y) == expected
+    assert graph.complex_to_real().evaluate(condition, 2, -3, 4, 5) == [
+        part for value in expected for part in (value.real, value.imag)
+    ]
+    namespace = {}
+    exec(sfg_to_python(graph), namespace)
+    restored = namespace["sfg"]
+    assert restored.evaluate(condition, x, y) == expected
+    (exchange,) = restored.find_by_type(ConditionalSwap)
+    assert exchange.name == "exchange"
+    assert exchange.latency == 3
+    assert exchange.execution_time == 1
+
+
+def test_constant_select_only_has_control_input():
+    condition = Input(signal_type=SignalType.BOOLEAN)
+    select = ConstantSelect(3, -2, condition)
+    assert select.input_count == 1
+    graph = SFG([condition], [Output(select)])
+    assert graph.evaluate_outputs([0]) == [-2]
+    assert graph.evaluate_outputs([1]) == [3]
+
+
+def test_selector_types():
+    p = Input(signal_type=SignalType.BOOLEAN)
+    assert ConstantSelect(0, 1, p).port_types == (
+        (SignalType.BOOLEAN,),
+        (SignalType.ALGORITHM,),
+    )
+    with pytest.raises(TypeError, match="Incompatible signal types"):
+        _ = ConstantSelect(1, 2, p, signal_type=SignalType.BOOLEAN).port_types
+    with pytest.raises(TypeError, match="Incompatible signal types"):
+        _ = ConstantSemiSelect(0.5, p, Input(signal_type=SignalType.INTEGER)).port_types
+    with pytest.raises(TypeError, match="constant_on_true"):
+        ConstantSemiSelect(constant_on_true=1)
+
+
+@pytest.mark.parametrize(
+    "factory", [Select, ConstantSelect, ConstantSemiSelect, ConditionalSwap]
+)
+def test_selector_control_is_boolean(factory):
+    assert factory().input(0).signal_type is SignalType.BOOLEAN
+    for kind in (SignalType.INTEGER, SignalType.ALGORITHM):
+        with pytest.raises(TypeError, match="Incompatible signal types"):
+            _ = factory(condition=Input(signal_type=kind)).port_types
+
+
+@pytest.mark.parametrize("simulator", [Simulation, FastSimulation])
+def test_selectors_finite_precision(simulator):
+    p, x = Input(signal_type=SignalType.BOOLEAN), Input()
+    constant = ConstantSelect(7, 0.49, p)
+    semi = ConstantSemiSelect(-7, p, x, constant_on_true=False)
+    swap = ConditionalSwap(p, constant, semi)
+    graph = SFG([p, x], [Output(port) for port in swap.outputs])
+    dt = DataType((3, 2), overflow_mode=OverflowMode.SATURATION)
+    sim = simulator(graph, [[1, 0], [1.5, 2]], data_type=dt)
+    assert sim.step() == [1.5, 3.75]
+    assert sim.step() == [0.25, -4]
+
+
+@pytest.mark.parametrize("simulator", [Simulation, FastSimulation])
+@pytest.mark.parametrize("kind", [SignalType.BOOLEAN, SignalType.INTEGER])
+def test_selector_logical_data(simulator, kind):
+    p = Input(signal_type=SignalType.BOOLEAN)
+    x = Input(signal_type=kind)
+    high = 1 if kind == SignalType.BOOLEAN else 2**80 + 1
+    c = ConstantSelect(high, 0, p, signal_type=kind)
+    s = ConstantSemiSelect(high, p, x, constant_on_true=False)
+    graph = SFG([p, x], [Output(port) for port in ConditionalSwap(p, c, s).outputs])
+    # Neither a boolean one nor a wide integer fits the signed Q1.7 data path.
+    sim = simulator(graph, [[1, 0], [0, 0]], data_type=DataType(8))
+    assert sim.step() == [0, high]
+    assert sim.step() == [0, high]
+
+
+def test_selector_exports():
+    a, b = Input(real_valued=True), Input(real_valued=True)
+    p = GreaterThan(a, b)
+    branches = [
+        ConstantSelect(0, 2, p),
+        ConstantSemiSelect(1, p, a),
+        *ConditionalSwap(p, a, b).outputs,
+    ]
+    graph = SFG([a, b], [Output(port) for port in branches])
+    assert graph.to_lean().count("if v0 then") == 4
+    model = graph.to_sympy()
+    x, y = model.inputs
+    for left, right in [(2, 1), (-1, 3)]:
+        assert list(model.outputs.subs({x: left, y: right})) == graph.evaluate(
+            left, right
+        )
 
 
 @pytest.mark.parametrize("replacement", [0, 1, -3.25, 2 + 3j])
@@ -123,7 +244,7 @@ def test_qr_norm_guard_uses_safe_reciprocal(data_type, pe):
         ],
         "guard",
     )
-    assert len(graph.find_by_type(SafeReciprocal)) == 1
+    assert len(graph.find_by_type(SafeReciprocalWithIndicator)) == 1
     assert not graph.find_by_type(CopySign)
     for value in (0, 1e-300, 0.5, 5):
         inputs = [value, 0] if data_type == "split" else [value]
@@ -139,7 +260,7 @@ def test_qr_norm_guard_uses_safe_reciprocal(data_type, pe):
 def test_qr_graph_uses_norm_guards(generator, method, data_type):
     graph = generator(3, method=method, data_type=data_type)
     assert bool(graph.find_by_type(ReplaceZero)) == (method == "householder")
-    guards = graph.find_by_type(SafeReciprocal)
+    guards = graph.find_by_type(SafeReciprocalWithIndicator)
     assert bool(guards) == (method == "givens" or data_type != "real")
     assert all(guard.real_valued for guard in guards)
     # CopySign remains only for the actual Householder sign choice.

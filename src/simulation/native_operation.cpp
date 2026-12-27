@@ -168,7 +168,7 @@ std::optional<native_operation> compile_native_operation(nb::handle op, std::siz
 			auto const b = mul_j ? (x[1] / scale1) * imaginary_unit : x[1] / scale1;
 			return (is_add ? a + b : a - b) / scale_out;
 		};
-	} else if (type == operation_type::replacezeroind || type == operation_type::saferec) {
+	} else if (type == operation_type::replacezeroind || type == operation_type::saferec || type == operation_type::saferecind) {
 		auto const real_valued = nb::cast<std::optional<bool>>(op.attr("real_valued")).value_or(false);
 		evaluate = [=](auto x) -> number {
 			auto const a = real_valued ? number{x[0].real()} : x[0];
@@ -176,7 +176,7 @@ std::optional<native_operation> compile_native_operation(nb::handle op, std::siz
 				return 1.0;
 			if (output == 1)
 				return 0.0;
-			return type == operation_type::saferec ? 1.0 / a : a;
+			return type == operation_type::replacezeroind ? a : 1.0 / a;
 		};
 	} else if (type == operation_type::div || type == operation_type::sqrt || type == operation_type::abs || type == operation_type::rec ||
 			   type == operation_type::recsqrt || type == operation_type::replacezero) {
@@ -270,6 +270,22 @@ std::optional<native_operation> compile_native_operation(nb::handle op, std::siz
 	} else if (type == operation_type::select) {
 		evaluate = [](auto x) {
 			return x[0] != number{} ? x[1] : x[2];
+		};
+	} else if (type == operation_type::cselect) {
+		auto const yes = nb::cast<number>(op.attr("value0"));
+		auto const no = nb::cast<number>(op.attr("value1"));
+		evaluate = [=](auto x) {
+			return x[0] != number{} ? yes : no;
+		};
+	} else if (type == operation_type::csemiselect) {
+		auto const value = nb::cast<number>(op.attr("value"));
+		auto const on_true = nb::cast<bool>(op.attr("constant_on_true"));
+		evaluate = [=](auto x) {
+			return (x[0] != number{}) == on_true ? value : x[1];
+		};
+	} else if (type == operation_type::cswap) {
+		evaluate = [=](auto x) {
+			return x[x[0] != number{} ? 2 - output : 1 + output];
 		};
 	} else if (type == operation_type::c2r) {
 		evaluate = [=](auto x) -> number {

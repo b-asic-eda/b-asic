@@ -5,7 +5,7 @@ from itertools import combinations
 import numpy as np
 import pytest
 
-from b_asic.comparison_operations import Select
+from b_asic.comparison_operations import ConditionalSwap, ConstantSemiSelect, Select
 from b_asic.core_operations import (
     Absolute,
     Constant,
@@ -1239,6 +1239,8 @@ def test_fused_divide_and_conquer_leaves(dense, use_pivot):
 
 def test_tridiagonal_deflation():
     graph = tridiagonal_eigenvalue_decomposition(4, iterations=10)
+    assert graph.find_by_type(ConditionalSwap)
+    assert graph.find_by_type(ConstantSemiSelect)
     for diagonal, lower in [
         ([0, 0, 0, 0], [0, 0, 0]),
         ([3, -1, 3, -1], [2, 0, 2]),  # two identical disconnected blocks

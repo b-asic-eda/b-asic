@@ -166,6 +166,24 @@ class _RealValuedOperation(AbstractOperation):
         return copied
 
 
+def _evaluate_literal(op: AbstractOperation, value: Num, data_type) -> Num:
+    """Preserve the literal's precision until the consuming operation casts it."""
+    if isinstance(value, (apy.APyFixed, apy.APyFloat)):
+        return value if data_type is not None else float(value)
+    if isinstance(value, (apy.APyCFixed, apy.APyCFloat)):
+        return value if data_type is not None else complex(value)
+    if data_type is None:
+        return value
+    if data_type.num_repr == NumRepresentation.FLOATING_POINT:
+        return op._cast_to_data_type(value, data_type)
+    int_bits, frac_bits = _fixed_point_bits(value.real, True)
+    if isinstance(value, complex):
+        imag_int_bits, imag_frac_bits = _fixed_point_bits(value.imag, True)
+        int_bits = max(int_bits, imag_int_bits)
+        frac_bits = max(frac_bits, imag_frac_bits)
+    return apy.fx(value, int_bits, frac_bits, force_complex=data_type.is_complex)
+
+
 class Constant(AbstractOperation):
     r"""
     Constant value operation.
@@ -231,21 +249,7 @@ class Constant(AbstractOperation):
         return context.coefficient(self)
 
     def evaluate(self, data_type=None) -> Num:
-        value = self.value
-        if isinstance(value, (apy.APyFixed, apy.APyFloat)):
-            return value if data_type is not None else float(value)
-        if isinstance(value, (apy.APyCFixed, apy.APyCFloat)):
-            return value if data_type is not None else complex(value)
-        if data_type is None:
-            return value
-        if data_type.num_repr == NumRepresentation.FLOATING_POINT:
-            return self._cast_to_data_type(value, data_type)
-        int_bits, frac_bits = _fixed_point_bits(value.real, True)
-        if isinstance(value, complex):
-            imag_int_bits, imag_frac_bits = _fixed_point_bits(value.imag, True)
-            int_bits = max(int_bits, imag_int_bits)
-            frac_bits = max(frac_bits, imag_frac_bits)
-        return apy.fx(value, int_bits, frac_bits, force_complex=data_type.is_complex)
+        return _evaluate_literal(self, self.value, data_type)
 
     @property
     def value(self) -> Num:

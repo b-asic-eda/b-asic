@@ -4,7 +4,7 @@ from collections import Counter
 from collections.abc import Iterator
 from typing import cast
 
-from b_asic.comparison_operations import Select
+from b_asic.comparison_operations import Select, _Selector
 from b_asic.core_operations import Max, Min
 from b_asic.operation import Operation
 from b_asic.port import OutputPort
@@ -45,7 +45,9 @@ def _select_alignments(
         or (left.input_count, left.output_count)
         != (right.input_count, right.output_count)
         or yes.index != no.index
-        or isinstance(left, (Select, Delay, Compression, Expansion, SFG, Input, Output))
+        or isinstance(
+            left, (_Selector, Delay, Compression, Expansion, SFG, Input, Output)
+        )
     ):
         return
     # Each occurrence of this ordered pair accounts for one use of each

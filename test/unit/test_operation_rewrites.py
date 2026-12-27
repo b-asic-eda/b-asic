@@ -26,6 +26,7 @@ from b_asic import (
     RightShift,
     Rotation,
     SafeReciprocal,
+    SafeReciprocalWithIndicator,
     Select,
     Shift,
     SignalType,
@@ -138,6 +139,16 @@ def test_reciprocal_to_safe_reciprocal(real_valued):
 
     assert not result.find_by_type(Reciprocal)
     (guard,) = result.find_by_type(SafeReciprocal)
+    assert guard.output_count == 1
+    assert not result.find_by_type(Sink)
+    assert guard.name == reciprocal.name
+    assert guard.real_valued is real_valued
+    assert result.evaluate(0) == [1, 1]
+    assert result.evaluate(2 + 3j) == graph.evaluate(2 + 3j)
+
+    result = result.rewrite(SafeReciprocalWithIndicator, SafeReciprocal)
+    assert not result.find_by_type(SafeReciprocal)
+    (guard,) = result.find_by_type(SafeReciprocalWithIndicator)
     assert guard.name == reciprocal.name
     assert guard.real_valued is real_valued
     (sink,) = result.find_by_type(Sink)

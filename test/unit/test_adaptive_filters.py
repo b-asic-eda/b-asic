@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from b_asic.comparison_operations import Select
+from b_asic.comparison_operations import ConstantSemiSelect, Select
 from b_asic.core_operations import ComplexConjugate, GivensRotation, Multiplication
 from b_asic.fft_operations import R2Butterfly
 from b_asic.sfg_generators import (
@@ -209,9 +209,9 @@ def test_lms_variants(method):
     _check_outputs(graph, x, d, expected)
     if method.startswith("sign"):
         expanded = graph.expand(ConditionalNegation)
-        assert len(expanded.find_by_type(Select)) == 2 * len(
-            graph.find_by_type(ConditionalNegation)
-        )
+        count = len(graph.find_by_type(ConditionalNegation))
+        assert len(expanded.find_by_type(Select)) == count
+        assert len(expanded.find_by_type(ConstantSemiSelect)) == count
         _check_outputs(expanded, x, d, expected)
 
 
