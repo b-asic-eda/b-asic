@@ -1,4 +1,4 @@
-"""QR column permutations, parallel elimination and modified rotations."""
+"""QR column permutations, rotation variants and Cholesky QR."""
 
 import numpy as np
 import pytest
@@ -7,6 +7,7 @@ from b_asic.comparison_operations import GreaterThan
 from b_asic.core_operations import (
     GivensRotation,
     Hypot,
+    Reciprocal,
     ReciprocalSquareRoot,
     SquareRoot,
 )
@@ -19,6 +20,7 @@ from b_asic.sfg_generators.matrix_decomposition import _givens_pairs
 from b_asic.special_arithmetic_operations import SafeReciprocalWithIndicator
 
 _METHODS = ("householder", "givens", "tree_givens", "fast_givens")
+_CHOLESKY_METHODS = ("cholesky", "cholesky2")
 
 
 def _pack(values, data_type):
@@ -50,6 +52,95 @@ def _factors(graph, matrix, data_type, pivoting, *, complete=False):
             # The winning residual norm must dominate every remaining column.
             assert abs(r[k, k]) + 1e-12 >= np.max(np.linalg.norm(r[k:, k:], axis=0))
     return p
+
+
+@pytest.mark.parametrize("method", _CHOLESKY_METHODS)
+@pytest.mark.parametrize(("m", "n"), [(1, 1), (4, 1), (3, 3), (6, 3)])
+@pytest.mark.parametrize(
+    ("data_type", "pe", "product"),
+    [
+        ("real", None, "four"),
+        ("complex", "mads", "four"),
+        ("split", "addsub", "three"),
+        ("split", "mads", "threealt"),
+    ],
+)
+def test_cholesky_qr_factors(method, m, n, data_type, pe, product):
+    kwargs = {
+        "method": method,
+        "pe": pe,
+        "data_type": data_type,
+        "multiplication_method": product,
+        "mem": True,
+    }
+    graph = qr_decomposition(m, n, mode="complete" if m == n else "reduced", **kwargs)
+    r_only = qr_decomposition(m, n, mode="r", **kwargs)
+    for g in (graph, r_only):
+        g.validate_signal_types()
+        assert len(g.find_by_type(ReciprocalSquareRoot)) == n * (
+            1 if method == "cholesky" else 2
+        )
+        assert not g.find_by_type(Reciprocal)
+        if pe == "mads":
+            assert "mul" not in g.operation_counter()
+    assert all(port.memory_name == "R" for port in r_only.output_operations)
+    assert len(r_only.operations) < len(graph.operations)
+    rng = np.random.default_rng(42)
+    matrix = rng.normal(size=(m, n)) + 3 * np.eye(m, n)
+    if data_type != "real":
+        matrix = matrix + 1j * rng.normal(size=(m, n))
+    _factors(graph, matrix, data_type, "none")
+    inputs = _pack(matrix, data_type)
+    r = np.linalg.cholesky(matrix.conj().T @ matrix).conj().T
+    expected = _pack(r[np.triu_indices(n)], data_type)
+    np.testing.assert_allclose(r_only.evaluate_outputs(inputs), expected, atol=1e-12)
+    np.testing.assert_allclose(
+        graph.evaluate_outputs(inputs)[-len(expected) :], expected, atol=1e-12
+    )
+
+
+def test_cholesky_qr_second_pass_recovers_orthogonality():
+    matrix = np.array([[1.0, 1.0], [1.0, 1.00001], [1.0, 0.99999]])
+    errors = []
+    for method in _CHOLESKY_METHODS:
+        graph = qr_decomposition(3, 2, method=method)
+        values = np.asarray(graph.evaluate_outputs(matrix.ravel()))
+        q = values[:6].reshape(3, 2)
+        r = np.zeros((2, 2))
+        r[np.triu_indices(2)] = values[6:]
+        np.testing.assert_allclose(q @ r, matrix, rtol=1e-13)
+        errors.append(np.linalg.norm(q.T @ q - np.eye(2)))
+    assert errors[1] < 1e-13
+    assert errors[1] < errors[0] * 1e-4
+
+
+@pytest.mark.parametrize("method", _CHOLESKY_METHODS)
+def test_cholesky_qr_options_and_schur_leaf(method):
+    with pytest.raises(ValueError, match="M >= N"):
+        qr_decomposition(2, 3, method=method)
+    with pytest.raises(ValueError, match="square"):
+        qr_decomposition(3, 2, method=method, mode="complete")
+    for generator in (qr_decomposition, qr_matrix_inverse):
+        with pytest.raises(ValueError, match="pivoting"):
+            generator(3, method=method, pivoting="index")
+        with pytest.raises(ValueError, match="pe must be"):
+            generator(3, method=method, pe="givens")
+    for mode in ("implicitq", "implicitq_eqs"):
+        with pytest.raises(ValueError, match="mode"):
+            qr_matrix_inverse(3, method=method, mode=mode)
+        with pytest.raises(ValueError, match="mode"):
+            schur_matrix_inverse(
+                4, leaf_method="qr", leaf_options={"method": method, "mode": mode}
+            )
+    graph = schur_matrix_inverse(
+        4, structure="general", leaf_method="qr", leaf_options={"method": method}
+    )
+    matrix = np.eye(4) + np.arange(16.0).reshape(4, 4) / 30
+    np.testing.assert_allclose(
+        graph.evaluate_outputs(matrix.ravel()),
+        np.linalg.inv(matrix).ravel(),
+        atol=1e-12,
+    )
 
 
 @pytest.mark.parametrize("method", _METHODS)
@@ -174,19 +265,27 @@ def test_column_pivots(method, pivoting, data_type):
     _factors(graph, np.zeros_like(matrix), data_type, pivoting)
 
 
-@pytest.mark.parametrize("mode", ["eqs", "mult", "implicitq", "implicitq_eqs"])
 @pytest.mark.parametrize(
-    ("method", "pivoting", "pe"),
+    ("method", "pivoting", "pe", "mode"),
     [
-        ("tree_givens", "none", "givens"),
-        ("fast_givens", "none", None),
-        ("householder", "index", "mads"),
-        ("householder", "tournament", None),
-        ("givens", "index", "givens"),
-        ("givens", "tournament", "addsub"),
-        ("tree_givens", "tournament", "givens"),
-        ("fast_givens", "index", "mads"),
-        ("fast_givens", "tournament", "addsub"),
+        (method, pivoting, pe, mode)
+        for mode in ("eqs", "mult", "implicitq", "implicitq_eqs")
+        for method, pivoting, pe in [
+            ("tree_givens", "none", "givens"),
+            ("fast_givens", "none", None),
+            ("householder", "index", "mads"),
+            ("householder", "tournament", None),
+            ("givens", "index", "givens"),
+            ("givens", "tournament", "addsub"),
+            ("tree_givens", "tournament", "givens"),
+            ("fast_givens", "index", "mads"),
+            ("fast_givens", "tournament", "addsub"),
+        ]
+    ]
+    + [
+        (method, "none", "mads", mode)
+        for method in _CHOLESKY_METHODS
+        for mode in ("eqs", "mult")
     ],
 )
 @pytest.mark.parametrize(
@@ -212,6 +311,11 @@ def test_qr_variant_inverse(method, pivoting, pe, mode, structure, data_type, pr
         mem=True,
     )
     graph.validate_signal_types()
+    if method in _CHOLESKY_METHODS:
+        assert not graph.find_by_type(Reciprocal)
+        assert len(graph.find_by_type(ReciprocalSquareRoot)) == n * (
+            1 if method == "cholesky" else 2
+        )
     if method == "fast_givens":
         for op in (Hypot, SquareRoot, ReciprocalSquareRoot):
             assert not graph.find_by_type(op)

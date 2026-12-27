@@ -25,7 +25,7 @@ For matrices with a known diagonal or block pattern, see
      - Invert a general matrix with tournament or index-based partial
        pivoting, or without pivoting. Uses full row-major input and output.
    * - :func:`qr_matrix_inverse`
-     - Use Householder or Givens QR for nonsingular general, symmetric
+     - Use Householder, Givens or Cholesky QR for nonsingular general, symmetric
        or Hermitian matrices.
    * - :func:`cholesky_matrix_inverse`
      - Invert a positive-definite matrix using Cholesky factors, with
@@ -73,11 +73,19 @@ API reference
 QR inversion and column pivoting
 ================================
 
-All four inverse modes support the :ref:`QR methods and pivoting options
-<qr-methods>`. For :math:`AP=QR`, the graph computes :math:`R^{-1}Q^H`
+All four inverse modes support the Householder and Givens methods
+with or without :ref:`column pivoting <qr-methods>`.
+For :math:`AP=QR`, the graph computes :math:`R^{-1}Q^H`
 and replays column exchanges in reverse as row exchanges, returning
 :math:`A^{-1}=PR^{-1}Q^H`. Pivoted graphs restore row order before
 packing and do not output a separate permutation.
+
+``method="cholesky"`` and ``method="cholesky2"`` support ``mode="eqs"``
+and ``mode="mult"`` without column pivoting. Both reuse the reciprocal
+diagonal from each Cholesky pass. Unlike :func:`cholesky_matrix_inverse`,
+these methods factor the Gram matrix, not the input itself. The input need
+not be Hermitian or positive definite, but the computed Gram matrix must
+be positive definite.
 
 :func:`qr_matrix_inverse` defaults to ``structure="hermitian"``, with
 packed lower-triangular input and output. For complex symmetric matrices

@@ -83,10 +83,11 @@ modes are:
      - Not formed
      - :math:`K\times N`
 
-For tall inputs, reduced QR applies the stored transformations in reverse
-from the right to the first :math:`K` rows of the identity to form
-:math:`Q^H`. This avoids building the remaining columns of Q. For wide
-and square matrices, reduced and complete QR have the same shapes.
+For tall inputs, reduced Householder and Givens QR apply the stored
+transformations in reverse from the right to the first :math:`K` rows
+of the identity to form :math:`Q^H`. This avoids building the remaining
+columns of Q. For wide and square matrices, reduced and complete QR have
+the same shapes.
 
 :func:`qr_matrix_inverse` still requires a square matrix and uses ``mode``
 to select the inverse recovery algorithm. Both generators support the
@@ -98,7 +99,7 @@ selects sequential Givens.
    :widths: 25 75
 
    * - ``method``
-     - Elimination
+     - Factorization
    * - ``"householder"``
      - One reflector per column. With pivoting the reflector reuses the
        winning column norm.
@@ -112,6 +113,26 @@ selects sequential Givens.
      - Use scaled, nonunitary row updates. Normalize the resulting rows
        of :math:`Q^H` and :math:`R` once for decomposition. Inversion
        cancels the scaling and needs no square roots.
+   * - ``"cholesky"``
+     - Form the lower triangle of :math:`A^H A`, factor it as :math:`R^H R`
+       and solve :math:`QR=A` row by row. No triangular inverse is formed.
+   * - ``"cholesky2"``
+     - Repeat Cholesky QR on :math:`Q_1` to improve orthogonality.
+       Return :math:`Q_2` and :math:`R_2 R_1`, multiplying only the upper triangles.
+
+Cholesky QR requires full column rank, :math:`M\ge N` and ``pivoting="none"``.
+For tall inputs choose ``"reduced"`` or ``"r"``; square inputs also support
+``"complete"``. With ``mode="r"`` the last solve is omitted. CholeskyQR2
+still forms :math:`Q_1` for its second Gram matrix. For example::
+
+    from b_asic.sfg_generators import qr_decomposition
+
+    factors = qr_decomposition(8, 3, method="cholesky2")
+    r_only = qr_decomposition(8, 3, method="cholesky", mode="r")
+
+Forming the Gram matrix squares the 2-norm condition number. The second
+pass cannot repair a failed first Cholesky factorization. Use Householder
+QR when the input may be rank deficient or ill-conditioned.
 
 Only ``"givens"`` and ``"tree_givens"`` support the dedicated ``pe="givens"``
 rotation. Fast Givens trades normalization for comparisons, swaps and

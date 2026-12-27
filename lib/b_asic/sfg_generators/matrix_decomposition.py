@@ -492,7 +492,9 @@ def qr_decomposition(
     name: str | None = None,
     *,
     mode: Literal["reduced", "complete", "r"] = "reduced",
-    method: Literal["householder", "givens", "tree_givens", "fast_givens"]
+    method: Literal[
+        "householder", "givens", "tree_givens", "fast_givens", "cholesky", "cholesky2"
+    ]
     | None = None,
     pivoting: Literal["none", "index", "tournament"] = "none",
     pe: Literal["addsub", "mads", "givens"] | None = None,
@@ -518,7 +520,8 @@ def qr_decomposition(
     Parameters
     ----------
     M : int
-        Positive number of rows. Rank-deficient inputs are supported.
+        Positive number of rows. Only the Cholesky methods require full
+        column rank.
     N : int, optional
         Positive number of columns. One dimension alone specifies a square
         matrix. The previous ``qr_decomposition(N, name)`` form is also accepted.
@@ -529,13 +532,19 @@ def qr_decomposition(
         Complete QR returns :math:`M\times M` Q and :math:`M\times N` R.
         ``"r"`` skips forming Q. All three modes use identical packed R
         layouts, omitting structural zeros below the diagonal.
-    method : {"householder", "givens", "tree_givens", "fast_givens"}, optional
+    method : {"householder", "givens", "tree_givens", "fast_givens", "cholesky", "cholesky2"}, optional
         Default to Householder reflections unless ``pe="givens"`` is selected.
         ``"givens"`` eliminates entries sequentially against the pivot row.
         ``"tree_givens"`` rotates disjoint pairs in a balanced reduction.
         Both use identity rotations for zero pairs. ``"fast_givens"`` uses
         modified rotations and normalizes the rows of :math:`R` and
         :math:`Q^H` only after elimination.
+
+        ``"cholesky"`` factors :math:`A^H A=R^H R` and solves :math:`QR=A`.
+        ``"cholesky2"`` repeats this on the first Q to improve orthogonality.
+        Both require :math:`M\ge N`, full column rank, no pivoting and a
+        positive-definite computed Gram matrix. Tall inputs support only
+        ``"reduced"`` and ``"r"``. Use Householder for ill-conditioned inputs.
     pivoting : {"none", "index", "tournament"}, default: "none"
         With pivoting, select the largest trailing column norm at each
         step, preferring the first current column on ties. ``"index"``
@@ -586,6 +595,11 @@ def qr_decomposition(
     N = M if N is None else N
     method = _validate_qr_arguments(N, method, pe, pivoting)
     _validate_choice(mode, "mode", ("reduced", "complete", "r"))
+    if method in _CHOLESKY_QR_METHODS:
+        if M < N:
+            raise ValueError("Cholesky QR requires M >= N")
+        if M > N and mode == "complete":
+            raise ValueError("Complete Cholesky QR requires a square matrix")
     arithmetic = _MatrixArithmetic(data_type, multiplication_method, pe)
     matrix = _general_matrix_input(M, arithmetic, mem, columns=N, memory_name="A")
     R, QH, _, _, routes = _qr_factorization(
@@ -1442,6 +1456,62 @@ def _gram_matrix(matrix, a):
     return gram
 
 
+def _cholesky_qr_pass(matrix, a, *, form_q=True, diagonal=True):
+    """Factor the Gram matrix and optionally solve Q R = A along each row."""
+    gram = _gram_matrix(matrix, a)
+    L, inv_diag = _cholesky_decomposition(gram, a, diagonal=diagonal)
+    n = len(gram)
+    # R = L^H. Share each conjugated entry across all right-hand sides.
+    R = [[None] * n for _ in range(n)]
+    pivots = [inv_diag[j][j] for j in range(n)]
+    for j in range(n):
+        R[j][j] = L[j][j]
+        for i in range(j):
+            R[i][j] = a.conjugate(L[j][i])
+    if not form_q:
+        return R, None, pivots
+
+    Q = []
+    for row in matrix:
+        q_row = []
+        for j, value in enumerate(row):
+            for k in range(j):
+                value = _qr_mac(a, value, q_row[k], R[k][j], False)
+            q_row.append(_qr_mac(a, None, value, pivots[j]))
+        Q.append(q_row)
+    _materialize_split(a, Q)
+    return R, Q, pivots
+
+
+def _cholesky_qr(matrix, a, method, *, form_q, for_inverse):
+    """Combine the upper factors in reverse pass order, R = R2 R1."""
+    twice = method == "cholesky2"
+    R, Q, pivots = _cholesky_qr_pass(
+        matrix, a, form_q=form_q or twice, diagonal=twice or not for_inverse
+    )
+    if twice:
+        R2, Q, pivots2 = _cholesky_qr_pass(Q, a, form_q=form_q)
+        # Ascending rows allow overwriting R1 without losing later operands.
+        for i in range(len(R)):
+            if for_inverse:
+                # The inverse kernels read only the reciprocal diagonal.
+                pivots[i] = _qr_mac(a, None, pivots[i], pivots2[i])
+                R[i][i] = None
+            else:
+                R[i][i] = _qr_mac(a, None, R2[i][i], R[i][i])
+            for j in range(i + 1, len(R)):
+                entry = None
+                for k in range(i, j + 1):
+                    entry = _qr_mac(a, entry, R2[i][k], R[k][j])
+                R[i][j] = entry
+    QH = (
+        [[a.conjugate(x, lazy=True) for x in col] for col in zip(*Q, strict=True)]
+        if form_q
+        else None
+    )
+    return R, QH, [], pivots if for_inverse else [], []
+
+
 def _block_power(packed, iterations, shift, a, real):
     """Orthogonal iteration with Cholesky QR on a shifted Hermitian matrix."""
     n = len(packed)
@@ -1449,19 +1519,7 @@ def _block_power(packed, iterations, shift, a, real):
     # The first product A @ I is just the expanded input.
     Z = matrix
     for _ in range(iterations):
-        gram = _gram_matrix(Z, a)
-
-        # G = L L^H. Solve V L^H = Z by forward substitution along each row.
-        L, inv_diag = _cholesky_decomposition(gram, a)
-        V = []
-        for row in Z:
-            v_row = []
-            for j, value in enumerate(row):
-                for k in range(j):
-                    value = _qr_mac(a, value, v_row[k], a.conjugate(L[j][k]), False)
-                v_row.append(_qr_mac(a, None, value, inv_diag[j][j]))
-            V.append(v_row)
-        _materialize_split(a, V)
+        _, V, _ = _cholesky_qr_pass(Z, a, diagonal=False)
 
         # The last product is reused by the Rayleigh quotients.
         Z = []
@@ -2607,20 +2665,29 @@ def _validate_decomposition_arguments(N, pe, *, allow_givens=False):
     _validate_pe(pe, allow_givens=allow_givens)
 
 
+_CHOLESKY_QR_METHODS = {"cholesky": "Cholesky", "cholesky2": "Two-pass Cholesky"}
 _QR_METHODS = {
     "householder": "Householder",
     "givens": "Givens",
     "tree_givens": "Tree Givens",
     "fast_givens": "Fast Givens",
+    **_CHOLESKY_QR_METHODS,
 }
+
+
+def _validate_qr_method(method, pivoting, *, prefix=""):
+    """Check method and pivoting for standalone QR and Schur leaves."""
+    _validate_choice(method, f"{prefix}method", tuple(_QR_METHODS))
+    _validate_choice(pivoting, f"{prefix}pivoting", ("none", "index", "tournament"))
+    if method in _CHOLESKY_QR_METHODS and pivoting != "none":
+        raise ValueError("Cholesky QR does not support column pivoting")
 
 
 def _validate_qr_arguments(N, method, pe, pivoting):
     """Resolve the default factorization before validating the selected PE."""
     if method is None:
         method = "givens" if pe == "givens" else "householder"
-    _validate_choice(method, "method", tuple(_QR_METHODS))
-    _validate_choice(pivoting, "pivoting", ("none", "index", "tournament"))
+    _validate_qr_method(method, pivoting)
     if pe == "givens" and method not in ("givens", "tree_givens"):
         raise ValueError(
             f'pe must be "addsub", "mads", or None for {_QR_METHODS[method]} QR'
@@ -2982,6 +3049,10 @@ def _qr_factorization(
     pivoting="none",
 ):
     """Return R, optional Q^H, implicit updates, reciprocal pivots and column routes."""
+    if method in _CHOLESKY_QR_METHODS:
+        return _cholesky_qr(
+            matrix, arithmetic, method, form_q=form_q, for_inverse=for_inverse
+        )
     M, N = len(matrix), len(matrix[0])
     K = min(M, N)
     R = [row.copy() for row in matrix]

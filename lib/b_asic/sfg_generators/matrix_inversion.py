@@ -61,6 +61,7 @@ from b_asic.sfg import SFG
 from b_asic.sfg_generators._matrix_arithmetic import _MatrixArithmetic
 from b_asic.sfg_generators._validation import _positive_int, _validate_choice
 from b_asic.sfg_generators.matrix_decomposition import (
+    _CHOLESKY_QR_METHODS,
     _QR_METHODS,
     _cholesky_decomposition,
     _fast_rotate,
@@ -80,6 +81,7 @@ from b_asic.sfg_generators.matrix_decomposition import (
     _validate_decomposition_arguments,
     _validate_pivot_arguments,
     _validate_qr_arguments,
+    _validate_qr_method,
 )
 from b_asic.special_operations import MemoryWrite, Output
 
@@ -1725,13 +1727,20 @@ def vandermonde_matrix_inverse(
     )
 
 
+def _validate_qr_inverse_mode(method, mode):
+    if method in _CHOLESKY_QR_METHODS and mode not in ("eqs", "mult"):
+        raise ValueError('Cholesky QR requires mode="eqs" or "mult"')
+
+
 def qr_matrix_inverse(
     N: int,
     name: str | None = None,
     *,
     structure: Literal["general", "symmetric", "hermitian"] = "hermitian",
     mode: Literal["eqs", "mult", "implicitq", "implicitq_eqs"] = "eqs",
-    method: Literal["householder", "givens", "tree_givens", "fast_givens"]
+    method: Literal[
+        "householder", "givens", "tree_givens", "fast_givens", "cholesky", "cholesky2"
+    ]
     | None = None,
     pivoting: Literal["none", "index", "tournament"] = "none",
     pe: Literal["addsub", "mads", "givens"] | None = None,
@@ -1772,11 +1781,14 @@ def qr_matrix_inverse(
         Unrolling all columns can give the same arithmetic as ``"eqs"``.
         With packed output, implicit updates can still require
         upper-triangular intermediate entries.
-    method : {"householder", "givens", "tree_givens", "fast_givens"}, optional
+    method : {"householder", "givens", "tree_givens", "fast_givens", "cholesky", "cholesky2"}, optional
         Default to Householder reflections unless ``pe="givens"`` is selected.
         Sequential and tree Givens reuse the reciprocal of each final
         rotation norm. Fast Givens uses modified rotations; the diagonal
         scaling cancels between the two factors, so no square roots are needed.
+        ``"cholesky"`` and ``"cholesky2"`` use one or two Cholesky QR passes
+        and reuse the reciprocal diagonals. They require ``"eqs"`` or
+        ``"mult"``, no pivoting and a positive-definite computed Gram matrix.
     pivoting : {"none", "index", "tournament"}, default: "none"
         Optional largest-norm column pivoting as in :func:`qr_decomposition`.
         Both pivoted modes restore the inverse row order before packing.
@@ -1809,6 +1821,7 @@ def qr_matrix_inverse(
     method = _validate_qr_arguments(N, method, pe, pivoting)
     _validate_choice(structure, "structure", ("general", "symmetric", "hermitian"))
     _validate_choice(mode, "mode", ("eqs", "mult", "implicitq", "implicitq_eqs"))
+    _validate_qr_inverse_mode(method, mode)
     arithmetic = _MatrixArithmetic(data_type, multiplication_method, pe)
     if name is None:
         name = f"{_QR_METHODS[method]} QR matrix-inversion"
@@ -3958,10 +3971,10 @@ def _schur_partition(
         if method == "qr":
             options.setdefault("method", "householder")
             options.setdefault("pivoting", "none")
-            _validate_choice(options["method"], "QR leaf method", tuple(_QR_METHODS))
-            _validate_choice(
-                options["pivoting"], "QR leaf pivoting", ("none", "index", "tournament")
+            _validate_qr_method(
+                options["method"], options["pivoting"], prefix="QR leaf "
             )
+            _validate_qr_inverse_mode(options["method"], options["mode"])
         elif method in ("ldlt", "cholesky"):
             if "merge_method" in options:
                 options["merge_method"] = _resolve_merge_method(

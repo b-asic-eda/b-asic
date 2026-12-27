@@ -278,6 +278,8 @@ class _MatrixArithmetic:
         if self.data_type == "real":
             return value
         if self.data_type == "complex":
+            if isinstance(value, _Conjugate):
+                return value.value
             return _Conjugate(value) if lazy else ComplexConjugate(value)
         return value.negate_imaginary()
 
