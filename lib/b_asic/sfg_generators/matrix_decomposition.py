@@ -340,8 +340,9 @@ def _validate_pivot_arguments(N, pe, pivoting, singular_output):
         raise TypeError("singular_output must be a bool")
 
 
-def _general_matrix_input(N, a, mem, *, memory_name=""):
+def _general_matrix_input(M, a, mem, *, columns=None, memory_name=""):
     """Read a full matrix without assuming real diagonal entries."""
+    N = M if columns is None else columns
     return [
         [
             a.input(
@@ -349,7 +350,7 @@ def _general_matrix_input(N, a, mem, *, memory_name=""):
             )
             for j in range(N)
         ]
-        for i in range(N)
+        for i in range(M)
     ]
 
 
@@ -1400,6 +1401,17 @@ def _secular_root(d, weights, active, rho, i, iterations, real, *, form_vector):
     return _qr_addsub(real, d[i], distances[i], False), distances
 
 
+def _gram_matrix(matrix, a):
+    """Build the lower triangle of A^H A, sharing conjugates across products."""
+    gram = [[None] * (i + 1) for i in range(len(matrix[0]))]
+    for row in matrix:
+        for i, value in enumerate(row):
+            left = a.conjugate(value)
+            for j in range(i + 1):
+                gram[i][j] = _qr_mac(a, gram[i][j], left, row[j], real_valued=i == j)
+    return gram
+
+
 def _block_power(packed, iterations, shift, a, real):
     """Orthogonal iteration with Cholesky QR on a shifted Hermitian matrix."""
     n = len(packed)
@@ -1407,17 +1419,7 @@ def _block_power(packed, iterations, shift, a, real):
     # The first product A @ I is just the expanded input.
     Z = matrix
     for _ in range(iterations):
-        gram = []
-        for i in range(n):
-            gram_row = []
-            for j in range(i + 1):
-                entry = None
-                for row in Z:
-                    entry = _qr_mac(
-                        a, entry, a.conjugate(row[i]), row[j], real_valued=i == j
-                    )
-                gram_row.append(entry)
-            gram.append(gram_row)
+        gram = _gram_matrix(Z, a)
 
         # G = L L^H. Solve V L^H = Z by forward substitution along each row.
         L, inv_diag = _cholesky_decomposition(gram, a)

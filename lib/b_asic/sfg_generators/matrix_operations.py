@@ -3,12 +3,15 @@ B-ASIC signal flow graph generators.
 
 This module contains a number of functions generating SFGs for matrix operations.
 
-With ``mem=True``, matrices A, B, and C use separate named memories, each stored
-in row-major order starting at address zero. A has :math:`MN` locations with
+For two-matrix products with ``mem=True``, A, B, and C use separate named
+memories in row-major order starting at zero. A has :math:`MN` locations with
 address :math:`iN + j`; B has :math:`NP` locations with address :math:`iP + j`;
 C has :math:`MP` locations with address :math:`iP + j`. Indices are zero-based.
 The input order is all of A followed by all of B; outputs follow C's row order.
+The Gram matrix generator instead reads A once and writes G, packed by default.
 """
+
+from typing import Literal
 
 from b_asic.core_operations import (
     MAD,
@@ -18,7 +21,12 @@ from b_asic.core_operations import (
     Subtraction,
 )
 from b_asic.sfg import SFG
-from b_asic.sfg_generators._validation import _positive_int
+from b_asic.sfg_generators._matrix_arithmetic import _MatrixArithmetic
+from b_asic.sfg_generators._validation import _positive_int, _validate_pe
+from b_asic.sfg_generators.matrix_decomposition import (
+    _general_matrix_input,
+    _gram_matrix,
+)
 from b_asic.special_operations import Input, MemoryRead, MemoryWrite, Output
 from b_asic.utility_operations import DontCare
 
@@ -125,6 +133,87 @@ def matrix_multiplication(
     outputs = C
 
     return SFG(inputs, outputs, name=name, _take_ownership=True)
+
+
+def gram_matrix(
+    M: int,
+    N: int | None = None,
+    name: str | None = None,
+    *,
+    packed: bool = True,
+    pe: Literal["addsub", "mads"] | None = None,
+    mem: bool = False,
+    data_type: Literal["real", "complex", "split"] = "real",
+    multiplication_method: Literal["four", "three", "threealt"] = "four",
+) -> SFG:
+    r"""
+    Compute the column Gram matrix :math:`G=A^H A` of an :math:`M\times N` matrix.
+
+    Compute only the :math:`N(N+1)/2` distinct inner products
+
+    .. math::
+
+        G_{ij}=\sum_{k=0}^{M-1}\overline{A_{ki}}A_{kj},\qquad 0\le j\le i<N.
+
+    The result is symmetric for real inputs and Hermitian for complex inputs.
+    No symmetry or rank assumption is made about :math:`A`.
+
+    Parameters
+    ----------
+    M : int
+        Positive number of rows of A.
+    N : int, optional
+        Positive number of columns of A. Defaults to M.
+    name : str, optional
+        Graph name. Defaults to ``"Gram matrix"``.
+    packed : bool, default: True
+        Output the lower triangle in row order, including the diagonal.
+        Set to False for full row-major output. Upper entries reuse the
+        conjugated lower entries without additional dot products.
+    pe : {"addsub", "mads", None}, optional
+        Use AddSub, multiply-add/subtract, or separate arithmetic operations.
+    mem : bool, default: False
+        Use named memories A and G. Input address :math:`iN+j` corresponds
+        to :math:`A_{ij}`. Output :math:`G_{ij}` has packed address
+        :math:`i(i+1)/2+j` or full address :math:`iN+j`.
+    data_type : {"real", "complex", "split"}, default: "real"
+        Real, native complex or split real arithmetic. Split interfaces
+        interleave real and imaginary parts at addresses :math:`2p` and
+        :math:`2p+1`. Imaginary diagonal outputs are zero.
+    multiplication_method : {"four", "three", "threealt"}, default: "four"
+        Split complex product implementation. Diagonal terms always use
+        just two real squares per complex input.
+
+    Returns
+    -------
+    :class:`~b_asic.sfg.SFG`
+        :math:`MN` row-major entries ``A[i,j]`` and :math:`N(N+1)/2` packed
+        or :math:`N^2` full entries ``G[i,j]``. The packed layout matches
+        :func:`cholesky_decomposition`.
+    """
+    N = M if N is None else N
+    _positive_int(M, "M")
+    _positive_int(N, "N")
+    _validate_pe(pe)
+    if not isinstance(packed, bool):
+        raise TypeError("packed must be a bool")
+    a = _MatrixArithmetic(data_type, multiplication_method, pe)
+    matrix = _general_matrix_input(M, a, mem, columns=N, memory_name="A")
+    gram = _gram_matrix(matrix, a)
+    outputs = [
+        a.output(
+            i,
+            j,
+            a.real_part(gram[i][i]) if i == j else a.matrix_entry(gram, i, j),
+            mem,
+            name=f"G[{i},{j}]",
+            memory_name="G",
+            address=None if packed else i * N + j,
+        )
+        for i in range(N)
+        for j in range(i + 1 if packed else N)
+    ]
+    return a.graph(outputs, "Gram matrix" if name is None else name)
 
 
 def strassen_matrix_multiplication(
