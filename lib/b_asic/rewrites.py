@@ -1265,6 +1265,8 @@ def _find(
     targets: set[GraphID],
     within: set[GraphID],
 ) -> list[RewriteMatch]:
+    from b_asic._rewrite_rules import _ReciprocalSquareRootRule  # noqa: PLC0415
+
     # Search is read-only. Discard compatibility results before graph mutation
     # or another pass, and preserve evaluation of arbitrary user callbacks.
     cached_node_matches = lru_cache(maxsize=None)(_node_matches)
@@ -1314,6 +1316,11 @@ def _find(
             count > available_types.get(operation_type, 0)
             for operation_type, count in required_types.items()
         ):
+            continue
+        if isinstance(rule, _ReciprocalSquareRootRule):
+            result.extend(
+                rule.matches(graph, operations_by_type[type(anchor)], targets, within)
+            )
             continue
         pure_node_match = (
             rule.node_match is None or rule.node_match is _match_variable_value

@@ -259,6 +259,10 @@ Rows with ``*`` group rule families with generated variants;
      - ``arithmetic``, ``sharing``
      - ``(a*b, (-a)*b)``
      - ``(u, -u)``, where ``u=a*b`` is computed once
+   * - ``arithmetic.reciprocal_square_root``
+     - ``arithmetic``, ``sharing``
+     - ``1/sqrt(x)``, optionally also ``sqrt(x)``
+     - ``r = rsqrt(x)``, optionally also ``x*r``
    * - ``complex.absolute_conjugate``
      - ``arithmetic``, ``complex``
      - ``abs(conj(x))``
@@ -581,6 +585,35 @@ The result is an explicit left/right shift, or wiring if the net amount is
 zero. Repeated passes fold longer chains. These are algebraic transformations;
 in particular, canceling opposite shifts does not preserve intermediate
 fixed-point rounding or overflow.
+
+Sharing a reciprocal square root
+--------------------------------
+
+Use ``arithmetic.reciprocal_square_root`` to replace a square root followed
+by a reciprocal with one :class:`~b_asic.core_operations.ReciprocalSquareRoot`.
+If another branch uses the square root, a single multiplication reconstructs
+it from the same reciprocal square root. No multiplication is needed when
+only the reciprocal result has multiple consumers.
+
+.. code-block:: python
+
+    from b_asic import Input, Output, Reciprocal, SFG, SquareRoot
+
+    x = Input()
+    root = SquareRoot(x)
+    graph = SFG(x, [Output(root), Output(Reciprocal(root))])
+    shared = graph.transform("arithmetic.reciprocal_square_root")
+    assert shared.evaluate(4) == [2, 0.5]
+
+The rule groups selected direct reciprocals of the same root. Use
+``target`` to select reciprocals. A real-only reciprocal of a complex
+square root is not fused because it first discards the imaginary part.
+
+For a shared root, use this identity on finite, nonzero inputs in the
+square root's domain. At zero, the reconstructed result is
+``0 * inf`` (NaN), not zero. Rounding can also differ. To keep the
+original square root on other branches, use
+``graph.join(SquareRoot, other=Reciprocal)`` instead.
 
 Expanding only the norms in a QR graph
 --------------------------------------

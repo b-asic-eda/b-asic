@@ -21,10 +21,13 @@ from b_asic import (
     Multiplication,
     Negation,
     Output,
+    Reciprocal,
+    ReciprocalSquareRoot,
     RewriteRegistry,
     RewriteRule,
     RightShift,
     Shift,
+    SquareRoot,
     Subtraction,
     available_rewrites,
     get_rewrite,
@@ -34,6 +37,97 @@ from b_asic.fft_operations import R2Butterfly
 from b_asic.rewrites import log
 from b_asic.special_operations import Delay
 from b_asic.utility_operations import DontCare, Sink
+
+
+@pytest.mark.parametrize(
+    "rules", ["arithmetic.reciprocal_square_root", "sharing", "arithmetic", None]
+)
+def test_reciprocal_square_root_without_fanout(rules):
+    x = Input()
+    inverse = Reciprocal(SquareRoot(x), name="inverse")
+    graph = SFG(x, [Output(inverse), Output(inverse)])
+    result = graph.transform(rules)
+    assert not result.find_by_type(SquareRoot)
+    assert not result.find_by_type(Reciprocal)
+    assert not result.find_by_type(Multiplication)
+    (fused,) = result.find_by_type(ReciprocalSquareRoot)
+    assert fused.name == "inverse"
+    assert result.evaluate(4) == [0.5, 0.5]
+    assert result.evaluate(0) == [np.inf, np.inf]
+    assert graph.find_by_type(SquareRoot)
+
+
+@pytest.mark.parametrize("real_valued", [None, False, True])
+def test_reciprocal_square_root_reconstructs_shared_root(real_valued):
+    x = Input()
+    root = SquareRoot(x, real_valued=real_valued)
+    inverse = Reciprocal(root, real_valued=real_valued)
+    graph = SFG(x, [Output(root), Output(inverse), Output(Addition(root, inverse))])
+    (match,) = graph.find_rewrites(
+        "arithmetic.reciprocal_square_root", target=Reciprocal
+    )
+    preview = match.rule.build_replacement(match)
+    assert preview.evaluate(4) == [0.5, 2]
+    result = graph.apply_rewrites(match)
+    assert not result.find_by_type(SquareRoot)
+    assert not result.find_by_type(Reciprocal)
+    (fused,) = result.find_by_type(ReciprocalSquareRoot)
+    (product,) = result.find_by_type(Multiplication)
+    assert fused.real_valued is real_valued
+    assert product.input(1).connected_source is fused.output(0)
+    assert product.output(0).signal_count == 2
+    for value in (4, 17, 3 + 4j):
+        assert result.evaluate(value) == pytest.approx(graph.evaluate(value))
+    assert not result.find_rewrites("arithmetic.reciprocal_square_root")
+
+
+@pytest.mark.parametrize("keep_root", [True, False])
+def test_reciprocal_square_root_shares_multiple_reciprocals(keep_root):
+    x = Input()
+    root = SquareRoot(x)
+    outputs = [Output(Reciprocal(root)), Output(Reciprocal(root, real_valued=False))]
+    if keep_root:
+        outputs.append(Output(root))
+    graph = SFG(x, outputs)
+    (match,) = graph.find_rewrites("arithmetic.reciprocal_square_root")
+    result = graph.apply_rewrites(match)
+    assert len(result.find_by_type(ReciprocalSquareRoot)) == 1
+    assert len(result.find_by_type(Multiplication)) == int(keep_root)
+    assert not result.find_by_type(Reciprocal)
+    assert result.evaluate(9) == pytest.approx(graph.evaluate(9))
+
+
+def test_reciprocal_square_root_respects_region_and_real_projection():
+    x = Input()
+    root = SquareRoot(x, real_valued=False)
+    graph = SFG(
+        x, [Output(Reciprocal(root)), Output(Reciprocal(root, real_valued=True))]
+    )
+    rule = "arithmetic.reciprocal_square_root"
+    assert not graph.find_rewrites(rule, within=Reciprocal)
+    assert not graph.find_rewrites(rule, target=SquareRoot)
+    result = graph.transform(rule)
+    (remaining,) = result.find_by_type(Reciprocal)
+    assert remaining.real_valued
+    assert result.evaluate(3 + 4j) == pytest.approx(graph.evaluate(3 + 4j))
+
+
+def test_reciprocal_square_root_only_fuses_selected_branches():
+    x = Input()
+    root = SquareRoot(x)
+    graph = SFG(
+        x,
+        [
+            Output(Reciprocal(root, name="first")),
+            Output(Reciprocal(root, name="second")),
+        ],
+    )
+    first = graph.find_by_name("first")[0]
+    result = graph.transform("arithmetic.reciprocal_square_root", target=first)
+    (remaining,) = result.find_by_type(Reciprocal)
+    assert remaining.name == "second"
+    assert isinstance(remaining.input(0).connected_source.operation, Multiplication)
+    assert result.evaluate(9) == pytest.approx(graph.evaluate(9))
 
 
 def product_graph(*, extra=None, negated_input=0, product_input=0, root_type=Addition):
