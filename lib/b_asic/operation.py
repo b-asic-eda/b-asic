@@ -736,6 +736,20 @@ class Operation(GraphComponent, SignalSourceProvider):
         """
         return False
 
+    def _join(
+        self, other: "Operation", *, output_index: int = 0, input_index: int = 0
+    ) -> "SFG | None":
+        """
+        Describe a join from this producer's output to the consumer's input.
+
+        Return None for an unsupported edge. Otherwise build an independent,
+        combinational SFG without modifying either operation. Use the consumer's
+        input order, replacing input_index with all producer inputs in order.
+        Return the consumer's outputs in their original order. The enclosing
+        SFG handles fan-out, rewiring, and allocation of graph IDs.
+        """
+        return None
+
     def _sink_propagation(self) -> "SFG | None":
         """
         Replace an operation whose outputs are all unused by sinks on its inputs.

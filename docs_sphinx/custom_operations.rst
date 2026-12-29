@@ -16,7 +16,7 @@ An operation with one parameter
 
 This example computes :math:`y = k x` for an integer coefficient :math:`k`.
 The coefficient is a parameter, not a second signal. The methods after
-``evaluate`` are optional; they let us display, export and rewrite the node.
+``evaluate`` are optional; they let us display, export, rewrite and join the node.
 
 .. code-block:: python
 
@@ -65,6 +65,18 @@ The coefficient is a parameter, not a second signal. The methods after
         @classmethod
         def _from_Negation(cls, op):
             return cls(-1, name=op.name, signal_type=op.signal_type)
+
+        def _join(self, other, *, output_index=0, input_index=0):
+            if type(other) is not Negation or output_index != 0 or input_index != 0:
+                return None
+            x = Input()
+            fused = Gain(
+                -self.param("k"),
+                x,
+                name=other.name or self.name,
+                signal_type=self.signal_type,
+            )
+            return SFG(x, Output(fused))
 
 Try the operation on its own and in a graph:
 
@@ -153,8 +165,9 @@ the graph inlines it. Copy meaningful settings such as the name and signal
 type explicitly. Revisit timing if the implementation changes.
 
 For another example, :class:`~b_asic.special_arithmetic_operations.AbsNeg`
-implements both ``_from_Negation`` and ``_from_Absolute``. To match a pattern
-of **several original nodes**, use :doc:`api/rewrites` instead.
+implements both ``_from_Negation`` and ``_from_Absolute``. To combine two
+adjacent operations, see :ref:`operation-conversion-hooks`. For larger
+patterns, see :doc:`api/rewrites`.
 
 .. _operation-export-hooks:
 
@@ -203,11 +216,58 @@ provide a decomposition. A graph containing only a copy of the same primitive
 does not provide an expansion. An unsupported primitive raises
 ``NotImplementedError`` on export.
 
+.. _operation-conversion-hooks:
+
 Conversion and simplification
 -----------------------------
 
-These hooks have different return conventions. In particular, sign
-propagation changes connections on a working copy, unlike ``rewrite``.
+Use :meth:`~b_asic.sfg.SFG.rewrite` to replace one operation and
+:meth:`~b_asic.sfg.SFG.join` to combine a producer with a direct consumer.
+Both methods rewire a copy of the graph. Their hooks must not modify the
+original operations or connect the replacement to the original graph.
+
+``_rewrite_Substitute(self)``
+    Define this on the **source** operation. Return a fresh operation or
+    SFG with the same ports in the same order. Return ``None`` to skip this
+    instance without trying the fallback. For example, ``Gain._rewrite_Negation``
+    accepts only a gain of :math:`-1`.
+
+``_from_Source(cls, op)``
+    Define this as a ``@classmethod`` on the **replacement** class. B-ASIC
+    calls it only when the source has no ``_rewrite_Substitute`` method.
+    It must return a fresh operation or SFG with matching ports. Both
+    suffixes are Python class names, not graph IDs or ``type_name()`` values.
+    See :ref:`operation-rewrite-hooks` for both directions of the conversion.
+
+``_join(self, other, *, output_index=0, input_index=0)``
+    Define this on the **producer**, even for a backward join. The edge runs
+    from ``self.output(output_index)`` to ``other.input(input_index)``.
+    Return ``None`` if the pair, ports or parameter settings are unsupported.
+    Otherwise return an independent, combinational, single-rate SFG, even
+    when the replacement contains only one operation.
+
+    Start with the consumer's input list and replace the connected input
+    with all producer inputs in port order. Keep the consumer's output
+    order. For example, joining a product into the second input of
+    :math:`c - a b` requires replacement inputs ``[c, a, b]``, whereas
+    :math:`a b - c` requires ``[a, b, c]``.
+
+    The ``Gain`` hook above folds a following negation into the coefficient:
+
+    .. code-block:: python
+
+        x = Input()
+        original = SFG(x, Output(Negation(Gain(3, x))))
+        assert len(original.find_joins(Gain, other=Negation)) == 1
+        joined = original.join(Gain, other=Negation)
+        backward = original.join(Negation, "backward", other=Gain)
+        assert joined.find_by_type(Gain)[0].param("k") == -3
+        assert joined.evaluate(2) == backward.evaluate(2) == -6
+
+    The graph preserves other uses of the producer. Pass
+    ``allow_duplication=False`` to skip shared producers. A join can remove
+    an intermediate rounding step, so check finite-precision behavior and
+    set timing for the new operations before scheduling.
 
 ``_complex_to_real(self, inputs, sinks, **kwargs)``
     Build the real graph for ``complex_to_real()``. Each input is a

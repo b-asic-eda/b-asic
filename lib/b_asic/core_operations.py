@@ -8,7 +8,7 @@ import math
 import numbers
 from abc import abstractmethod
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Self, Union, cast
+from typing import TYPE_CHECKING, Self, cast
 
 import apytypes as apy
 from numpy import abs as np_abs
@@ -17,7 +17,7 @@ from numpy import conjugate, sqrt
 
 from b_asic.data_type import NumRepresentation
 from b_asic.graph_component import Name, TypeName
-from b_asic.operation import AbstractOperation, _ComplexPair
+from b_asic.operation import AbstractOperation, Operation, _ComplexPair
 from b_asic.port import SignalSourceProvider
 from b_asic.signal_type import SignalType, _literal_signal_types
 from b_asic.types import Num, ShapeCoordinates
@@ -44,10 +44,15 @@ def _zero_inputs(operation: AbstractOperation) -> set[int]:
 
 def _simplified_sfg(operation: AbstractOperation, build) -> "SFG":
     """Build an independent replacement with the original input port ordering."""
+    return _single_output_sfg(operation.input_count, build)
+
+
+def _single_output_sfg(input_count: int, build) -> "SFG":
+    """Build an independent graph from a function of its ordered inputs."""
     from b_asic.sfg import SFG  # noqa: PLC0415
     from b_asic.special_operations import Input, Output  # noqa: PLC0415
 
-    inputs = [Input() for _ in operation.inputs]
+    inputs = [Input() for _ in range(input_count)]
     return SFG(inputs, [Output(build(inputs))], _take_ownership=True)
 
 
@@ -76,6 +81,78 @@ def _simplify_add_sub(operation, is_add: bool) -> "SFG | None":
         return result
 
     return _simplified_sfg(operation, build)
+
+
+def _joined_additive(
+    op: "Addition | Subtraction | AddSub",
+    inputs: Sequence[SignalSourceProvider],
+    *,
+    scales: tuple[int, int, int],
+    mul_j: bool,
+    name: Name,
+) -> "Addition | Subtraction | AddSub":
+    """Rebuild the same arithmetic function with new operands and scales."""
+    options = {"is_add": op.is_add} if isinstance(op, AddSub) else {}
+    return type(op)(
+        in0=inputs[0],
+        in1=inputs[1],
+        name=name,
+        in0_scale=scales[0],
+        in1_scale=scales[1],
+        out0_scale=scales[2],
+        mul_j=mul_j,
+        signal_type=op.signal_type,
+        **options,
+    )
+
+
+def _join_shift(
+    op: "Addition | Subtraction | AddSub",
+    shift: "LeftShift | RightShift | Shift",
+    index: int,
+) -> "SFG | None":
+    """Fold a shift into one of the two input scales or the output scale."""
+    scales = [op.in0_scale, op.in1_scale, op.out0_scale]
+    scales[index] += -shift.value if isinstance(shift, LeftShift) else shift.value
+    if scales[index] < 0:
+        return None
+    return _simplified_sfg(
+        op,
+        lambda inputs: _joined_additive(
+            op, inputs, scales=tuple(scales), mul_j=op.mul_j, name=op.name or shift.name
+        ),
+    )
+
+
+def _join_output_shift(
+    self: "Addition | Subtraction | AddSub",
+    other: Operation,
+    *,
+    output_index: int = 0,
+    input_index: int = 0,
+) -> "SFG | None":
+    if (
+        type(other) in (LeftShift, RightShift, Shift)
+        and output_index == input_index == 0
+    ):
+        return _join_shift(self, other, 2)
+    return None
+
+
+def _join_input_shift(
+    self: "LeftShift | RightShift | Shift",
+    other: Operation,
+    *,
+    output_index: int = 0,
+    input_index: int = 0,
+) -> "SFG | None":
+    if (
+        type(other) in (Addition, Subtraction, AddSub)
+        and output_index == 0
+        and input_index in (0, 1)
+    ):
+        return _join_shift(other, self, input_index)
+    return None
 
 
 def _lean_literal(value: Num) -> str:
@@ -381,6 +458,13 @@ class Negation(AbstractOperation):
         inputs = self._get_input_representations(recursive)
         return f"-{inputs[0]}"
 
+    def _join(
+        self, other: Operation, *, output_index: int = 0, input_index: int = 0
+    ) -> "SFG | None":
+        if type(other) is Negation and output_index == input_index == 0:
+            return _simplified_sfg(self, lambda inputs: inputs[0])
+        return None
+
     def evaluate(self, a, data_type=None) -> Num:
         return -a
 
@@ -610,6 +694,8 @@ class Addition(AbstractOperation):
     @property
     def is_swappable(self) -> bool:
         return self.in0_scale == self.in1_scale and not self.mul_j
+
+    _join = _join_output_shift
 
     def evaluate(self, a, b, data_type=None) -> Num:
         if self.in0_scale:
@@ -895,6 +981,8 @@ class Subtraction(AbstractOperation):
         if out0_scale < 0:
             raise ValueError("out0_scale must be non-negative")
         self.set_param("out0_scale", out0_scale)
+
+    _join = _join_output_shift
 
     def evaluate(self, a, b, data_type=None) -> Num:
         if self.in0_scale:
@@ -1208,6 +1296,8 @@ class AddSub(_ScaledBinaryOperation):
     def _operator(self) -> str:
         return "+" if self.is_add else "-"
 
+    _join = _join_output_shift
+
     def evaluate(self, a, b, data_type=None) -> Num:
         a = self._scale(a, self.in0_scale)
         b = self._scale(b, self.in1_scale)
@@ -1392,6 +1482,36 @@ class Multiplication(AbstractOperation):
     def _expr(self, recursive: bool = False) -> str:
         inputs = self._get_input_representations(recursive)
         return f"{inputs[0]} * {inputs[1]}"
+
+    def _join(
+        self, other: Operation, *, output_index: int = 0, input_index: int = 0
+    ) -> "SFG | None":
+        if (
+            type(other) not in (Addition, Subtraction, AddSub)
+            or output_index != 0
+            or input_index not in (0, 1)
+            or other.mul_j
+            or other.in0_scale
+            or other.in1_scale
+            or other.out0_scale
+        ):
+            return None
+
+        def build(inputs):
+            if input_index == 0:
+                a, b, c = inputs
+            else:
+                c, a, b = inputs
+            name = other.name or self.name
+            if isinstance(other, Addition):
+                return MAD(a, b, c, name=name)
+            is_add = isinstance(other, AddSub) and other.is_add
+            # MADS computes c +/- a*b, not a*b - c.
+            if not is_add and input_index == 0:
+                return MADS(True, Negation(c), a, b, name=name)
+            return MADS(is_add, c, a, b, name=name)
+
+        return _single_output_sfg(3, build)
 
     def evaluate(self, a, b, data_type=None) -> Num:
         return a * b
@@ -2085,6 +2205,16 @@ class Hypot(_EuclideanNorm):
     def type_name(cls) -> TypeName:
         return TypeName("hypot")
 
+    def _join(
+        self, other: Operation, *, output_index: int = 0, input_index: int = 0
+    ) -> "SFG | None":
+        if type(other) is Reciprocal and output_index == input_index == 0:
+            return _simplified_sfg(
+                self,
+                lambda inputs: ReciprocalHypot(*inputs, name=other.name or self.name),
+            )
+        return None
+
     def evaluate(self, a, b, data_type=None) -> Num:
         if isinstance(a, SignalSourceProvider):
             return SquareRoot(a * a + b * b, real_valued=True, name=self.name)
@@ -2558,6 +2688,21 @@ class SquareRoot(_RealValuedOperation):
     def _sympy(self, inputs, output_index, context):
         return context.sp.sqrt(inputs[0])
 
+    def _join(
+        self, other: Operation, *, output_index: int = 0, input_index: int = 0
+    ) -> "SFG | None":
+        if type(other) is not Reciprocal or output_index != 0 or input_index != 0:
+            return None
+        if other.real_valued and not self.real_valued:
+            # Taking the real part before the reciprocal is not equivalent.
+            return None
+        return _simplified_sfg(
+            self,
+            lambda inputs: ReciprocalSquareRoot(
+                inputs[0], real_valued=self.real_valued, name=other.name or self.name
+            ),
+        )
+
     def evaluate(self, a, data_type=None) -> Num:
         if isinstance(a, SignalSourceProvider):
             return self.copy(in0=a)
@@ -2709,6 +2854,24 @@ class Absolute(_RealValuedOperation):
     def _sympy(self, inputs, output_index, context):
         return context.sp.Abs(inputs[0])
 
+    def _join(
+        self, other: Operation, *, output_index: int = 0, input_index: int = 0
+    ) -> "SFG | None":
+        if type(other) is not Negation or output_index != 0 or input_index != 0:
+            return None
+        from b_asic.special_arithmetic_operations import AbsNeg, AbsNegMode  # noqa: PLC0415
+
+        return _simplified_sfg(
+            self,
+            lambda inputs: AbsNeg(
+                AbsNegMode.NEGABS,
+                inputs[0],
+                real_valued=self.real_valued,
+                signal_type=self.signal_type,
+                name=other.name or self.name,
+            ),
+        )
+
     def evaluate(self, a, data_type=None) -> Num | Self:
         if isinstance(a, SignalSourceProvider):
             return self.copy(in0=a)
@@ -2823,57 +2986,41 @@ class ImaginaryMultiplication(AbstractOperation):
     def evaluate(self, a, data_type=None) -> Num:
         return a * 1j
 
-    def _join(self, other: "AbstractOperation") -> Union["SFG", None]:
-        from b_asic.sfg import SFG  # noqa: PLC0415
-        from b_asic.special_operations import Input, Output  # noqa: PLC0415
-
-        if not isinstance(other, (Addition, Subtraction, AddSub)):
+    def _join(
+        self, other: Operation, *, output_index: int = 0, input_index: int = 0
+    ) -> "SFG | None":
+        if (
+            type(other) not in (Addition, Subtraction, AddSub)
+            or output_index != 0
+            or input_index not in (0, 1)
+            or (input_index == 0 and other.mul_j)
+        ):
             return None
 
-        in0 = Input()
-        in1 = Input()
-        out0 = Output()
-        second_input = -in1 if other.mul_j else in1
+        def build(inputs):
+            a, b = inputs
+            first, second = other.in0_scale, other.in1_scale
+            if input_index == 0:
+                # The adder can only multiply its second operand by j.
+                a, b = b, a
+                first, second = second, first
+            elif other.mul_j:
+                b = Negation(b)  # j * j = -1
+            result = _joined_additive(
+                other,
+                (a, b),
+                scales=(first, second, other.out0_scale),
+                mul_j=not other.mul_j,
+                name=other.name or self.name,
+            )
+            if input_index == 0 and (
+                isinstance(other, Subtraction)
+                or (isinstance(other, AddSub) and not other.is_add)
+            ):
+                return Negation(result)
+            return result
 
-        if isinstance(other, Addition):
-            op = Addition(
-                in0=in0,
-                in1=second_input,
-                name=self.name,
-                latency_offsets=self.latency_offsets,
-                execution_time=self.execution_time,
-                mul_j=not other.mul_j,
-                in0_scale=other.in0_scale,
-                in1_scale=other.in1_scale,
-                out0_scale=other.out0_scale,
-            )
-        elif isinstance(other, Subtraction):
-            op = Subtraction(
-                in0=in0,
-                in1=second_input,
-                name=self.name,
-                latency_offsets=self.latency_offsets,
-                execution_time=self.execution_time,
-                mul_j=not other.mul_j,
-                in0_scale=other.in0_scale,
-                in1_scale=other.in1_scale,
-                out0_scale=other.out0_scale,
-            )
-        elif isinstance(other, AddSub):
-            op = AddSub(
-                in0=in0,
-                in1=second_input,
-                is_add=other.is_add,
-                name=self.name,
-                latency_offsets=self.latency_offsets,
-                execution_time=self.execution_time,
-                mul_j=not other.mul_j,
-                in0_scale=other.in0_scale,
-                in1_scale=other.in1_scale,
-                out0_scale=other.out0_scale,
-            )
-        out0 <<= op
-        return SFG([in0, in1], [out0])
+        return _simplified_sfg(other, build)
 
     def _constant_propagation(self) -> "SFG | None":
         folded = super()._constant_propagation()
@@ -2975,6 +3122,25 @@ class ConstantMultiplication(AbstractOperation):
     def _expr(self, recursive: bool = False) -> str:
         inputs = self._get_input_representations(recursive)
         return f"{inputs[0]} * {self.value}"
+
+    def _join(
+        self, other: Operation, *, output_index: int = 0, input_index: int = 0
+    ) -> "SFG | None":
+        if (
+            type(other) is not ConstantMultiplication
+            or output_index != 0
+            or input_index != 0
+        ):
+            return None
+        return _simplified_sfg(
+            self,
+            lambda inputs: ConstantMultiplication(
+                self.value * other.value,
+                inputs[0],
+                name=other.name or self.name,
+                signal_type=other.signal_type,
+            ),
+        )
 
     def evaluate(self, a, data_type=None) -> Num:
         return a * self.param("value")
@@ -3735,6 +3901,8 @@ class RightShift(AbstractOperation):
         inputs = self._get_input_representations(recursive)
         return f"{inputs[0]} >> {self.value}"
 
+    _join = _join_input_shift
+
     def evaluate(self, a, data_type=None) -> Num:
         if isinstance(a, (apy.APyFixed, apy.APyCFixed)):
             return a >> self.param("value")
@@ -3858,6 +4026,8 @@ class LeftShift(AbstractOperation):
     def _expr(self, recursive: bool = False) -> str:
         inputs = self._get_input_representations(recursive)
         return f"{inputs[0]} << {self.value}"
+
+    _join = _join_input_shift
 
     def evaluate(self, a, data_type=None) -> Num:
         if isinstance(a, (apy.APyFixed, apy.APyCFixed)):
@@ -3985,6 +4155,8 @@ class Shift(AbstractOperation):
         if self.value >= 0:
             return f"{self.graph_id} = {input_ids[0]} << {self.value}"
         return f"{self.graph_id} = {input_ids[0]} >> {-self.value}"
+
+    _join = _join_input_shift
 
     def evaluate(self, a, data_type=None) -> Num:
         if isinstance(a, (apy.APyFixed, apy.APyCFixed)):

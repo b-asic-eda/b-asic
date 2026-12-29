@@ -1472,57 +1472,80 @@ def _replace_inplace(graph: "SFG", match: RewriteMatch) -> None:
                     match._input_indices[alias][port.index]
                 )
                 incoming[pattern_inputs[source.operation]].extend(original_port.signals)
+    _splice_replacement(
+        graph,
+        {op: incoming[name] for op, name in new_inputs.items()},
+        {
+            op: match.outputs[name]
+            for name, op in _boundaries(replacement.output_operations, "out").items()
+        },
+        set(match.operations.values()),
+        list(new_nodes.values()),
+    )
+    graph._refresh_components()
+
+
+def _splice_replacement(
+    graph: "SFG",
+    incoming: Mapping[Operation, Sequence[Signal]],
+    outputs: Mapping[Operation, OutputPort],
+    removed: set[Operation],
+    new_nodes: Sequence[Operation],
+) -> None:
+    """Wire template boundaries into an owned graph, preserving signal metadata."""
+    sources = {
+        op: cast(OutputPort, signals[0].source) for op, signals in incoming.items()
+    }
     reused = set()
-    for operation, name in new_inputs.items():
-        originals = iter(incoming[name])
+    for operation, signals in incoming.items():
+        originals = iter(signals)
         for signal in list(operation.output(0).signals):
             destination = signal.destination
             if destination is None:
                 raise ValueError("Replacement signals must have destinations")
-            if destination.operation in replacement.output_operations:
+            if destination.operation in outputs:
                 continue
             existing = next(originals, None)
             signal.remove_source()
             signal.remove_destination()
-            if existing is None:
-                existing = cast(Signal, incoming[name][0].copy())
+            if existing is None or existing.destination_operation not in removed:
+                # A shared producer still needs its original input signals.
+                existing = cast(Signal, signals[0].copy())
                 existing.graph_id = graph._graph_id_generator.next_id(
                     existing.type_name(), graph._used_ids
                 )
-                existing.set_source(match.inputs[name])
+                existing.set_source(sources[operation])
             existing.set_destination(destination)
             reused.add(existing)
 
-    for name, output in _boundaries(replacement.output_operations, "out").items():
+    for output, old_port in outputs.items():
         source = output.input(0).connected_source
         if source is None:
             raise ValueError("Replacement outputs must be connected")
-        if source.operation in new_inputs:
-            source = match.inputs[new_inputs[source.operation]]
-        old_port = match.outputs[name]
+        if source.operation in incoming:
+            source = sources[source.operation]
         for signal in list(old_port.signals):
             if (
                 signal.destination is not None
-                and signal.destination.operation not in match.operations.values()
+                and signal.destination.operation not in removed
             ):
                 signal.set_source(source)
         for signal in list(output.input(0).signals):
             signal.remove_source()
             signal.remove_destination()
-    for operation in match.operations.values():
+    for operation in removed:
         for port in operation.inputs:
             for signal in list(port.signals):
                 signal.remove_source()
                 signal.remove_destination()
-    for operation in new_nodes.values():
+    for operation in new_nodes:
         for port in operation.inputs:
             for signal in port.signals:
                 if signal not in reused:
                     signal.graph_id = graph._graph_id_generator.next_id(
                         signal.type_name(), graph._used_ids
                     )
-    graph._operations_dfs_order.extend(new_nodes.values())
-    graph._refresh_components()
+    graph._operations_dfs_order.extend(new_nodes)
 
 
 def apply_rewrites(
