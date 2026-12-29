@@ -169,8 +169,32 @@ void Engine::update(const std::vector<NodeRecord>& nodes, const std::vector<Port
 		dirty_wires_.insert(id);
 	}
 }
-RouteResult Engine::route(bool incremental, bool force) {
+RouteResult Engine::route(bool incremental, bool force, const std::map<Id, Path>& restored) {
 	std::lock_guard<std::mutex> lock(mutex_);
+	// A saved path is a geometry hint, never a change to connectivity. If an
+	// anchor moved, route its entire fan-out again to retain shared trunks.
+	std::set<Id> reuse;
+	if (!restored.empty()) {
+		force = true;
+		std::set<Id> invalid;
+		for (const auto& [id, w] : wires_) {
+			auto it = restored.find(id);
+			if (it == restored.end() || it->second.size() < 2 || it->second.front() != ports_.at(w.source).position ||
+				it->second.back() != ports_.at(w.target).position) {
+				invalid.insert(w.source);
+				continue;
+			}
+			const auto& path = it->second;
+			for (std::size_t i = 1; i < path.size(); ++i) {
+				point(path[i]);
+				if (path[i][0] != path[i - 1][0] && path[i][1] != path[i - 1][1])
+					invalid.insert(w.source);
+			}
+		}
+		for (const auto& [id, w] : wires_)
+			if (!invalid.count(w.source))
+				reuse.insert(id);
+	}
 	crossing_updates_.clear();
 	if (!force && !topology_dirty_ && dirty_regions_.empty() && dirty_wires_.empty() && incremental == last_incremental_)
 		return {};
@@ -188,7 +212,9 @@ RouteResult Engine::route(bool incremental, bool force) {
 	std::map<Id, std::set<Segment>> reservations;
 	for (auto id : wire_order_) {
 		const auto& w = wires_.at(id);
-		if (!dirty_sources.count(w.source))
+		if (reuse.count(id))
+			reserve(reservations[w.source], restored.at(id));
+		else if (!dirty_sources.count(w.source))
 			reserve(reservations[w.source], w.path);
 	}
 	std::vector<Id> order;
@@ -208,7 +234,12 @@ RouteResult Engine::route(bool incremental, bool force) {
 	routed_ids_.clear();
 	for (auto id : order) {
 		auto& w = wires_.at(id);
-		if (dirty_sources.count(w.source)) {
+		if (reuse.count(id)) {
+			w.path = restored.at(id);
+			w.blocked = std::any_of(nodes_.begin(), nodes_.end(), [&](const auto& n) { return !clear(w.path, {n.second.box}); });
+			result.first.emplace_back(id, w.path, w.blocked);
+			++updated_last_;
+		} else if (dirty_sources.count(w.source)) {
 			Segments occupied, shared;
 			for (const auto& [source, segments] : reservations) {
 				auto& into = source == w.source ? shared : occupied;

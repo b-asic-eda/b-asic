@@ -11,6 +11,8 @@ from collections import defaultdict
 from collections.abc import Sequence
 from copy import copy, deepcopy
 from math import gcd, isqrt
+from os import PathLike
+from pathlib import Path as FilePath
 from statistics import median
 from typing import cast
 
@@ -27,6 +29,8 @@ from matplotlib.ticker import MaxNLocator
 from natsort import natsorted
 
 from b_asic import Signal
+from b_asic._checkpoint import Checkpoint as _Checkpoint
+from b_asic._checkpoint import write_file
 from b_asic._preferences import (
     DEFAULT_FONT_FAMILY,
     EXECUTION_TIME_COLOR,
@@ -76,7 +80,7 @@ def _y_locations_default() -> None:
     return
 
 
-class Schedule:
+class Schedule(_Checkpoint):
     """
     Assign start times to the operations in an SFG.
 
@@ -100,6 +104,14 @@ class Schedule:
     laps : dict, optional
         Lap counts keyed by signal ID for the supplied *start_times*.
     """
+
+    _extension = ".bsched"
+
+    def export(self, path: str | PathLike[str]) -> None:
+        """Write an editable Python script with the current timing decisions."""
+        from b_asic.save_load_structure import schedule_to_python  # noqa: PLC0415
+
+        write_file(FilePath(path), schedule_to_python(self))
 
     _sfg: SFG
     _start_times: dict[GraphID, int]

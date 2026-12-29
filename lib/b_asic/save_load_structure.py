@@ -20,6 +20,19 @@ from b_asic.sfg import SFG
 from b_asic.utility_operations import Probe
 
 
+def register_operation_codec(cls, encode, decode) -> None:
+    """
+    Register a trusted custom operation class and its checkpoint callbacks.
+
+    The encoder receives an operation and returns constructor data. The decoder
+    takes that data and returns an unconnected instance. Register before saving
+    or loading; the file itself cannot import a plugin.
+    """
+    from b_asic._serialization import register_operation_codec as register  # noqa: PLC0415
+
+    register(cls, encode, decode)
+
+
 def sfg_to_python(
     sfg: SFG, counter: int = 0, suffix: str | None = None, schedule: bool = False
 ) -> str:
@@ -43,22 +56,15 @@ def sfg_to_python(
     _type = "Schedule" if schedule else "SFG"
 
     result = (
-        '\n"""\n'
-        + f"B-ASIC automatically generated {_type} file.\n"
-        + "Name: "
-        + f"{sfg.name}"
-        + "\n"
-        + "Last saved: "
-        + f"{datetime.now()}"
-        + ".\n"
-        + '"""'
+        f"# B-ASIC automatically generated {_type} file.\n"
+        f"# Name: {sfg.name!r}\n"
+        f"# Last saved: {datetime.now()}\n"
     )
-
-    result += "\nfrom b_asic import SFG, Signal, Input, Output"
-    for op_type in {type(op) for op in sfg.operations}:
-        result += f", {op_type.__name__}"
+    imports = {"SFG", "Signal", "Input", "Output"}
+    imports.update(type(op).__name__ for op in sfg.operations)
     if schedule:
-        result += ", Schedule"
+        imports.add("Schedule")
+    result += "from b_asic import " + ", ".join(sorted(imports)) + "\n"
 
     def kwarg_unpacker(comp: GraphComponent, params=None) -> str:
         if params is None:
@@ -97,16 +103,26 @@ def sfg_to_python(
             for param, value in params.items()
         )
 
-    # No need to redefined I/Os
+    # Graph IDs are data, not necessarily valid Python identifiers.
+    symbols = {
+        op: op.graph_id
+        if op.graph_id.isidentifier()
+        and not iskeyword(op.graph_id)
+        and not op.graph_id.startswith("_")
+        and op.graph_id not in imports
+        and op.graph_id != "prop"
+        else f"_op_{i}"
+        for i, op in enumerate(sfg.operations)
+    }
     io_ops = [*sfg.input_operations, *sfg.output_operations]
 
     result += "\n# Inputs:\n"
     for input_op in sfg.input_operations:
-        result += f"{input_op.graph_id} = {type(input_op).__name__}({kwarg_unpacker(input_op)})\n"
+        result += f"{symbols[input_op]} = {type(input_op).__name__}({kwarg_unpacker(input_op)})\n"
 
     result += "\n# Outputs:\n"
     for output_op in sfg.output_operations:
-        result += f"{output_op.graph_id} = {type(output_op).__name__}({kwarg_unpacker(output_op)})\n"
+        result += f"{symbols[output_op]} = {type(output_op).__name__}({kwarg_unpacker(output_op)})\n"
 
     result += "\n# Operations:\n"
     for operation in sfg.split():
@@ -116,30 +132,31 @@ def sfg_to_python(
             counter += 1
             # Isolate child graph IDs from the parent and other nested graphs.
             # Construct the child before assigning its external operation ID.
-            factory = f"_create_{operation.graph_id}"
+            factory = f"_create_{symbols[operation]}"
             child = sfg_to_python(operation, counter) + "\nreturn prop['name']\n"
             result += (
                 f"def {factory}():\n{indent(child, '    ')}\n"
-                f"{operation.graph_id} = {factory}()\n"
+                f"{symbols[operation]} = {factory}()\n"
             )
             continue
 
         result += (
-            f"{operation.graph_id} ="
+            f"{symbols[operation]} ="
             f" {operation.__class__.__name__}({kwarg_unpacker(operation)})\n"
         )
 
     for operation in sfg.split():
+        result += f"{symbols[operation]}.graph_id = {operation.graph_id!r}\n"
         if (
             operation.signal_type is not None
             and "signal_type" not in signature(operation.__init__).parameters
         ):
             result += (
-                f"{operation.graph_id}.signal_type = {operation.signal_type.value!r}\n"
+                f"{symbols[operation]}.signal_type = {operation.signal_type.value!r}\n"
             )
         if operation._port_mapping_key[2]:
             result += (
-                f"{operation.graph_id}.set_port_mapping({operation.port_mapping!r})\n"
+                f"{symbols[operation]}.set_port_mapping({operation.port_mapping!r})\n"
             )
 
     result += "\n# Signals:\n"
@@ -151,10 +168,10 @@ def sfg_to_python(
                 destination = cast(InputPort, signal.destination)
                 dest_op = destination.operation
                 connection = (
-                    f"Signal(source={operation.graph_id}."
+                    f"Signal(source={symbols[operation]}."
                     f"output({operation.outputs.index(signal.source)}),"
-                    f" destination={dest_op.graph_id}."
-                    f"input({dest_op.inputs.index(destination)}))\n"
+                    f" destination={symbols[dest_op]}."
+                    f"input({dest_op.inputs.index(destination)}), name={signal.name!r}).graph_id = {signal.graph_id!r}\n"
                 )
                 if connection in connections:
                     continue
@@ -162,16 +179,20 @@ def sfg_to_python(
                 result += connection
                 connections.append(connection)
 
-    inputs = "[" + ", ".join(op.graph_id for op in sfg.input_operations) + "]"
-    outputs = "[" + ", ".join(op.graph_id for op in sfg.output_operations) + "]"
+    inputs = "[" + ", ".join(symbols[op] for op in sfg.input_operations) + "]"
+    outputs = "[" + ", ".join(symbols[op] for op in sfg.output_operations) + "]"
     sfg_name = sfg.name or (f"sfg{counter}" if counter > 0 else "sfg")
     sfg_name_var = sfg_name.replace(" ", "_").replace("-", "_")
-    if not sfg_name_var.isidentifier() or iskeyword(sfg_name_var):
+    if (
+        not sfg_name_var.isidentifier()
+        or iskeyword(sfg_name_var)
+        or sfg_name_var in imports
+    ):
         sfg_name_var = f"sfg{counter}" if counter else "sfg"
     result += "\n# Signal flow graph:\n"
     probes = sfg.find_by_type(Probe)
     probe_roots = (
-        ", probes=[" + ", ".join(probe.graph_id for probe in probes) + "]"
+        ", probes=[" + ", ".join(symbols[probe] for probe in probes) + "]"
         if probes
         else ""
     )
@@ -195,7 +216,7 @@ def python_to_sfg(path: str) -> tuple[SFG, dict[str, tuple[int, int]]]:
     """
     local_vars = {}
 
-    with Path(path).open() as file:
+    with Path(path).open(encoding="utf-8") as file:
         code = compile(file.read(), path, "exec")
         exec(code, globals(), local_vars)
 
@@ -228,16 +249,16 @@ def schedule_to_python(schedule: Schedule) -> str:
     """
     if not isinstance(schedule, Schedule):
         raise TypeError("A Schedule must be provided")
-    sfg_name = (
-        schedule.sfg.name.replace(" ", "_").replace("-", "_")
-        if schedule.sfg.name
-        else "sfg"
-    )
-    result = "\n# Schedule:\n"
-    nonzerolaps = {gid: val for gid, val in dict(schedule.laps).items() if val}
+    # Use the graph whose signal IDs key the lap table. Reconstructing delays
+    # before export would change these IDs for cyclic schedules.
+    result = sfg_to_python(schedule._sfg, schedule=True)
     result += (
-        f"{sfg_name}_schedule = Schedule({sfg_name}, {schedule.schedule_time},"
-        f" {schedule.cyclic}, 'provided', {schedule.start_times},"
-        f" {nonzerolaps})\n"
+        "\n# Schedule:\n"
+        f"schedule = Schedule(prop['name'], schedule_time={schedule.schedule_time}, "
+        f"cyclic={schedule.cyclic}, start_times={dict(schedule.start_times)!r}, "
+        f"laps={dict(schedule.laps)!r})\n"
     )
-    return sfg_to_python(schedule.sfg, schedule=True) + result
+    for key, row in schedule._y_locations.items():
+        if row is not None:
+            result += f"schedule.set_y_location({key!r}, {row})\n"
+    return result

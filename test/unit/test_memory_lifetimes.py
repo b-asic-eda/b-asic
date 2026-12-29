@@ -72,6 +72,33 @@ def test_default_preserves_long_lifetimes(strategy, options):
 
 
 @pytest.mark.parametrize("storage", ["RAM", "register"])
+@pytest.mark.parametrize("split", [None, "fixed"])
+def test_saved_architecture_retains_generated_vhdl(
+    tmp_path, storage, split, monkeypatch
+):
+    pes, memories, direct = assign_processing_elements_and_memories(
+        long_schedule(),
+        strategy="left_edge",
+        memory_type=storage,
+        chain_split_strategy=split,
+        memory_unfolding_factor=2 if split else None,
+    )
+    arch = Architecture(pes, memories, direct_interconnects=direct)
+    path = arch.save(tmp_path / "long.barch")
+    for cls in (ProcessingElement, Memory):
+        monkeypatch.setattr(cls, "assign", lambda *_: pytest.fail("reassigned"))
+    restored = Architecture.load(path)
+    assert restored.memory_schedule_time == arch.memory_schedule_time
+    monkeypatch.setattr(
+        "b_asic.code_printer.vhdl.common.datetime", Mock(now=lambda: "fixed")
+    )
+    printer = VhdlPrinter(dt=DataType(8))
+    assert printer.print_Architecture(restored) == printer.print_Architecture(arch)
+    for before, after in zip(arch.memories, restored.memories, strict=True):
+        assert printer.print_Memory(after) == printer.print_Memory(before)
+
+
+@pytest.mark.parametrize("storage", ["RAM", "register"])
 def test_long_lifetimes_work_with_both_storage_types(storage):
     pes, memories, direct = assign_processing_elements_and_memories(
         long_schedule(), strategy="left_edge", memory_type=storage

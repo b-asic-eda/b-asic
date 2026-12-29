@@ -94,7 +94,7 @@ public:
 	explicit Engine(double grid, double spacing);
 	void update(const std::vector<NodeRecord>& nodes, const std::vector<PortRecord>& ports, const std::vector<WireRecord>& wires,
 				const std::vector<Id>& removed_nodes, const std::vector<Id>& removed_ports, const std::vector<Id>& removed_wires);
-	RouteResult route(bool incremental = false, bool force = false);
+	RouteResult route(bool incremental = false, bool force = false, const std::map<Id, Path>& restored = {});
 	std::vector<LayoutUpdate> layout();
 	void reset();
 	std::map<std::string, std::size_t> statistics() const;

@@ -1141,7 +1141,7 @@ def test_rotation_and_flips_saved_and_loaded(qtbot, datadir, tmp_path, monkeypat
     window.sfg_widget = SimpleNamespace(sfg=graph)
     path = tmp_path / "rotated_graph.py"
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(path), True))
-    window._save_work()
+    window._save_work(export=True)
     graph, positions = python_to_sfg(str(path))
     other = SFGMainWindow()
     qtbot.addWidget(other)
@@ -1150,6 +1150,46 @@ def test_rotation_and_flips_saved_and_loaded(qtbot, datadir, tmp_path, monkeypat
         op.graph_id: (b.rotation_angle(), b.is_flipped())
         for op, b in other._drag_buttons.items()
     } == expected
+
+
+def test_native_save_and_restore_routes(qtbot, tmp_path, monkeypatch):
+    from qtpy.QtWidgets import QFileDialog
+
+    from b_asic import SFG
+
+    source = Input()
+    graph = SFG([source], [Output(source), Output(source)], name="branch")
+    window = SFGMainWindow()
+    qtbot.addWidget(window)
+    window._load_sfg(graph)
+    parent, child = window._arrow_ports
+    child.branch_parent = parent
+    child.branch_fraction = 0.5
+    button = window._drag_buttons[graph.output_operations[1]]
+    button.set_rotation(90)
+    button.flip_horizontal()
+    button.graphicsProxyWidget().moveBy(48, 80)
+    path = tmp_path / "branch.bsfg"
+    monkeypatch.setattr(
+        QFileDialog, "getSaveFileName", lambda *_: (str(path), "*.bsfg")
+    )
+    window.save_work()
+    assert path.is_file()
+    copy = SFG.load(path).save(tmp_path / "copy")
+    other = SFGMainWindow()
+    qtbot.addWidget(other)
+    other._load_from_file(copy)
+    qtbot.wait(10)
+    loaded = other._sfg_dict["branch"]
+    other._capture_layout(loaded)
+    assert loaded._layout == graph._layout
+    assert other._native.engine.routed_ids() == []
+    branch = next(a for a in other._arrow_ports if a.branch_parent)
+    assert branch.branch_fraction == 0.5
+    other._drag_buttons[loaded.input_operations[0]].graphicsProxyWidget().moveBy(8, 0)
+    other._update()
+    assert branch.branch_parent is not None
+    assert branch.path() != child.path()
 
 
 def test_router_separates_collinear_wires():

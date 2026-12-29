@@ -1,6 +1,5 @@
 import copy
 import itertools
-import pickle
 
 import pytest
 
@@ -2092,9 +2091,8 @@ def test_open_schedule_file(qtbot, monkeypatch, tmp_path, sfg_simple_filter):
     sfg_simple_filter.set_latency_of_type_name(Addition.type_name(), 5)
     sfg_simple_filter.set_latency_of_type_name(ConstantMultiplication.type_name(), 4)
     schedule = Schedule(sfg_simple_filter, ASAPScheduler())
-    schedule_path = tmp_path / "schedule.bsc"
-    with schedule_path.open("wb") as schedule_file:
-        pickle.dump(schedule, schedule_file)
+    schedule_path = tmp_path / "schedule.bsched"
+    schedule.save(schedule_path)
 
     opened_schedules = []
     recent_files = []
@@ -2122,9 +2120,8 @@ def test_open_schedule_file(qtbot, monkeypatch, tmp_path, sfg_simple_filter):
 
 
 def test_open_schedule_file_rejects_non_schedule(qtbot, monkeypatch, tmp_path):
-    invalid_path = tmp_path / "not-a-schedule.bsc"
-    with invalid_path.open("wb") as invalid_file:
-        pickle.dump({"not": "a schedule"}, invalid_file)
+    invalid_path = tmp_path / "not-a-schedule.bsched"
+    invalid_path.write_text('{"not": "a schedule"}')
 
     warnings = []
     widget = ScheduleMainWindow()

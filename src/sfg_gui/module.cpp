@@ -67,7 +67,8 @@ NB_MODULE(_sfg_gui, module) {
 			 nb::arg("removed_ports") = std::vector<Id>{},
 			 nb::arg("removed_wires") = std::vector<Id>{},
 			 nb::call_guard<nb::gil_scoped_release>())
-		.def("route", &Engine::route, nb::arg("incremental") = false, nb::arg("force") = false, nb::call_guard<nb::gil_scoped_release>())
+		.def("route", &Engine::route, nb::arg("incremental") = false, nb::arg("force") = false,
+			 nb::arg("restored") = std::map<Id, Path>{}, nb::call_guard<nb::gil_scoped_release>())
 		.def("layout", &Engine::layout, nb::call_guard<nb::gil_scoped_release>())
 		.def("reset", &Engine::reset, nb::call_guard<nb::gil_scoped_release>())
 		.def("statistics", &Engine::statistics, nb::call_guard<nb::gil_scoped_release>())
