@@ -4551,7 +4551,8 @@ class SFG(AbstractOperation):
 
         Supported operations are constants, addition, subtraction,
         multiplication, division, constant multiplication, negation, absolute
-        value, square root, reciprocal, reciprocal square root, copy-sign,
+        value, square root, reciprocal, reciprocal square root, Hypot,
+        ReciprocalHypot, copy-sign,
         min/max, comparators, radix-2 butterflies,
         real AddSub operations (including their power-of-two scaling), Comparison
         predicates, selectors (including ConditionalSwap), ReplaceZero,
@@ -4586,6 +4587,7 @@ class SFG(AbstractOperation):
         from b_asic.core_operations import (  # noqa: PLC0415
             CopySign,
             Hypot,
+            ReciprocalHypot,
             ReciprocalSquareRoot,
             _lean_literal,
         )
@@ -4627,6 +4629,7 @@ class SFG(AbstractOperation):
                 (
                     CopySign,
                     Hypot,
+                    ReciprocalHypot,
                     ReplaceZero,
                     ReplaceZeroWithIndicator,
                     ReciprocalSquareRoot,
@@ -5205,6 +5208,25 @@ class SFG(AbstractOperation):
             name=self.name,
         )
 
+    def _fuse_unary_consumer(
+        self, producer: Operation, consumer: Operation, fused: Operation
+    ) -> None:
+        """Replace one producer-consumer path, retaining other uses of the producer."""
+        edge = consumer.input(0).signals[0]
+        edge.remove_source()
+        edge.remove_destination()
+        if producer.output(0).signal_count:
+            for port in producer.inputs:
+                original = port.signals[0]
+                branch = cast(Signal, original.copy())
+                branch.graph_id = GraphID("")
+                branch.set_source(original)
+                branch.set_destination(fused.input(port.index))
+        else:
+            self._replace_inplace(producer.graph_id, fused)
+        for signal in list(consumer.output(0).signals):
+            signal.set_source(fused.output(0))
+
     def join(self, target: GraphID, direction: Literal["forward", "backward"]) -> "SFG":
         """
         Return a new SFG with the specified operation joined with its predecessor or successor.
@@ -5214,8 +5236,22 @@ class SFG(AbstractOperation):
         target : :data:`~b_asic.types.GraphID`
             The operation to be joined with its predecessor(s) or successor(s).
         direction : {"forward", "backward"}
-            The direction to join. "forward" joins with the successor(s), "backward" with the predecessor(s).
+            Join with successors ("forward") or a predecessor ("backward").
+            Backward joining currently supports only Reciprocal after Hypot.
+
+        Notes
+        -----
+        Join a Hypot forward with its Reciprocal consumers, or a Reciprocal
+        backward with its Hypot input. Other consumers retain the original
+        norm. This removes an intermediate rounding point; set timing for
+        the new ReciprocalHypot before scheduling.
         """
+        from b_asic.core_operations import (  # noqa: PLC0415
+            Hypot,
+            Reciprocal,
+            ReciprocalHypot,
+        )
+
         new_sfg = self()
         op = new_sfg.find_by_id(target)
         if not isinstance(op, Operation):
@@ -5223,6 +5259,31 @@ class SFG(AbstractOperation):
 
         if direction not in ["forward", "backward"]:
             raise ValueError("Direction must be 'forward' or 'backward'")
+
+        if direction == "forward" and type(op) is Hypot:
+            reciprocals = [
+                dest
+                for sig in op.output(0).signals
+                if type(dest := sig.destination_operation) is Reciprocal
+            ]
+            if not reciprocals:
+                raise ValueError("Hypot has no direct Reciprocal consumer")
+            for reciprocal in reciprocals:
+                new_sfg._fuse_unary_consumer(
+                    op, reciprocal, ReciprocalHypot(name=reciprocal.name or op.name)
+                )
+            new_sfg._refresh_components()
+            return new_sfg
+        elif direction == "backward" and type(op) is Reciprocal:
+            source = op.input(0).connected_source
+            if source is None or type(source.operation) is not Hypot:
+                raise ValueError("Reciprocal is not fed by a Hypot")
+            norm = source.operation
+            new_sfg._fuse_unary_consumer(
+                norm, op, ReciprocalHypot(name=op.name or norm.name)
+            )
+            new_sfg._refresh_components()
+            return new_sfg
 
         if direction == "forward":
             if len(op.outputs) != 1:

@@ -605,6 +605,26 @@ their norms too, use ``graph.flatten().expand(Hypot)``.
 The original graph retains the range protection of :func:`math.hypot`; the
 explicit squares can overflow or underflow even when the norm is representable.
 
+Joining a reciprocal norm
+-------------------------
+
+Use :meth:`~b_asic.sfg.SFG.join` to replace a norm and its reciprocal with
+:class:`~b_asic.core_operations.ReciprocalHypot` before scheduling:
+
+.. code-block:: python
+
+    from b_asic import Hypot, Input, Output, Reciprocal, ReciprocalHypot, SFG
+
+    x, y = Input(), Input()
+    graph = SFG([x, y], Output(Reciprocal(Hypot(x, y))))
+    joined = graph.join("hypot0", "forward")
+    expanded = joined.expand(ReciprocalHypot)
+
+Forward joining selects all direct reciprocal consumers. To join only one,
+use ``graph.join("rec0", "backward")``. Other consumers keep the original
+norm. The join removes an intermediate rounding point; expanding restores
+the two operations but can change the numerical result.
+
 Givens rotation propagation
 ---------------------------
 

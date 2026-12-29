@@ -26,6 +26,7 @@ from b_asic.core_operations import (
     Multiplication,
     Negation,
     Reciprocal,
+    ReciprocalHypot,
     RightShift,
     Shift,
     SquareRoot,
@@ -101,6 +102,7 @@ def _real_outputs(graph: "SFG", types: dict[Port, SignalType]) -> set[OutputPort
                 (
                     Absolute,
                     Hypot,
+                    ReciprocalHypot,
                     CopySign,
                     ComplexToReal,
                     ConditionalNegation,

@@ -116,7 +116,7 @@ ReplaceZero, ReplaceZeroWithIndicator      Both         Both            No      
 GivensRotation, ConstantGivensRotation     Both         No              No       No
 SymmetricTwoportAdaptor                    Real         No              No       No
 Division, SquareRoot                       No           Real (IP)       No       No
-Hypot                                      No           No              No       No
+Hypot, ReciprocalHypot                     No           No              No       No
 ImaginaryMultiplication                    Complex      Complex         No       No
 LeftShift, RightShift, Shift               No           No              No       No
 SafeReciprocal                             No           No              No       No

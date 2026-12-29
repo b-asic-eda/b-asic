@@ -277,6 +277,20 @@ def test_native_hypot(monkeypatch):
     np.testing.assert_allclose(fast.results["out0"], [5, 5e200, 5e-200], rtol=1e-14)
 
 
+def test_native_reciprocal_hypot(monkeypatch):
+    a, b = Input(), Input()
+    graph = SFG([a, b], Output(ba.ReciprocalHypot(a, b)))
+    largest = np.finfo(float).max
+    inputs = [[-3, 0, largest, np.inf, np.nan], [4, -0.0, largest, np.nan, 1]]
+    expected = [
+        ba.ReciprocalHypot().evaluate(x, y) for x, y in zip(*inputs, strict=True)
+    ]
+    monkeypatch.setattr(ba.ReciprocalHypot, "evaluate", _unexpected_python_evaluation)
+    fast = FastSimulation(graph, inputs)
+    fast.run()
+    np.testing.assert_allclose(fast.results["out0"], expected, rtol=1e-14, atol=0)
+
+
 @pytest.mark.parametrize(
     "operation_type",
     [
@@ -285,6 +299,7 @@ def test_native_hypot(monkeypatch):
         ba.Comparator,
         ba.CopySign,
         ba.Hypot,
+        ba.ReciprocalHypot,
         ba.RealToComplex,
         ba.LessThan,
     ],
