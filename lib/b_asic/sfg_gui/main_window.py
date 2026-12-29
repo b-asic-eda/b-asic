@@ -11,7 +11,7 @@ import webbrowser
 from collections.abc import Sequence
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from qtpy.QtCore import (
     QCoreApplication,
@@ -37,6 +37,7 @@ from qtpy.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMessageBox,
     QShortcut,
     QStatusBar,
 )
@@ -61,7 +62,7 @@ from b_asic.gui_utils.theme import (
 )
 from b_asic.operation import Operation
 from b_asic.port import InputPort, OutputPort
-from b_asic.save_load_structure import python_to_sfg, sfg_to_python
+from b_asic.save_load_structure import python_to_sfg
 from b_asic.sfg import SFG
 from b_asic.sfg_gui._preferences import (
     ADAPTOR_LONG_SIDE,
@@ -135,6 +136,7 @@ class SFGMainWindow(QMainWindow):
         self._initial_zoom_timer.timeout.connect(self._finish_initial_zoom)
         self._pressed_ports: list[PortButton] = []
         self._sfg_dict: dict[str, SFG] = {}
+        self._checkpoint_paths: dict[SFG, Path] = {}
         self._plot: dict[Simulation, PlotWindow] = {}
         self._ports: dict[DragButton, list[PortButton]] = {}
         self.sfg_generators = list(builtin_generators())
@@ -221,6 +223,16 @@ class SFGMainWindow(QMainWindow):
         self._ui.save_menu.triggered.connect(self.save_work)
         self._ui.save_menu.setIcon(get_icon("save"))
         self._ui.save_menu.setShortcut(QKeySequence("Ctrl+S"))
+        self._ui.save_as = QAction("Save SFG As...", self)
+        self._ui.save_as.setShortcut(QKeySequence("Ctrl+Shift+S"))
+        self._ui.save_as.triggered.connect(self._save_as)
+        self._ui.export_python = QAction("Export Python...", self)
+        self._ui.export_python.triggered.connect(self._export_python)
+        self._ui.import_python = QAction("Import Python...", self)
+        self._ui.import_python.triggered.connect(self._import_python)
+        self._ui.file_menu.insertAction(self._ui.save_menu, self._ui.import_python)
+        self._ui.file_menu.insertAction(self._ui.export_svg, self._ui.save_as)
+        self._ui.file_menu.insertAction(self._ui.export_svg, self._ui.export_python)
         self._ui.export_svg.triggered.connect(self.export_svg)
         self._ui.load_menu.triggered.connect(self.load_work)
         self._ui.load_menu.setIcon(get_icon("open"))
@@ -397,50 +409,97 @@ class SFGMainWindow(QMainWindow):
             for port in button.port_list:
                 port.name_label.setVisible(visible and bool(port.name_label.text()))
 
-    def _save_work(self) -> None:
-        if not self.sfg_widget.sfg:
-            self.update_statusbar("No SFG selected - saving cancelled")
-            return
-        sfg = cast(SFG, self.sfg_widget.sfg)
-        file_dialog = QFileDialog()
-        file_dialog.setDefaultSuffix(".py")
-        module, accepted = file_dialog.getSaveFileName()
-        if not accepted:
-            return
-
-        self._logger.info("Saving SFG to path: %s", module)
-        operation_positions = {}
-        for op_drag, op_scene in self._drag_operation_scenes.items():
-            operation_positions[op_drag.operation.graph_id] = (
-                int(op_scene.x()),
-                int(op_scene.y()),
-                op_drag.is_flipped(),
-                op_drag.rotation_angle(),
+    def _capture_layout(self, sfg: SFG) -> None:
+        """Save the editor's complete paths, not the gaps painted at crossings."""
+        self._reroute_pending_arrows()
+        positions = {}
+        for op in sfg.operations:
+            button = self._drag_buttons[op]
+            expanded = self._expanded_sfg_windows.get(button)
+            if (
+                expanded is not None
+                and expanded.isVisible()
+                and op in expanded._sfg_dict.values()
+            ):
+                expanded._capture_layout(op)
+            proxy = self._drag_operation_scenes[button]
+            positions[op.graph_id] = (
+                proxy.x(),
+                proxy.y(),
+                button.is_flipped(),
+                button.rotation_angle(),
             )
+        routes = {}
+        for arrow in self._arrow_ports:
+            signal = arrow.signal
+            if sfg.find_by_id(signal.graph_id) is not signal:
+                continue
+            route = {"points": self._native.engine.wire_path(id(arrow))}
+            if arrow.branch_parent is not None:
+                route["branch_parent"] = arrow.branch_parent.signal.graph_id
+                route["branch_fraction"] = arrow.branch_fraction
+            routes[signal.graph_id] = route
+        sfg._layout = {"positions": positions, "routes": routes}
 
+    def _save_work(self, *, save_as=False, export=False) -> None:
+        sfg = self.sfg_widget.sfg
+        if sfg is None:
+            return
+        target = self._checkpoint_paths.get(sfg)
+        if target is None or save_as or export:
+            filename, _ = QFileDialog.getSaveFileName(
+                self,
+                "Export Python" if export else "Save SFG",
+                str(target.with_suffix(".py") if target and export else target or ""),
+                "Python (*.py)" if export else "B-ASIC SFG (*.bsfg)",
+            )
+            if not filename:
+                return
+            target = Path(filename)
         try:
-            with Path(module).open("w+") as file_obj:
-                file_obj.write(
-                    sfg_to_python(sfg, suffix=f"positions = {operation_positions}")
-                )
-        except Exception as e:
-            self._logger.error(
-                "Failed to save SFG to path: %s, with error: %s.", module, e
-            )
+            self._capture_layout(sfg)
+            if export:
+                if target.suffix.lower() != ".py":
+                    target = Path(str(target) + ".py")
+                sfg.export(target)
+                self.update_statusbar(f"Exported Python to {target}")
+                return
+            target = sfg.save(target)
+        except (OSError, ValueError, TypeError) as error:
+            QMessageBox.warning(self, "Could not save SFG", str(error))
             return
+        self._checkpoint_paths[sfg] = target
+        self._update_recent_file_list(target)
+        self.update_statusbar(f"Saved SFG to {target}")
 
-        self._logger.info("Saved SFG to path: %s", module)
-        self.update_statusbar(f"Saved SFG to path: {module}")
+    def _save_as(self, event=None) -> None:
+        self.save_work(save_as=True)
 
-    def save_work(self, event=None) -> None:
+    def _export_python(self, event=None) -> None:
+        self.save_work(export=True)
+
+    def _save_selected_as(self) -> None:
+        self._save_work(save_as=True)
+
+    def _export_selected_python(self) -> None:
+        self._save_work(export=True)
+
+    def save_work(self, event=None, *, save_as=False, export=False) -> None:
         if not self._sfg_dict:
             self.update_statusbar("No SFG to save")
             return
+        # PyQt6 can retain the editor after deletion if a signal captures self.
+        callback = self._save_work
+        if export:
+            callback = self._export_selected_python
+        elif save_as:
+            callback = self._save_selected_as
         self.sfg_widget = SelectSFGWindow(self)
+        if self.sfg_widget.sfg is not None:
+            callback()
+            return
+        self.sfg_widget.ok.connect(callback)
         self.sfg_widget.show()
-
-        # Wait for input to dialog.
-        self.sfg_widget.ok.connect(self._save_work)
 
     def export_svg(self, event=None) -> None:
         """Export the entire editor scene independently of the current view."""
@@ -466,22 +525,30 @@ class SFGMainWindow(QMainWindow):
         self.update_statusbar(f"Exported SVG to path: {filename}")
 
     def load_work(self, event=None) -> None:
-        module, accepted = QFileDialog().getOpenFileName()
-        if not accepted:
-            return
-        self._load_from_file(module)
+        filename, _ = QFileDialog.getOpenFileName(
+            self, "Open SFG", "", "B-ASIC SFG (*.bsfg)"
+        )
+        if filename:
+            self._load_from_file(filename, native=True)
 
-    def _load_from_file(self, module) -> None:
-        self._logger.info("Loading SFG from path: %s", module)
+    def _import_python(self) -> None:
+        filename, _ = QFileDialog.getOpenFileName(
+            self, "Run trusted Python script", "", "Python (*.py)"
+        )
+        if filename:
+            self._load_from_file(filename, native=False)
+
+    def _load_from_file(self, module, *, native=None) -> None:
+        if native is None:
+            native = Path(module).suffix.lower() != ".py"
         try:
-            sfg, positions = python_to_sfg(module)
-        except ImportError as e:
-            self._logger.error(
-                "Failed to load module: %s with the following error: %s.", module, e
-            )
+            if native:
+                sfg, positions = SFG.load(module), None
+            else:
+                sfg, positions = python_to_sfg(module)
+        except Exception as error:
+            QMessageBox.warning(self, "Could not open SFG", str(error))
             return
-
-        self._update_recent_file_list(module)
 
         while sfg.name in self._sfg_dict:
             self._logger.warning(
@@ -496,14 +563,42 @@ class SFGMainWindow(QMainWindow):
 
             sfg.name = name
         self._load_sfg(sfg, positions)
+        if native:
+            self._checkpoint_paths[sfg] = Path(module)
+        self._update_recent_file_list(module)
         self._logger.info("Loaded SFG from path: %s ", module)
         self.update_statusbar(f"Loaded SFG from {module}")
 
     def _load_sfg(self, sfg: SFG, positions=None) -> None:
         self._loading_sfg = True
-        if positions is None:
-            positions = {}
+        self._routing_suspended = True
+        try:
+            self._populate_sfg(sfg, positions or sfg._layout.get("positions", {}))
+        finally:
+            self._routing_suspended = False
+            self._loading_sfg = False
+        if not positions and not sfg._layout.get("positions"):
+            self.auto_layout()
+        else:
+            routes = sfg._layout.get("routes", {})
+            arrows = {
+                a.signal.graph_id: a
+                for a in self._arrow_ports
+                if sfg.find_by_id(a.signal.graph_id) is a.signal
+            }
+            restored = {}
+            for key, route in routes.items():
+                arrow = arrows[key]
+                arrow.branch_parent = arrows.get(route.get("branch_parent"))
+                arrow.branch_fraction = route.get("branch_fraction", 0.0)
+                restored[id(arrow)] = route["points"]
+            self._reroute_arrows(restored=restored)
+        self._update()
+        self._zoom_after_show = True
+        if self.isVisible():
+            self._initial_zoom_timer.start(50)
 
+    def _populate_sfg(self, sfg: SFG, positions: dict) -> None:
         operations = list(sfg.split())
         for op in operations:
             self.add_operation(
@@ -553,13 +648,6 @@ class SFGMainWindow(QMainWindow):
             self._operation_to_sfg[self._drag_buttons[op]] = sfg
 
         self._sfg_dict[sfg.name] = sfg
-        if not positions:
-            self.auto_layout()
-        self._loading_sfg = False
-        self._update()
-        self._zoom_after_show = True
-        if self.isVisible():
-            self._initial_zoom_timer.start(50)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -603,7 +691,16 @@ class SFGMainWindow(QMainWindow):
         )
 
     def _open_recent_file(self, action) -> None:
-        self._load_from_file(action.data().filePath())
+        filename = action.data().filePath()
+        if (
+            Path(filename).suffix.lower() == ".py"
+            and QMessageBox.question(
+                self, "Import Python", "Run this trusted Python script?"
+            )
+            != QMessageBox.Yes
+        ):
+            return
+        self._load_from_file(filename)
 
     def exit_app(self, event=None) -> None:
         """Exit the application."""
@@ -637,6 +734,7 @@ class SFGMainWindow(QMainWindow):
         self._arrow_ports.clear()
         self._ports.clear()
         self._sfg_dict.clear()
+        self._checkpoint_paths.clear()
         self._junction_item = None
         self._native.clear()
         self._scene.clear()
@@ -698,6 +796,7 @@ class SFGMainWindow(QMainWindow):
                     self._logger.warning("Retaining incomplete SFG edits: %s", error)
                     source.sync_sfg_interface(inputs, outputs)
                 else:
+                    replacement.graph_id = source.operation.graph_id
                     source.replace_sfg(replacement)
                     copies = replacement._original_components_to_new
                     for original, button in list(self._drag_buttons.items()):
@@ -717,6 +816,7 @@ class SFGMainWindow(QMainWindow):
                         copied_signal = copies.get(arrow.signal)
                         if isinstance(copied_signal, Signal):
                             arrow.signal = copied_signal
+                    self._capture_layout(source.operation)
             event.ignore()
             self.hide()
             return
@@ -1261,6 +1361,7 @@ class SFGMainWindow(QMainWindow):
         if sfg is None:
             return
         self._sfg_dict.pop(sfg.name, None)
+        self._checkpoint_paths.pop(sfg, None)
         for operation, graph in list(self._operation_to_sfg.items()):
             if graph is sfg:
                 operation.setToolTip("No SFG")
@@ -1299,7 +1400,7 @@ class SFGMainWindow(QMainWindow):
         self._reroute_arrows(incremental_sync=True)
 
     def _reroute_arrows(
-        self, *args, force: bool = False, incremental_sync: bool = False
+        self, *args, force: bool = False, incremental_sync: bool = False, restored=None
     ) -> None:
         if self._routing_suspended:
             return
@@ -1307,7 +1408,7 @@ class SFGMainWindow(QMainWindow):
         self._native.sync(self, incremental=incremental_sync)
         dragging = any(button._m_drag for button in self._drag_buttons.values())
         updates, junctions = self._native.engine.route(
-            incremental=dragging, force=force
+            incremental=dragging, force=force, restored=restored or {}
         )
         for identity, points, blocked in updates:
             self._native.arrows[identity].apply_route(points, blocked)

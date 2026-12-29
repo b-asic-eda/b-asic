@@ -57,6 +57,40 @@ def test_deleting_editor_releases_routing_engine(qapp, sfg_two_tap_fir):
     assert engine() is None
 
 
+@pytest.mark.parametrize(
+    ("action", "title"), [("save_as", "Save SFG"), ("export_python", "Export Python")]
+)
+def test_save_selection_releases_routing_engine(
+    qapp, sfg_two_tap_fir, monkeypatch, tmp_path, action, title
+):
+    window = SFGMainWindow()
+    window._load_sfg(sfg_two_tap_fir)
+    source = Input()
+    graph = SFG([source], [SFGOutput(source)], name="second")
+    window._load_sfg(graph)
+    window._checkpoint_paths[graph] = tmp_path / "second.bsfg"
+    engine = weakref.ref(window._native.engine)
+    dialogs = []
+
+    def cancel_save(parent, caption, filename, file_filter):
+        dialogs.append(caption)
+        return "", ""
+
+    monkeypatch.setattr(main_window.QFileDialog, "getSaveFileName", cancel_save)
+    getattr(window._ui, action).trigger()
+    window.sfg_widget._sfg_combo_box.setCurrentText(graph.name)
+    window.sfg_widget._ok_button.click()
+    assert dialogs == [title]
+    window.sfg_widget.deleteLater()
+    window.close()
+    window.deleteLater()
+    del window
+    qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    gc.collect()
+
+    assert engine() is None
+
+
 @pytest.mark.parametrize("with_saved_positions", [False, True])
 def test_loading_sfg_zooms_to_fit_after_window_is_shown(
     sfg_window, sfg_two_tap_fir, monkeypatch, qtbot, with_saved_positions

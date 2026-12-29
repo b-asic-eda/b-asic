@@ -9,7 +9,6 @@ Start main-window with ``start_gui()``.
 
 import inspect
 import os
-import pickle
 import sys
 import webbrowser
 from collections.abc import Callable
@@ -187,6 +186,7 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
         """Initialize the UI."""
         # Connect signals to slots
         self.menu_load_from_file.triggered.connect(self._load_schedule_from_pyfile)
+        self.menu_load_from_file.setText("Import Python...")
         self.menu_load_from_file.setIcon(get_icon("import"))
         self.menu_open.setIcon(get_icon("open"))
         self.menu_open.triggered.connect(self.open_schedule)
@@ -196,6 +196,10 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
         self.menu_save.setIcon(get_icon("save"))
         self.menu_save_as.triggered.connect(self.save_as)
         self.menu_save_as.setIcon(get_icon("save-as"))
+        self.menu_export_python = QAction("Export Python...", self)
+        self.menu_export_python.setEnabled(False)
+        self.menuFile.insertAction(self.menu_export_svg, self.menu_export_python)
+        self.menu_export_python.triggered.connect(self.export_python)
         self.menu_export_svg.triggered.connect(self.export_svg)
         self.actionPreferences.triggered.connect(self.open_preferences_dialog)
         self.menu_quit.triggered.connect(self.close)
@@ -549,7 +553,7 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
 
         abs_path_filename, accepted = QFileDialog.getOpenFileName(
             self,
-            self.tr("Open python file"),
+            self.tr("Run trusted Python script"),
             last_file,
             self.tr("Python Files (*.py *.py3)"),
         )
@@ -637,7 +641,6 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
         del module
         settings = QSettings()
         settings.setValue("scheduler/last_opened_file", abs_path_filename)
-        self._file_name = abs_path_filename
         self._toggle_file_loaded(True)
 
     @Slot()
@@ -676,6 +679,7 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
             self._graph = None
             del self._schedule
             self._schedule = None
+            self._file_name = None
             self._history.clear()
             self._history_index = -1
             self._update_history_actions()
@@ -693,44 +697,50 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
 
     @Slot()
     def save(self) -> None:
-        """
-        Save current schedule.
-
-        SLOT() for SIGNAL(menu_save.triggered)
-        """
-        # TODO: all
-        if self._schedule is None:
-            return
+        """Save the current schedule to its native checkpoint."""
         if self._file_name is None:
             self.save_as()
+        else:
+            self._save_schedule(self._file_name)
+
+    def _save_schedule(self, filename: str) -> None:
+        if self._schedule is None:
             return
-        with Path(self._file_name).open("wb") as f:
-            pickle.dump(self._schedule, f)
+        try:
+            path = self._schedule.save(filename)
+        except (OSError, ValueError, TypeError) as error:
+            QMessageBox.warning(self, "Could not save schedule", str(error))
+            return
+        self._file_name = str(path)
         self._update_recent_file_list(self._file_name)
         self.update_statusbar(self.tr("Schedule saved successfully"))
 
     @Slot()
     def save_as(self) -> None:
-        """
-        Save current schedule asking for file name.
-
-        SLOT() for SIGNAL(menu_save_as.triggered)
-        """
-        # TODO: Implement
+        """Choose a new checkpoint path."""
         if self._schedule is None:
             return
         filename, _ = QFileDialog.getSaveFileName(
-            self, "Save File", ".", filter=self.tr("B-ASIC schedule (*.bsc)")
+            self, "Save schedule", self._file_name or ".", "B-ASIC schedule (*.bsched)"
         )
-        if not filename:
+        if filename:
+            self._save_schedule(filename)
+
+    @Slot()
+    def export_python(self) -> None:
+        """Export a reconstruction script without changing the save target."""
+        if self._schedule is None:
             return
-        if not filename.endswith(".bsc"):
-            filename += ".bsc"
-        self._file_name = filename
-        with Path(self._file_name).open("wb") as f:
-            pickle.dump(self._schedule, f)
-        self._update_recent_file_list(self._file_name)
-        self.update_statusbar(self.tr("Schedule saved successfully"))
+        filename, _ = QFileDialog.getSaveFileName(
+            self, "Export Python", "schedule.py", "Python (*.py)"
+        )
+        if filename:
+            try:
+                self._schedule.export(
+                    filename if filename.lower().endswith(".py") else filename + ".py"
+                )
+            except (OSError, ValueError, TypeError) as error:
+                QMessageBox.warning(self, "Could not export schedule", str(error))
 
     @Slot()
     def export_svg(self) -> None:
@@ -817,7 +827,7 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
             self,
             self.tr("Open schedule file"),
             last_file,
-            self.tr("B-ASIC schedule (*.bsc)"),
+            self.tr("B-ASIC schedule (*.bsched)"),
         )
 
         if not abs_path_filename or not accepted:
@@ -825,12 +835,9 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
         self._open_schedule_file(abs_path_filename)
 
     def _open_schedule_file(self, abs_path_filename: str) -> None:
-        """Open a saved schedule (*.bsc-file), which is a pickled Schedule."""
+        """Open a native schedule checkpoint without executing code."""
         try:
-            with Path(abs_path_filename).open("rb") as f:
-                schedule = pickle.load(f)
-            if not isinstance(schedule, Schedule):
-                raise TypeError("File does not contain a Schedule")
+            schedule = Schedule.load(abs_path_filename)
         except Exception as error:
             log.exception("Could not load schedule file '%s'", abs_path_filename)
             QMessageBox.warning(
@@ -857,6 +864,7 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
     def _set_schedule_actions_enabled(self, enable: bool) -> None:
         self.menuReorder.setEnabled(enable)
         for action in (
+            self.menu_export_python,
             self.menu_export_svg,
             self.actionReorder,
             self.actionShorterConnections,
@@ -1551,10 +1559,17 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
         )
 
     def _open_recent_file(self, action) -> None:
-        if action.data().filePath().endswith(".bsc"):
-            self._open_schedule_file(action.data().filePath())
+        filename = action.data().filePath()
+        if Path(filename).suffix.lower() in {".py", ".py3"}:
+            if (
+                QMessageBox.question(
+                    self, "Import Python", "Run this trusted Python script?"
+                )
+                == QMessageBox.Yes
+            ):
+                self._load_from_file(filename)
         else:
-            self._load_from_file(action.data().filePath())
+            self._open_schedule_file(filename)
 
     def _zoom_to_fit(self, event=None) -> None:
         """Zoom to fit schedule in window keeping aspect ratio."""

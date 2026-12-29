@@ -14,6 +14,8 @@ from collections.abc import Iterable, Iterator, Mapping, MutableSet, Sequence
 from copy import copy, deepcopy
 from fractions import Fraction
 from io import StringIO
+from os import PathLike
+from pathlib import Path
 from queue import PriorityQueue
 from typing import TYPE_CHECKING, Any, Literal, Union, cast
 
@@ -25,6 +27,8 @@ from graphviz import Digraph, escape
 from matplotlib.axes import Axes
 from matplotlib.ticker import MaxNLocator
 
+from b_asic._checkpoint import Checkpoint as _Checkpoint
+from b_asic._checkpoint import write_file
 from b_asic._preferences import (
     DEFAULT_FONT_FAMILY,
     IO_CLUSTER_COLOR,
@@ -105,7 +109,7 @@ class GraphIDGenerator:
         return GraphIDNumber(self._next_id_number.default_factory())  # pylint: disable=not-callable
 
 
-class SFG(AbstractOperation):
+class SFG(AbstractOperation, _Checkpoint):
     """
     Construct an SFG given its inputs and outputs.
 
@@ -157,6 +161,16 @@ class SFG(AbstractOperation):
     _used_ids: set[GraphID]
     _folding_types: dict[Port, SignalType] | None = None
 
+    _extension = ".bsfg"
+
+    def export(self, path: str | PathLike[str]) -> None:
+        """Write an editable Python script, including editor positions if known."""
+        from b_asic.save_load_structure import sfg_to_python  # noqa: PLC0415
+
+        positions = self._layout.get("positions")
+        suffix = f"positions = {positions!r}" if positions else None
+        write_file(Path(path), sfg_to_python(self, suffix=suffix))
+
     def __init__(
         self,
         inputs: Input | Sequence[Input] | None = None,
@@ -186,6 +200,7 @@ class SFG(AbstractOperation):
             input_sources=input_sources,
         )
 
+        self._layout: dict = {}
         self._components_by_id = {}
         self._used_ids = set()
         self._components_by_name = defaultdict(list)
@@ -439,6 +454,7 @@ class SFG(AbstractOperation):
         )
         self._copy_sink_roots_to(result)
         self._copy_dontcare_roots_to(result)
+        result._layout = deepcopy(self._layout)
         return result
 
     def _copy_sink_roots_to(self, result: "SFG") -> None:
@@ -1009,6 +1025,7 @@ class SFG(AbstractOperation):
         )
         self._copy_sink_roots_to(cast(SFG, result))
         self._copy_dontcare_roots_to(cast(SFG, result))
+        cast(SFG, result)._layout = deepcopy(self._layout)
         return result
 
     def __deepcopy__(self, memo: dict[int, Any]) -> "SFG":

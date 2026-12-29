@@ -1,6 +1,5 @@
 """Scheduler window actions, dialogs, plots, and schedule persistence."""
 
-import pickle
 import sys
 import xml.etree.ElementTree as ET
 from collections import deque
@@ -42,9 +41,9 @@ def scheduler_window(qtbot, monkeypatch, tmp_path):
 @pytest.mark.parametrize(
     ("stored", "expected"),
     [
-        ("one.bsc", ["one.bsc"]),
-        (deque(["one.bsc", "two.py"]), ["one.bsc", "two.py"]),
-        (["one.bsc", None, 42], []),
+        ("one.bsched", ["one.bsched"]),
+        (deque(["one.bsched", "two.py"]), ["one.bsched", "two.py"]),
+        (["one.bsched", None, 42], []),
         (["a", "b", "c", "d", "e"], ["b", "c", "d", "e"]),
         (42, []),
     ],
@@ -56,15 +55,15 @@ def test_recent_files_normalize_history(scheduler_window, stored, expected):
     actions = scheduler_window._recent_files_actions
     assert [a.data().filePath() for a in actions if a.isVisible()] == expected
 
-    scheduler_window._update_recent_file_list(Path("new.bsc"))
-    scheduler_window._update_recent_file_list("new.bsc")
-    expected = [*expected, "new.bsc"][-4:]
+    scheduler_window._update_recent_file_list(Path("new.bsched"))
+    scheduler_window._update_recent_file_list("new.bsched")
+    expected = [*expected, "new.bsched"][-4:]
     assert settings.value("scheduler/recentFiles") == expected
     assert [a.text() for a in actions if a.isVisible()] == expected
 
 
 def test_recent_files_hide_stale_actions_on_read_error(scheduler_window, monkeypatch):
-    scheduler_window._update_recent_file_list("old.bsc")
+    scheduler_window._update_recent_file_list("old.bsched")
     settings = main_window.QSettings()
     read_value = settings.value
 
@@ -79,8 +78,8 @@ def test_recent_files_hide_stale_actions_on_read_error(scheduler_window, monkeyp
     assert not settings.contains("scheduler/recentFiles")
     assert all(not a.isVisible() for a in scheduler_window._recent_files_actions)
     monkeypatch.setattr(settings, "value", read_value)
-    scheduler_window._update_recent_file_list("new.bsc")
-    assert settings.value("scheduler/recentFiles") == ["new.bsc"]
+    scheduler_window._update_recent_file_list("new.bsched")
+    assert settings.value("scheduler/recentFiles") == ["new.bsched"]
 
 
 def _assert_bar_values(axes, values):
@@ -511,7 +510,7 @@ def test_execution_time_warnings_can_be_toggled(scheduler_window):
             )
 
 
-@pytest.mark.parametrize("filename", ["schedule", "schedule.bsc"])
+@pytest.mark.parametrize("filename", ["schedule", "schedule.bsched"])
 def test_save_and_open_schedule_round_trip(
     scheduler_window, monkeypatch, tmp_path, secondorder_iir_schedule, filename
 ):
@@ -521,11 +520,11 @@ def test_save_and_open_schedule_round_trip(
 
     def choose_save_file(*_args, **_kwargs):
         prompts.append(filename)
-        return str(tmp_path / filename), "B-ASIC schedule (*.bsc)"
+        return str(tmp_path / filename), "B-ASIC schedule (*.bsched)"
 
     monkeypatch.setattr(main_window.QFileDialog, "getSaveFileName", choose_save_file)
     widget.menu_save.trigger()
-    path = tmp_path / "schedule.bsc"
+    path = tmp_path / "schedule.bsched"
     assert path.is_file()
     assert widget._file_name == str(path)
     assert widget.statusbar.currentMessage() == "Schedule saved successfully"
@@ -537,8 +536,7 @@ def test_save_and_open_schedule_round_trip(
     expected_laps = dict(widget.schedule.laps)
     widget.menu_save.trigger()
     assert prompts == [filename]
-    with path.open("rb") as saved_file:
-        saved = pickle.load(saved_file)
+    saved = Schedule.load(path)
     assert isinstance(saved, Schedule)
     assert saved.schedule_time == expected_time
     assert saved.start_times == expected_starts
@@ -549,7 +547,7 @@ def test_save_and_open_schedule_round_trip(
     monkeypatch.setattr(
         main_window.QFileDialog,
         "getOpenFileName",
-        lambda *_args: (str(path), "B-ASIC schedule (*.bsc)"),
+        lambda *_args: (str(path), "B-ASIC schedule (*.bsched)"),
     )
     widget.menu_open.trigger()
     assert widget.schedule.schedule_time == expected_time
@@ -567,18 +565,43 @@ def test_save_and_open_schedule_round_trip(
     assert str(path) in settings.value("scheduler/recentFiles")
 
 
+def test_python_export_preserves_checkpoint_path(
+    scheduler_window, monkeypatch, tmp_path, secondorder_iir_schedule
+):
+    widget = scheduler_window
+    path = secondorder_iir_schedule.save(tmp_path / "filter")
+    widget._open_schedule_file(str(path))
+    script = tmp_path / "export.py"
+    monkeypatch.setattr(
+        main_window.QFileDialog, "getSaveFileName", lambda *_: (str(script), "*.py")
+    )
+    widget.menu_export_python.trigger()
+    assert widget._file_name == str(path)
+    before = script.read_bytes()
+    widget._load_from_file(str(script))
+    assert widget._file_name is None
+    assert widget.schedule.start_times == secondorder_iir_schedule.start_times
+    other = tmp_path / "new.bsched"
+    monkeypatch.setattr(
+        main_window.QFileDialog, "getSaveFileName", lambda *_: (str(other), "*.bsched")
+    )
+    widget.save()
+    assert other.is_file()
+    assert script.read_bytes() == before
+
+
 def test_save_as_preserves_original_schedule_file(
     scheduler_window, monkeypatch, tmp_path, secondorder_iir_schedule
 ):
     widget = scheduler_window
     widget.open(secondorder_iir_schedule)
-    original = tmp_path / "original.bsc"
-    renamed = tmp_path / "renamed.bsc"
+    original = tmp_path / "original.bsched"
+    renamed = tmp_path / "renamed.bsched"
     filenames = iter((str(original), str(renamed)))
     monkeypatch.setattr(
         main_window.QFileDialog,
         "getSaveFileName",
-        lambda *_args, **_kwargs: (next(filenames), "B-ASIC schedule (*.bsc)"),
+        lambda *_args, **_kwargs: (next(filenames), "B-ASIC schedule (*.bsched)"),
     )
     widget.menu_save_as.trigger()
     original_bytes = original.read_bytes()
@@ -587,8 +610,7 @@ def test_save_as_preserves_original_schedule_file(
     widget.menu_save_as.trigger()
     assert widget._file_name == str(renamed)
     assert original.read_bytes() == original_bytes
-    with renamed.open("rb") as saved_file:
-        assert pickle.load(saved_file).schedule_time == widget.schedule.schedule_time
+    assert Schedule.load(renamed).schedule_time == widget.schedule.schedule_time
 
 
 @pytest.mark.parametrize("suffix", ["", ".SVG"])
@@ -672,14 +694,14 @@ def test_cancel_save_leaves_schedule_unchanged(
     getattr(widget, action_name).trigger()
     assert widget.schedule is schedule
     assert widget._file_name is None
-    assert not list(tmp_path.glob("*.bsc"))
+    assert not list(tmp_path.glob("*.bsched"))
     assert not list(tmp_path.glob("*.svg"))
     assert main_window.QSettings().value("scheduler/recentFiles") is None
     assert widget.statusbar.currentMessage() == "Schedule loaded successfully"
 
 
 @pytest.mark.parametrize("action_name", ["menu_open", "menu_load_from_file"])
-@pytest.mark.parametrize("filename", ["", "unused.bsc"])
+@pytest.mark.parametrize("filename", ["", "unused.bsched"])
 def test_cancel_open_leaves_schedule_unchanged(
     scheduler_window, monkeypatch, secondorder_iir_schedule, action_name, filename
 ):
@@ -696,11 +718,11 @@ def test_cancel_open_leaves_schedule_unchanged(
     assert main_window.QSettings().value("scheduler/last_opened_file") is None
 
 
-@pytest.mark.parametrize("contents", [None, b"invalid pickle", pickle.dumps({})])
+@pytest.mark.parametrize("contents", [None, b"invalid JSON", b"{}"])
 def test_open_invalid_schedule_preserves_current_schedule(
     scheduler_window, monkeypatch, tmp_path, secondorder_iir_schedule, contents
 ):
-    path = tmp_path / "invalid.bsc"
+    path = tmp_path / "invalid.bsched"
     if contents is not None:
         path.write_bytes(contents)
     widget = scheduler_window
@@ -710,7 +732,7 @@ def test_open_invalid_schedule_preserves_current_schedule(
     monkeypatch.setattr(
         main_window.QFileDialog,
         "getOpenFileName",
-        lambda *_args: (str(path), "B-ASIC schedule (*.bsc)"),
+        lambda *_args: (str(path), "B-ASIC schedule (*.bsched)"),
     )
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args))
     widget.menu_open.trigger()
@@ -758,7 +780,7 @@ def test_load_schedule_from_python_file(
     assert selections == ([["first", "second"]] if multiple else [])
     if accepted:
         assert widget.schedule.schedule_time == (4 if multiple else 2)
-        assert widget._file_name == str(path)
+        assert widget._file_name is None
         assert main_window.QSettings().value("scheduler/last_opened_file") == str(path)
         assert widget.statusbar.currentMessage() == "Schedule loaded successfully"
     else:
@@ -785,7 +807,7 @@ def test_load_python_schedule_with_dataclass(scheduler_window, tmp_path):
     scheduler_window._load_from_file(str(path))
 
     assert scheduler_window.schedule.schedule_time == 2
-    assert scheduler_window._file_name == str(path)
+    assert scheduler_window._file_name is None
 
 
 @pytest.mark.parametrize("cached", [False, True])

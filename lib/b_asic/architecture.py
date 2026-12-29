@@ -19,6 +19,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from graphviz import Digraph
 
+from b_asic._checkpoint import Checkpoint as _Checkpoint
 from b_asic._memory_ports import _default_memory_ports
 from b_asic._preferences import (
     DEFAULT_FONT_FAMILY,
@@ -1208,7 +1209,7 @@ class Memory(Resource):
         return self._operation_type
 
 
-class Architecture(HardwareBlock):
+class Architecture(HardwareBlock, _Checkpoint):
     """
     Class representing an architecture.
 
@@ -1225,6 +1226,8 @@ of :class:`~b_asic.architecture.ProcessingElement`
     direct_interconnects : :class:`~b_asic.resources.ProcessCollection`, optional
         Process collection of zero-time memory variables used for direct interconnects.
     """
+
+    _extension = ".barch"
 
     def __init__(
         self,
