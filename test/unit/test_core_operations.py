@@ -279,7 +279,7 @@ def test_additive_fixed_point_scales(operation_type, is_complex):
 @pytest.mark.parametrize("mul_j", [False, True])
 def test_additive_scales_preserved_by_imaginary_join(operation_type, mul_j):
     operation = operation_type(in0_scale=1, in1_scale=2, out0_scale=1, mul_j=mul_j)
-    joined = ImaginaryMultiplication()._join(operation)
+    joined = ImaginaryMultiplication()._join(operation, input_index=1)
     fused = joined.find_by_type(operation_type)[0]
     assert (fused.in0_scale, fused.in1_scale, fused.out0_scale) == (1, 2, 1)
     first, second = 9 + 3j, -7 + 5j
@@ -467,9 +467,9 @@ class TestReciprocalHypot:
     def test_no_join_across_other_operations(self):
         a, b = Input(), Input()
         graph = SFG([a, b], Output(Reciprocal(Hypot(a, b) + 1)))
-        with pytest.raises(ValueError, match="no direct Reciprocal"):
+        with pytest.raises(ValueError, match="No matching join"):
             graph.join("hypot0", "forward")
-        with pytest.raises(ValueError, match="not fed by a Hypot"):
+        with pytest.raises(ValueError, match="No matching join"):
             graph.join("rec0", "backward")
 
 

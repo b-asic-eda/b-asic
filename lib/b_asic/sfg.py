@@ -5208,99 +5208,168 @@ class SFG(AbstractOperation):
             name=self.name,
         )
 
-    def _fuse_unary_consumer(
-        self, producer: Operation, consumer: Operation, fused: Operation
-    ) -> None:
-        """Replace one producer-consumer path, retaining other uses of the producer."""
-        edge = consumer.input(0).signals[0]
-        edge.remove_source()
-        edge.remove_destination()
-        if producer.output(0).signal_count:
-            for port in producer.inputs:
-                original = port.signals[0]
-                branch = cast(Signal, original.copy())
-                branch.graph_id = GraphID("")
-                branch.set_source(original)
-                branch.set_destination(fused.input(port.index))
-        else:
-            self._replace_inplace(producer.graph_id, fused)
-        for signal in list(consumer.output(0).signals):
-            signal.set_source(fused.output(0))
+    def _join_candidates(
+        self,
+        target: OpSpecifier | Iterable[OpSpecifier] | None,
+        direction: Literal["forward", "backward"],
+        other: OpSpecifier | Iterable[OpSpecifier] | None,
+        allow_duplication: bool,
+    ) -> Iterator[tuple[Signal, "SFG"]]:
+        """Yield supported edges in consumer and input-port order."""
+        from b_asic.rewrites import (  # noqa: PLC0415
+            _normalize_specifiers,
+            _selection_ids,
+            _validate_template,
+        )
 
-    def join(self, target: GraphID, direction: Literal["forward", "backward"]) -> "SFG":
+        if direction not in ("forward", "backward"):
+            raise ValueError("Direction must be 'forward' or 'backward'")
+        producers = _selection_ids(self, _normalize_specifiers(self, target))
+        consumers = _selection_ids(self, _normalize_specifiers(self, other))
+        if direction == "backward":
+            producers, consumers = consumers, producers
+
+        boundaries = (Input, Output, Delay, Compression, Expansion, SFG)
+        for consumer in self.operations:
+            if consumer.graph_id not in consumers or isinstance(consumer, boundaries):
+                continue
+            for port in consumer.inputs:
+                source = port.connected_source
+                if source is None:
+                    continue
+                producer = source.operation
+                if producer.graph_id not in producers or isinstance(
+                    producer, boundaries
+                ):
+                    continue
+                if not allow_duplication and len(producer.output_signals) > 1:
+                    continue
+                replacement = producer._join(
+                    consumer, output_index=source.index, input_index=port.index
+                )
+                if replacement is None:
+                    continue
+                if not isinstance(replacement, SFG):
+                    raise TypeError("_join must return an SFG or None")
+                if (
+                    replacement.input_count
+                    != producer.input_count + consumer.input_count - 1
+                    or replacement.output_count != consumer.output_count
+                ):
+                    raise ValueError("_join returned an SFG with incorrect port counts")
+                _validate_template(replacement, pattern=False)
+                yield port.signals[0], replacement
+
+    def find_joins(
+        self,
+        target: OpSpecifier | Iterable[OpSpecifier] | None = None,
+        direction: Literal["forward", "backward"] = "forward",
+        *,
+        other: OpSpecifier | Iterable[OpSpecifier] | None = None,
+        allow_duplication: bool = True,
+    ) -> list[Signal]:
         """
-        Return a new SFG with the specified operation joined with its predecessor or successor.
+        Return all joinable signals in this graph, including overlapping choices.
+
+        See :meth:`join` for the selection options. Omitting both selectors
+        checks all directly connected pairs without changing the graph.
+        """
+        return [
+            edge
+            for edge, _ in self._join_candidates(
+                target, direction, other, allow_duplication
+            )
+        ]
+
+    def join(
+        self,
+        target: OpSpecifier | Iterable[OpSpecifier],
+        direction: Literal["forward", "backward"] = "forward",
+        *,
+        other: OpSpecifier | Iterable[OpSpecifier] | None = None,
+        allow_duplication: bool = True,
+    ) -> "SFG":
+        """
+        Return a copy with selected producer-consumer pairs joined in one pass.
 
         Parameters
         ----------
-        target : :data:`~b_asic.types.GraphID`
-            The operation to be joined with its predecessor(s) or successor(s).
+        target : OpSpecifier or iterable of OpSpecifier
+            Operation ID, instance, class, or collection of these.
         direction : {"forward", "backward"}
-            Join with successors ("forward") or a predecessor ("backward").
-            Backward joining currently supports only Reciprocal after Hypot.
+            Select producers (forward) or consumers (backward).
+        other : OpSpecifier or iterable of OpSpecifier, optional
+            Restrict the opposite end of the edge.
+        allow_duplication : bool, default True
+            If False, skip producers whose results have multiple uses.
 
         Notes
         -----
-        Join a Hypot forward with its Reciprocal consumers, or a Reciprocal
-        backward with its Hypot input. Other consumers retain the original
-        norm. This removes an intermediate rounding point; set timing for
-        the new ReciprocalHypot before scheduling.
+        A producer may join several consumers while retaining unjoined uses.
+        For overlapping choices the first consumer in graph order and then
+        the lowest input index take precedence. New operations are not
+        reconsidered. A single ID or instance with no matching join raises
+        ValueError. Joins can remove intermediate rounding points; configure
+        timing for new operations before scheduling.
         """
-        from b_asic.core_operations import (  # noqa: PLC0415
-            Hypot,
-            Reciprocal,
-            ReciprocalHypot,
-        )
+        from b_asic.rewrites import _splice_replacement  # noqa: PLC0415
 
-        new_sfg = self()
-        op = new_sfg.find_by_id(target)
-        if not isinstance(op, Operation):
-            raise ValueError(f"Operation {target} not found in SFG")
-
-        if direction not in ["forward", "backward"]:
-            raise ValueError("Direction must be 'forward' or 'backward'")
-
-        if direction == "forward" and type(op) is Hypot:
-            reciprocals = [
-                dest
-                for sig in op.output(0).signals
-                if type(dest := sig.destination_operation) is Reciprocal
+        graph = self()
+        consumed: set[GraphID] = set()
+        used_producers: set[GraphID] = set()
+        for edge, replacement in self._join_candidates(
+            target, direction, other, allow_duplication
+        ):
+            assert edge.source is not None
+            assert edge.destination is not None
+            producer_id = edge.source.operation.graph_id
+            consumer_id = edge.destination.operation.graph_id
+            if (
+                producer_id in consumed
+                or consumer_id in consumed
+                or consumer_id in used_producers
+            ):
+                continue
+            producer = cast(Operation, graph.find_by_id(producer_id))
+            consumer = cast(Operation, graph.find_by_id(consumer_id))
+            index = edge.destination.index
+            ports = [
+                *consumer.inputs[:index],
+                *producer.inputs,
+                *consumer.inputs[index + 1 :],
             ]
-            if not reciprocals:
-                raise ValueError("Hypot has no direct Reciprocal consumer")
-            for reciprocal in reciprocals:
-                new_sfg._fuse_unary_consumer(
-                    op, reciprocal, ReciprocalHypot(name=reciprocal.name or op.name)
+            removed = {consumer}
+            if len(producer.output_signals) == 1:
+                removed.add(producer)
+            nodes = [
+                op
+                for op in replacement.operations
+                if not isinstance(op, (Input, Output))
+            ]
+            for node in nodes:
+                node.graph_id = graph._graph_id_generator.next_id(
+                    node.type_name(), graph._used_ids
                 )
-            new_sfg._refresh_components()
-            return new_sfg
-        elif direction == "backward" and type(op) is Reciprocal:
-            source = op.input(0).connected_source
-            if source is None or type(source.operation) is not Hypot:
-                raise ValueError("Reciprocal is not fed by a Hypot")
-            norm = source.operation
-            new_sfg._fuse_unary_consumer(
-                norm, op, ReciprocalHypot(name=op.name or norm.name)
+            _splice_replacement(
+                graph,
+                {
+                    op: list(port.signals)
+                    for op, port in zip(
+                        replacement.input_operations, ports, strict=True
+                    )
+                },
+                dict(zip(replacement.output_operations, consumer.outputs, strict=True)),
+                removed,
+                nodes,
             )
-            new_sfg._refresh_components()
-            return new_sfg
+            consumed.add(consumer_id)
+            used_producers.add(producer_id)
 
-        if direction == "forward":
-            if len(op.outputs) != 1:
-                raise ValueError(
-                    "Can only join forward if the operation has exactly one output"
-                )
-            for sig in op.output(0).signals:
-                dest_op = sig.destination_operation
-                if hasattr(op, "_join"):
-                    joined_op = op._join(dest_op)
-                    new_sfg = new_sfg.replace(dest_op.graph_id, joined_op)
-                    new_sfg.find_by_id("sfg0").connect_external_signals_to_components()
-                    new_sfg = new_sfg()
-            new_sfg = new_sfg.remove_operation(target)
-        elif direction == "backward":
-            raise NotImplementedError("Joining backward is not implemented yet")
-        return new_sfg
+        if consumed:
+            graph._refresh_components()
+        elif isinstance(target, (str, Operation)):
+            raise ValueError("No matching join for the selected operation")
+        return graph
 
     @property
     def is_linear(self) -> bool:
