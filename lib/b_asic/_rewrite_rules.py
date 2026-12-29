@@ -1,6 +1,7 @@
 """Built-in arithmetic rewrite factories and replacement builders."""
 
 from collections.abc import Callable, Iterator
+from functools import lru_cache
 from itertools import permutations, product
 from typing import TYPE_CHECKING, cast
 
@@ -15,8 +16,11 @@ from b_asic.core_operations import (
     LeftShift,
     Multiplication,
     Negation,
+    Reciprocal,
+    ReciprocalSquareRoot,
     RightShift,
     Shift,
+    SquareRoot,
     Subtraction,
 )
 from b_asic.operation import Operation, _ComplexPair
@@ -25,6 +29,7 @@ from b_asic.rewrites import (
     RewriteMatch,
     RewriteRegistry,
     RewriteRule,
+    _bind_match,
     _build_template,
     _ComplexProductRule,
     _equal,
@@ -37,6 +42,85 @@ from b_asic.types import GraphID
 
 if TYPE_CHECKING:
     from b_asic.sfg import SFG
+
+
+class _ReciprocalSquareRootRule(RewriteRule):
+    """Share one reciprocal square root across the selected consumers."""
+
+    __slots__ = ()
+
+    @classmethod
+    @lru_cache(maxsize=32)
+    def for_consumers(
+        cls,
+        real_valued: bool | None,
+        modes: tuple[bool | None, ...],
+        *,
+        shared: bool,
+    ) -> RewriteRule:
+        """Expose the square root only if another branch needs its value."""
+
+        def pattern(x):
+            root = SquareRoot(x, name="sqrt", real_valued=real_valued)
+            outputs: dict[str, Operation] = {
+                f"inv{i}": Reciprocal(root, name=f"inv{i}", real_valued=mode)
+                for i, mode in enumerate(modes)
+            }
+            if shared:
+                outputs["sqrt"] = root
+            return outputs
+
+        def replacement(x):
+            inverse = ReciprocalSquareRoot(x, name="inv0", real_valued=real_valued)
+            outputs: dict[str, Operation] = {
+                f"inv{i}": inverse for i in range(len(modes))
+            }
+            if shared:
+                # The original real-only sqrt ignores the imaginary part of x.
+                operand = inverse._rewrite_input(x)
+                outputs["sqrt"] = Multiplication(operand, inverse, name="sqrt")
+            return outputs
+
+        return cls.from_builders(
+            "arithmetic.reciprocal_square_root",
+            inputs=("x",),
+            pattern=pattern,
+            replacement=replacement,
+            anchor="inv0",
+            preserve={"inv0": "inv0"},
+        )
+
+    def matches(
+        self,
+        graph: "SFG",
+        candidates: list[Operation],
+        targets: set[GraphID],
+        within: set[GraphID],
+    ) -> Iterator[RewriteMatch]:
+        """Bind all eligible reciprocals of each root in one atomic match."""
+        groups: dict[SquareRoot, list[Reciprocal]] = {}
+        for candidate in candidates:
+            if candidate.graph_id not in targets:
+                continue
+            source = candidate.input(0).connected_source
+            if source is None or type(source.operation) is not SquareRoot:
+                continue
+            root = source.operation
+            reciprocal = cast(Reciprocal, candidate)
+            if root.graph_id not in within or (
+                reciprocal.real_valued and not root.real_valued
+            ):
+                continue
+            groups.setdefault(root, []).append(reciprocal)
+
+        for root, consumers in groups.items():
+            modes = tuple(op.real_valued for op in consumers)
+            shared = root.output(0).signal_count > len(consumers)
+            rule = self.for_consumers(root.real_valued, modes, shared=shared)
+            operations = {f"inv{i}": op for i, op in enumerate(consumers)}
+            match = _bind_match(graph, rule, {"sqrt": root, **operations})
+            if match is not None:
+                yield match
 
 
 def _factor_rewrites() -> Iterator[RewriteRule]:
@@ -540,6 +624,11 @@ def _negated_expression_rewrites() -> Iterator[RewriteRule]:
 
 def _build_default_registry() -> RewriteRegistry:
     result = RewriteRegistry()
+
+    result.register(
+        _ReciprocalSquareRootRule.for_consumers(None, (None,), shared=False),
+        collections=("arithmetic", "sharing"),
+    )
 
     def negated_product(a, b):
         shared = Multiplication(a, b, name="shared")
