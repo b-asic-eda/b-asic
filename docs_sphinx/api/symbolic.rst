@@ -110,7 +110,8 @@ magnitude in SymPy and Lean. Numerical simulation still follows
 ``1/sqrt(x)`` and as ``1 / Real.sqrt x`` in Lean, using the existing square-root
 and reciprocal conventions of each backend.
 
-Hypot exports as ``sqrt(a**2 + b**2)`` for two real inputs. Numerical
+Hypot exports as ``sqrt(a**2 + b**2)`` for two real inputs and
+ReciprocalHypot as ``1/sqrt(a**2 + b**2)``. Numerical
 simulation uses ``hypot`` directly to avoid overflow or underflow in the
 intermediate squares.
 

@@ -7,6 +7,7 @@ import pytest
 from b_asic import (
     MAD,
     MADS,
+    SFG,
     Absolute,
     Addition,
     AddSub,
@@ -24,10 +25,13 @@ from b_asic import (
     Max,
     Min,
     Multiplication,
+    Output,
     R2Butterfly,
     Reciprocal,
+    ReciprocalHypot,
     ReciprocalSquareRoot,
     RightShift,
+    SafeReciprocal,
     Shift,
     SquareRoot,
     Subtraction,
@@ -371,6 +375,102 @@ class TestHypot:
         operation.swap_io()
         assert operation.input(0).connected_source is b.output(0)
         assert operation.complex_to_real().evaluate(3, 7, -4, 9) == [5, 0]
+
+
+class TestReciprocalHypot:
+    @pytest.mark.parametrize(
+        ("a", "b", "expected"),
+        [
+            (-3, 4, 0.2),
+            (0, -0.0, np.inf),
+            (3e200, 4e200, 2e-201),
+            (3e-200, 4e-200, 2e199),
+            (np.inf, np.nan, 0.0),
+            (np.nan, 1, np.nan),
+            (np.finfo(float).max, np.finfo(float).max, 2**-0.5 / np.finfo(float).max),
+        ],
+    )
+    def test_evaluate(self, a, b, expected):
+        assert ReciprocalHypot().evaluate_output(0, [a, b]) == pytest.approx(
+            expected, rel=1e-14, abs=0, nan_ok=True
+        )
+
+    def test_real_inputs(self):
+        op = ReciprocalHypot()
+        assert op.type_name() == "rechypot"
+        assert op.is_swappable
+        with pytest.raises(
+            ValueError, match="ReciprocalHypot does not support complex"
+        ):
+            op.evaluate(1, 2j)
+        assert op.complex_to_real().evaluate(3, 7, -4, 9) == [0.2, 0]
+
+    def test_binary32_intermediate_overflow(self):
+        dt = DataType(wl=(8, 23), num_repr=NumRepresentation.FLOATING_POINT)
+        largest = apy.fp(float(np.finfo(np.float32).max), 8, 23)
+        norm = Hypot().evaluate_output(0, [largest, largest], data_type=dt)
+        assert Reciprocal().evaluate_output(0, [norm], data_type=dt) == 0
+        result = ReciprocalHypot().evaluate_output(0, [largest, largest], data_type=dt)
+        assert result.to_bits() == 0x0016A09E
+
+    @pytest.mark.parametrize("real_valued", [None, False, True])
+    @pytest.mark.parametrize(
+        ("target", "direction"), [("hypot0", "forward"), ("rec0", "backward")]
+    )
+    def test_join_and_expand(self, target, direction, real_valued):
+        a, b = Input(), Input()
+        rec = Reciprocal(Hypot(a, b), real_valued=real_valued, name="inverse")
+        graph = SFG([a, b], [Output(rec), Output(rec + 1)])
+        joined = graph.join(target, direction)
+        (fused,) = joined.find_by_type(ReciprocalHypot)
+        assert fused.name == "inverse"
+        assert not joined.find_by_type(Hypot)
+        assert not joined.find_by_type(Reciprocal)
+        assert joined.evaluate(3, 4) == graph.evaluate(3, 4) == [0.2, 1.2]
+        assert isinstance(graph.find_by_id("hypot0"), Hypot)
+        assert isinstance(graph.find_by_id("rec0"), Reciprocal)
+        expanded = joined.expand(ReciprocalHypot)
+        assert not expanded.find_by_type(ReciprocalHypot)
+        assert len(expanded.find_by_type(Hypot)) == 1
+        assert len(expanded.find_by_type(Reciprocal)) == 1
+        assert expanded.evaluate(3, 4) == [0.2, 1.2]
+
+    def test_join_preserves_shared_norm(self):
+        a, b = Input(), Input()
+        norm = Hypot(a, b)
+        graph = SFG([a, b], [Output(norm), Output(Reciprocal(norm))])
+        joined = graph.join("hypot0", "forward")
+        assert len(joined.find_by_type(Hypot)) == 1
+        assert len(joined.find_by_type(ReciprocalHypot)) == 1
+        assert joined.evaluate(3, 4) == [5, 0.2]
+
+    def test_join_multiple_consumers(self):
+        a = Input()
+        norm = Hypot(a, a)
+        graph = SFG(
+            [a],
+            [
+                Output(Reciprocal(norm)),
+                Output(Reciprocal(norm)),
+                Output(SafeReciprocal(norm)),
+            ],
+        )
+        forward = graph.join("hypot0", "forward")
+        backward = graph.join("rec0", "backward")
+        assert len(forward.find_by_type(ReciprocalHypot)) == 2
+        assert len(backward.find_by_type(ReciprocalHypot)) == 1
+        assert len(backward.find_by_type(Reciprocal)) == 1
+        for joined in (forward, backward):
+            assert joined.evaluate(0) == [np.inf, np.inf, 1]
+            assert joined.evaluate(2) == pytest.approx(graph.evaluate(2))
+
+    def test_no_join_across_other_operations(self):
+        a, b = Input(), Input()
+        graph = SFG([a, b], Output(Reciprocal(Hypot(a, b) + 1)))
+        with pytest.raises(ValueError, match="no direct Reciprocal"):
+            graph.join("hypot0", "forward")
+        with pytest.raises(ValueError, match="not fed by a Hypot"):
+            graph.join("rec0", "backward")
 
 
 class TestGivensRotation:

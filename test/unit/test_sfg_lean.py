@@ -27,6 +27,7 @@ from b_asic.core_operations import (
     Hypot,
     ImaginaryMultiplication,
     Negation,
+    ReciprocalHypot,
     ReciprocalSquareRoot,
     SquareRoot,
     Subtraction,
@@ -62,7 +63,9 @@ def test_lean_hypot():
     assert "(Real.sqrt (x0 ^ 2 + x1 ^ 2))" in result
 
 
-@pytest.mark.parametrize("operation_type", [CopySign, Hypot, ReciprocalSquareRoot])
+@pytest.mark.parametrize(
+    "operation_type", [CopySign, Hypot, ReciprocalHypot, ReciprocalSquareRoot]
+)
 def test_lean_new_hooks_generate_noncomputable_state_updates(operation_type):
     operation = operation_type()
     inputs = [Input() for _ in operation.inputs]

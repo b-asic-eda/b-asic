@@ -242,6 +242,18 @@ std::optional<native_operation> compile_native_operation(nb::handle op, std::siz
 			require_real(x[0], x[1], "core_operations.Hypot does not support complex numbers.");
 			return std::hypot(x[0].real(), x[1].real());
 		};
+	} else if (type == operation_type::rechypot) {
+		evaluate = [](auto x) -> number {
+			require_real(x[0], x[1], "core_operations.ReciprocalHypot does not support complex numbers.");
+			auto const a = x[0].real();
+			auto const b = x[1].real();
+			auto const norm = std::hypot(a, b);
+			// A finite pair can overflow the norm while its reciprocal still fits.
+			if (std::isinf(norm)) {
+				return 0.5 / std::hypot(0.5 * a, 0.5 * b);
+			}
+			return norm == 0 ? infinity : 1.0 / norm;
+		};
 	} else if (nb::hasattr(op, "comparison_type") &&
 			   (type == operation_type::cmp || type == operation_type::lt || type == operation_type::le || type == operation_type::gt ||
 				type == operation_type::ge || type == operation_type::eq || type == operation_type::ne)) {

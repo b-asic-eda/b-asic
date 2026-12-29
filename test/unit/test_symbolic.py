@@ -41,6 +41,7 @@ from b_asic.core_operations import (
     Min,
     Negation,
     Reciprocal,
+    ReciprocalHypot,
     ReciprocalSquareRoot,
     RightShift,
     Shift,
@@ -265,9 +266,10 @@ def test_symbolic_copy_sign_matches_numerical_sign_combinations(magnitude, sign_
 
 def test_symbolic_hypot():
     a, b = Input(real_valued=True), Input(real_valued=True)
-    model = SFG([a, b], Output(Hypot(a, b))).to_sympy()
+    model = SFG([a, b], [Output(Hypot(a, b)), Output(ReciprocalHypot(a, b))]).to_sympy()
     x, y = model.inputs
     assert model.outputs[0] == sp.sqrt(x**2 + y**2)
+    assert model.outputs[1] == 1 / sp.sqrt(x**2 + y**2)
 
 
 def test_copy_sign_exports_use_real_zero_convention():

@@ -2013,7 +2013,49 @@ class CopySign(AbstractOperation):
         return _real_valued(self, inputs, sinks)
 
 
-class Hypot(AbstractOperation):
+class _EuclideanNorm(AbstractOperation):
+    """Common ports and real-valued handling for two-input norms."""
+
+    is_swappable = True
+
+    def __init__(
+        self,
+        in0: SignalSourceProvider | None = None,
+        in1: SignalSourceProvider | None = None,
+        name: Name = Name(""),
+        latency: int | None = None,
+        latency_offsets: dict[str, int] | None = None,
+        execution_time: int | None = None,
+    ) -> None:
+        """Construct a real two-input norm operation."""
+        super().__init__(
+            input_count=2,
+            output_count=1,
+            name=Name(name),
+            input_sources=[in0, in1],
+            latency=latency,
+            latency_offsets=latency_offsets,
+            execution_time=execution_time,
+        )
+
+    def _norm(self, a, b) -> float:
+        complex_types = (complex, _complexfloating, apy.APyCFixed, apy.APyCFloat)
+        if isinstance(a, complex_types) or isinstance(b, complex_types):
+            raise ValueError(
+                f"core_operations.{type(self).__name__} does not support complex numbers."
+            )
+        return math.hypot(a, b)
+
+    def _complex_to_real(
+        self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
+    ) -> Sequence[_ComplexPair]:
+        """Apply this real operation to the real input components."""
+        from b_asic.complex_conversion import _real_valued  # noqa: PLC0415
+
+        return _real_valued(self, inputs, sinks)
+
+
+class Hypot(_EuclideanNorm):
     r"""
     Compute the Euclidean norm of two real inputs.
 
@@ -2039,28 +2081,6 @@ class Hypot(AbstractOperation):
         Time before the operation can be reused.
     """
 
-    is_swappable = True
-
-    def __init__(
-        self,
-        in0: SignalSourceProvider | None = None,
-        in1: SignalSourceProvider | None = None,
-        name: Name = Name(""),
-        latency: int | None = None,
-        latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
-    ) -> None:
-        """Construct a Hypot operation."""
-        super().__init__(
-            input_count=2,
-            output_count=1,
-            name=Name(name),
-            input_sources=[in0, in1],
-            latency=latency,
-            latency_offsets=latency_offsets,
-            execution_time=execution_time,
-        )
-
     @classmethod
     def type_name(cls) -> TypeName:
         return TypeName("hypot")
@@ -2068,10 +2088,7 @@ class Hypot(AbstractOperation):
     def evaluate(self, a, b, data_type=None) -> Num:
         if isinstance(a, SignalSourceProvider):
             return SquareRoot(a * a + b * b, real_valued=True, name=self.name)
-        complex_types = (complex, _complexfloating, apy.APyCFixed, apy.APyCFloat)
-        if isinstance(a, complex_types) or isinstance(b, complex_types):
-            raise ValueError("core_operations.Hypot does not support complex numbers.")
-        return math.hypot(a, b)
+        return self._norm(a, b)
 
     def _sympy(self, inputs, output_index, context):
         return context.sp.sqrt(inputs[0] ** 2 + inputs[1] ** 2)
@@ -2079,13 +2096,52 @@ class Hypot(AbstractOperation):
     def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
         return f"(Real.sqrt ({inputs[0]} ^ 2 + {inputs[1]} ^ 2))"
 
-    def _complex_to_real(
-        self, inputs: Sequence[_ComplexPair], sinks: list["Sink"], **kwargs
-    ) -> Sequence[_ComplexPair]:
-        """Apply this real operation to the real input components."""
-        from b_asic.complex_conversion import _real_valued  # noqa: PLC0415
 
-        return _real_valued(self, inputs, sinks)
+class ReciprocalHypot(_EuclideanNorm):
+    r"""
+    Compute the reciprocal Euclidean norm of two real inputs.
+
+    .. math:: y = \frac{1}{\sqrt{x_0^2 + x_1^2}}
+
+    Return positive infinity for two zeros, and positive zero if either
+    input is infinite. Avoid overflowing the intermediate norm for finite
+    inputs. Complex inputs are unsupported.
+
+    Use ``sfg.expand(ReciprocalHypot)`` to recover :class:`Hypot` followed by
+    :class:`Reciprocal`. Rounding the intermediate norm can change the result.
+
+    Parameters
+    ----------
+    in0, in1 : SignalSourceProvider, optional
+        The two components of the vector.
+    name : Name, optional
+        Operation name.
+    latency : int, optional
+        Operation latency.
+    latency_offsets : dict[str, int], optional
+        Input and output latency offsets.
+    execution_time : int, optional
+        Time before the operation can be reused.
+    """
+
+    @classmethod
+    def type_name(cls) -> TypeName:
+        return TypeName("rechypot")
+
+    def evaluate(self, a, b, data_type=None) -> Num:
+        if isinstance(a, SignalSourceProvider):
+            return Reciprocal(Hypot(a, b), real_valued=True, name=self.name)
+        norm = self._norm(a, b)
+        if math.isinf(norm):
+            # Halving both operands is sufficient even for two maximum floats.
+            return 0.5 / math.hypot(0.5 * float(a), 0.5 * float(b))
+        return math.inf if norm == 0 else 1.0 / norm
+
+    def _sympy(self, inputs, output_index, context):
+        return 1 / context.sp.sqrt(inputs[0] ** 2 + inputs[1] ** 2)
+
+    def _lean(self, inputs: Sequence[str], output_index: int = 0) -> str:
+        return f"(1 / (Real.sqrt ({inputs[0]} ^ 2 + {inputs[1]} ^ 2)))"
 
 
 def _givens_rotation(x, y, c, s):
