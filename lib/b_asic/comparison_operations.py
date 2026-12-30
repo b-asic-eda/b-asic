@@ -369,6 +369,17 @@ class Select(_Selector):
             return cast(Self, self.copy(condition=condition, in0=a, in1=b))
         return a if condition != 0 else b
 
+    def _rewrite_ConditionalSwap(self) -> "SFG":
+        """Use the second swap output, which carries in0 when true."""
+        from b_asic.utility_operations import Sink  # noqa: PLC0415
+
+        def build(inputs):
+            unused, selected = ConditionalSwap(*inputs, name=self.name).outputs
+            Sink(unused)
+            return selected
+
+        return _simplified_sfg(self, build)
+
 
 class ConstantSelect(_Selector):
     """
@@ -536,6 +547,10 @@ class ConditionalSwap(_Selector):
             inputs = (condition, a, b)
             return self._as_select(inputs, 0), self._as_select(inputs, 1)
         return (b, a) if condition != 0 else (a, b)
+
+    def _rewrite_Select(self) -> "SFG":
+        """Expand both outputs into selectors with opposite data ordering."""
+        return self.to_sfg()
 
 
 def _select_data(active, yes, no, *, name="", signal_type=None):

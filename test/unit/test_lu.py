@@ -104,14 +104,15 @@ def test_lu(pivoting, mem, pe, data_type, method):
         )
 
 
+@pytest.mark.parametrize("mode", ["eqs", "eqs_left", "mult"])
 @pytest.mark.parametrize("pivoting", ["tournament", "index"])
-def test_lu_permutation_replay_and_ties(pivoting):
+def test_lu_permutation_replay_and_ties(pivoting, mode):
     # The first tournament also exchanges two nonwinning rows. A single
     # swap or a self-inverse permutation would not test reverse replay.
     matrix = np.array([[1.0, 0, 1, 0], [-4, 0, 0, 1], [2, 1, 0, 0], [5, 0, 0, 0]])
     graph = lu_decomposition(4, pivoting=pivoting)
     assert graph.evaluate_outputs(matrix.ravel())[-4:] == [3, 2, 0, 1]
-    inverse = lu_matrix_inverse(4, pivoting=pivoting)
+    inverse = lu_matrix_inverse(4, pivoting=pivoting, mode=mode)
     np.testing.assert_allclose(
         inverse.evaluate_outputs(matrix.ravel()),
         np.linalg.inv(matrix).ravel(),
@@ -121,6 +122,91 @@ def test_lu_permutation_replay_and_ties(pivoting):
     assert graph.evaluate_outputs(matrix.ravel())[-4] == 1
     assert len(graph.find_by_type(SafeReciprocal)) == 3
     assert len(inverse.find_by_type(SafeReciprocal)) == 4
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"mode": "eqs", "upper_method": "substitution"},
+        {"mode": "eqs", "upper_method": "recursive", "upper_merge_method": "DB"},
+        {"mode": "eqs_left", "lower_method": "backward"},
+        {"mode": "eqs_left", "lower_method": "hybrid", "lower_hybrid_split": 3},
+        {"mode": "mult"},
+        {"mode": "mult", "lower_method": "backward", "upper_method": "backward"},
+        {
+            "mode": "mult",
+            "lower_method": "recursive",
+            "lower_merge_method": "BA",
+            "upper_method": "hybrid",
+            "upper_merge_method": "d",
+            "upper_hybrid_split": 4,
+        },
+        {
+            "mode": "mult",
+            "lower_method": "hybrid",
+            "lower_merge_method": "D",
+            "lower_hybrid_split": 4,
+            "upper_method": "recursive",
+            "upper_merge_method": "B",
+        },
+    ],
+)
+@pytest.mark.parametrize(
+    ("data_type", "pe", "pivoting"),
+    [
+        ("real", None, "none"),
+        ("complex", "addsub", "index"),
+        ("split", "mads", "tournament"),
+    ],
+)
+def test_lu_inverse_methods(options, data_type, pe, pivoting):
+    n = 5
+    rng = np.random.default_rng(42)
+    matrix = rng.normal(size=(n, n)) + 6 * np.eye(n)
+    if data_type != "real":
+        matrix = matrix + 1j * rng.normal(size=(n, n))
+    if pivoting != "none":
+        matrix = np.roll(matrix, -1, axis=0)
+    graph = lu_matrix_inverse(
+        n,
+        **options,
+        pivoting=pivoting,
+        data_type=data_type,
+        multiplication_method="three",
+        pe=pe,
+        mem=True,
+        singular_output=True,
+    )
+    graph.validate_signal_types()
+    result = graph.evaluate_outputs(_pack(matrix, data_type))
+    assert result[-1] == 0
+    np.testing.assert_allclose(
+        result[:-1], _pack(np.linalg.inv(matrix), data_type), atol=1e-12
+    )
+    failed = graph.evaluate_outputs(_pack(np.zeros_like(matrix), data_type))
+    assert failed[-1] == 1
+    assert np.isfinite(failed).all()
+
+
+def test_lu_inverse_dependencies():
+    def profile(**options):
+        graph = lu_matrix_inverse(8, **options)
+        assert len(graph.find_by_type(SafeReciprocal)) == 8
+        # No multiplications by structural zeros or the unit diagonal of L.
+        assert graph.operation_counter()["mul"] == 504
+        return [len(step) for step in graph.get_precedence_list()]
+
+    original = profile()
+    assert original == profile(mode="eqs", upper_method="backward")
+    product = profile(mode="mult")
+    assert len(product) < len(original)
+    for side in ("lower", "upper"):
+        assert profile(mode="mult", **{f"{side}_method": "backward"}) != product
+        hybrid = {"mode": "mult", f"{side}_method": "hybrid"}
+        assert profile(**hybrid, **{f"{side}_hybrid_split": 1}) == product
+        assert profile(**hybrid, **{f"{side}_hybrid_split": 8}) == profile(
+            mode="mult", **{f"{side}_method": "recursive"}
+        )
 
 
 @pytest.mark.parametrize("generator", [lu_decomposition, lu_matrix_inverse])
@@ -139,10 +225,11 @@ def test_lu_guarded_pivots(generator, data_type, pivoting):
         assert outputs[-1] == int(failed)
 
 
+@pytest.mark.parametrize("mode", ["eqs", "eqs_left", "mult"])
 @pytest.mark.parametrize("data_type", ["real", "complex", "split"])
-def test_lu_scalar(data_type):
+def test_lu_scalar(data_type, mode):
     factors = lu_decomposition(1, data_type=data_type, singular_output=True)
-    inverse = lu_matrix_inverse(1, data_type=data_type, singular_output=True)
+    inverse = lu_matrix_inverse(1, mode=mode, data_type=data_type, singular_output=True)
     assert not factors.find_by_type(SafeReciprocalWithIndicator)
     assert len(inverse.find_by_type(SafeReciprocalWithIndicator)) == 1
     for scale in (1e-200, 1e200, 0):
@@ -165,3 +252,24 @@ def test_invalid_lu_options(generator):
         generator(3, singular_output=1)
     with pytest.raises(ValueError, match="pe"):
         generator(3, pe="givens")
+
+
+def test_invalid_lu_inverse_options():
+    with pytest.raises(ValueError, match="mode"):
+        lu_matrix_inverse(3, mode="unknown")
+    with pytest.raises(ValueError, match="lower_method"):
+        lu_matrix_inverse(3, mode="eqs", lower_method="recursive")
+    with pytest.raises(ValueError, match="upper_method"):
+        lu_matrix_inverse(3, mode="eqs_left", upper_method="substitution")
+    for side in ("lower", "upper"):
+        method = f"{side}_method"
+        with pytest.raises(ValueError, match=method):
+            lu_matrix_inverse(3, mode="mult", **{method: "unknown"})
+        with pytest.raises(TypeError, match=method):
+            lu_matrix_inverse(3, mode="mult", **{method: 1})
+        with pytest.raises(ValueError, match="hybrid_split"):
+            lu_matrix_inverse(
+                3, mode="mult", **{method: "hybrid", f"{side}_hybrid_split": 4}
+            )
+        with pytest.raises(ValueError, match="merge_method"):
+            lu_matrix_inverse(3, mode="mult", **{f"{side}_merge_method": "A"})

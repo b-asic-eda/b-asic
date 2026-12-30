@@ -19,8 +19,8 @@ For matrices with a known diagonal or block pattern, see
    * - Generator
      - Description
    * - :func:`lu_matrix_inverse`
-     - Invert a general matrix using pivoted LU, triangular inversion and
-       a right solve. Uses full row-major input and output.
+     - Invert a general matrix using pivoted LU and either a triangular
+       solve or a product of inverses. Uses full row-major input and output.
    * - :func:`gauss_jordan_matrix_inverse`
      - Invert a general matrix with tournament or index-based partial
        pivoting, or without pivoting. Uses full row-major input and output.
@@ -115,13 +115,35 @@ LU and Gauss-Jordan pivoting
 
 :func:`lu_decomposition` and :func:`lu_matrix_inverse` use the same
 row-routing choices as :func:`gauss_jordan_matrix_inverse`. For
-:math:`PA=LU`, the LU inverse graph reuses the pivot reciprocals to
-invert :math:`U`, solves :math:`YL=U^{-1}` and returns :math:`YP`.
-The permutation is applied by replaying the row exchanges in reverse
-order on the columns, without another search or a matrix product.
+:math:`PA=LU`, the LU inverse graph computes :math:`Y=U^{-1}L^{-1}`
+and returns :math:`YP`. All three recovery modes reuse the pivot
+reciprocals and replay the row exchanges in reverse order on the columns.
+No mode forms a permutation matrix.
 
-All three modes use a fixed graph. Pivot choices change the values passed
-by multiplexers, not the memory addresses or the number of stages.
+* ``mode="eqs"`` (default) inverts :math:`U` and solves :math:`YL=U^{-1}`.
+* ``mode="eqs_left"`` inverts :math:`L` and solves :math:`UY=L^{-1}`.
+* ``mode="mult"`` forms both inverses independently and multiplies them.
+  Entry :math:`Y_{ij}` only needs terms with :math:`k \geq \max(i,j)`.
+
+The order in which the factors become available can affect graph depth.
+For example, the first row of :math:`U` is fixed after the first pivot,
+but later pivots can still reorder entries in the first column of :math:`L`.
+Use ``lower_method`` and ``upper_method`` to select the dependency order
+for each explicit inverse. This example uses a recursive merge for
+:math:`L` and a recursive leading block followed by substitution for
+:math:`U`::
+
+    from b_asic.sfg_generators import lu_matrix_inverse
+
+    graph = lu_matrix_inverse(
+        8, mode="mult",
+        lower_method="recursive", lower_merge_method="D",
+        upper_method="hybrid", upper_hybrid_split=4, upper_merge_method="B",
+    )
+
+Each pivoting strategy uses a fixed graph. Run-time pivot choices change
+the values passed by multiplexers, not the memory addresses or the
+number of stages.
 
 .. list-table::
    :header-rows: 1

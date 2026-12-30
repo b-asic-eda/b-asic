@@ -11,6 +11,7 @@ from b_asic import (
     Absolute,
     Addition,
     AddSub,
+    ConditionalSwap,
     Constant,
     ConstantMultiplication,
     Division,
@@ -190,6 +191,41 @@ def test_ordered_select(operation):
         assert result.evaluate(*values) == graph.evaluate(*values)
     assert math.isnan(result.evaluate(math.nan, 2))
     assert math.copysign(1, result.evaluate(-0.0, 0.0)) == -1
+
+
+def test_select_to_conditional_swap():
+    p, a, b = Input(), Input(), Input()
+    select = Select(p, a, b, name="choice")
+    graph = SFG([p, a, b], [Output(select), Output(select)])
+
+    result = graph.rewrite(ConditionalSwap, Select)
+
+    assert not result.find_by_type(Select)
+    (swap,) = result.find_by_type(ConditionalSwap)
+    assert swap.name == select.name
+    (sink,) = result.find_by_type(Sink)
+    assert sink.input(0).connected_source is swap.output(0)
+    assert all(
+        out.input(0).connected_source is swap.output(1)
+        for out in result.output_operations
+    )
+    for condition in (False, True):
+        assert result.evaluate(condition, 2, -3) == graph.evaluate(condition, 2, -3)
+
+
+def test_conditional_swap_to_selects():
+    p, a, b = Input(), Input(), Input()
+    swap = ConditionalSwap(p, a, b, name="exchange")
+    graph = SFG([p, a, b], [Output(port) for port in swap.outputs])
+
+    result = graph.rewrite(Select, ConditionalSwap)
+
+    assert not result.find_by_type(ConditionalSwap)
+    selects = result.find_by_type(Select)
+    assert len(selects) == 2
+    assert all(op.name == swap.name for op in selects)
+    for condition in (False, True):
+        assert result.evaluate(condition, 2, -3) == graph.evaluate(condition, 2, -3)
 
 
 def test_butterfly_rewrite():
