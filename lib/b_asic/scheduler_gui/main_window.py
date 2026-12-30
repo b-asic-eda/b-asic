@@ -58,7 +58,7 @@ from b_asic._preferences import _with_default_plot_font
 from b_asic._version import version
 from b_asic.graph_component import GraphComponent, GraphID
 from b_asic.gui_utils.about_window import AboutWindow
-from b_asic.gui_utils.icons import get_icon
+from b_asic.gui_utils.icons import get_icon, get_logo_icon
 from b_asic.gui_utils.mpl_window import MPLWidget
 from b_asic.gui_utils.recent_files import update_recent_file_list
 from b_asic.gui_utils.svg import export_scene_svg
@@ -166,6 +166,7 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
         self._debug_rectangles = None
 
         self.setupUi(self)
+        self.setWindowIcon(get_logo_icon())
         self._init_docks()
         self._read_settings()
         self._init_ui()

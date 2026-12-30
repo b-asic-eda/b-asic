@@ -5,11 +5,9 @@ Contains a GUI class for the about window.
 """
 
 import sys  # ONLY FOR DEBUG
-from importlib import resources
-from pathlib import Path
 
 from qtpy.QtCore import Qt
-from qtpy.QtGui import QCursor, QPixmap
+from qtpy.QtGui import QCursor
 from qtpy.QtWidgets import (
     QApplication,  # ONLY FOR DEBUG
     QDialog,
@@ -22,6 +20,7 @@ from qtpy.QtWidgets import (
 )
 
 from b_asic._version import version
+from b_asic.gui_utils.icons import get_logo_icon
 
 
 class AboutWindow(QDialog):
@@ -75,10 +74,7 @@ class AboutWindow(QDialog):
         label1.linkHovered.connect(self._hover_text)
 
         self.logo2 = QLabel(self)
-        logo = resources.files("b_asic").joinpath("logos", "small_logo.png")
-        if not logo.is_file():
-            logo = Path(__file__).resolve().parents[3] / "logos" / "small_logo.png"
-        self.logo2.setPixmap(QPixmap(str(logo)).scaledToWidth(100))
+        self.logo2.setPixmap(get_logo_icon().pixmap(100, 100))
         self.logo2.setFixedWidth(100)
 
         label3 = QLabel(

@@ -1,13 +1,12 @@
 """B-ASIC icons."""
 
-from typing import TYPE_CHECKING
+from importlib import resources
+from pathlib import Path
 
 import qtawesome
+from qtpy.QtGui import QIcon
 
 from b_asic.gui_utils.theme import current_theme
-
-if TYPE_CHECKING:
-    from qtpy.QtGui import QIcon
 
 ICONS = {
     "save": "mdi6.content-save",
@@ -46,7 +45,15 @@ ICONS = {
 }
 
 
-def get_icon(name: str) -> "QIcon":
+def get_logo_icon() -> QIcon:
+    """Load the B-ASIC logo from the installed package or source tree."""
+    logo = resources.files("b_asic").joinpath("logos", "small_logo.png")
+    if not logo.is_file():
+        logo = Path(__file__).resolve().parents[3] / "logos" / "small_logo.png"
+    return QIcon(str(logo))
+
+
+def get_icon(name: str) -> QIcon:
     """Return icon for given name."""
     info = ICONS[name]
     colors = current_theme()

@@ -14,10 +14,12 @@ from b_asic.core_operations import SquareRoot
 from b_asic.special_operations import Input, Output
 
 
-def test_start(qtbot):
+def test_start(qtbot, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
     widget = SFGMainWindow()
     qtbot.addWidget(widget)
     assert widget.windowTitle() == "B-ASIC SFG GUI"
+    assert not widget.windowIcon().pixmap(16, 16).isNull()
 
     widget.exit_app()
 

@@ -23,7 +23,7 @@ from qtpy.QtCore import (
     QTimer,
     Slot,
 )
-from qtpy.QtGui import QCursor, QFont, QIcon, QKeySequence, QPainter, QPainterPath, QPen
+from qtpy.QtGui import QCursor, QFont, QKeySequence, QPainter, QPainterPath, QPen
 from qtpy.QtWidgets import (
     QAction,
     QApplication,
@@ -51,7 +51,7 @@ from b_asic._preferences import DEFAULT_FONT_FAMILY
 from b_asic._version import version
 from b_asic.gui_utils.about_window import AboutWindow
 from b_asic.gui_utils.decorators import decorate_class, handle_error
-from b_asic.gui_utils.icons import get_icon
+from b_asic.gui_utils.icons import get_icon, get_logo_icon
 from b_asic.gui_utils.plot_window import PlotWindow
 from b_asic.gui_utils.recent_files import update_recent_file_list
 from b_asic.gui_utils.theme import (
@@ -109,7 +109,7 @@ class SFGMainWindow(QMainWindow):
         self._window = self
         self._ui = Ui_main_window()
         self._ui.setupUi(self)
-        self.setWindowIcon(QIcon("small_logo.png"))
+        self.setWindowIcon(get_logo_icon())
         self._scene = ConnectionScene(self, self._ui.splitter)
         self._operations_from_name: dict[str, Operation] = {}
         self._drag_operation_scenes: dict[DragButton, QGraphicsProxyWidget] = {}
