@@ -60,8 +60,13 @@ Some features also require system tools that pip does not install:
 
 Put the required executables on `PATH`. QtPy and QtAwesome are installed with
 the core package, but a Qt binding is optional and must be selected through
-`pyqt6` or `pyside6` to use the GUIs. Interactive Qt applications also need a
-desktop display; Linux CI can use Xvfb for GUI tests.
+`pyqt6` or `pyside6` to use the GUIs. B-ASIC prefers Qt 6 even when Qt 5 is
+installed. If both Qt 6 bindings are installed, it prefers one with a matching
+scheduler docking library, choosing PyQt6 when both pairs are available.
+To choose explicitly, set `QT_API=pyqt6` or `QT_API=pyside6` before importing
+Qt. If another package has already loaded Qt 5, restart Python first.
+Interactive Qt applications also need a desktop display; Linux CI can use Xvfb
+for GUI tests.
 
 ## Examples
 
