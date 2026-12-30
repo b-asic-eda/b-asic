@@ -86,11 +86,20 @@ from b_asic.sfg_generators.matrix_decomposition import (
 )
 from b_asic.special_operations import MemoryWrite, Output
 
+_LUFactorMethod = Literal["substitution", "backward", "recursive", "hybrid"]
+
 
 def lu_matrix_inverse(
     N: int,
     name: str | None = None,
     *,
+    mode: Literal["eqs", "eqs_left", "mult"] = "eqs",
+    lower_method: _LUFactorMethod | None = None,
+    upper_method: _LUFactorMethod | None = None,
+    lower_hybrid_split: int | None = None,
+    upper_hybrid_split: int | None = None,
+    lower_merge_method: str | None = None,
+    upper_merge_method: str | None = None,
     pivoting: Literal["tournament", "index", "none"] = "tournament",
     singular_output: bool = False,
     pe: Literal["addsub", "mads"] | None = None,
@@ -101,8 +110,8 @@ def lu_matrix_inverse(
     r"""
     Invert a general square matrix by LU factorization with partial pivoting.
 
-    Factor :math:`PA=LU`, invert the upper triangle using the pivot
-    reciprocals, then solve :math:`YL=U^{-1}` from right to left. Replay
+    Factor :math:`PA=LU` and compute :math:`Y=U^{-1}L^{-1}` by a triangular
+    solve or an explicit product. All modes reuse the pivot reciprocals. Replay
     the row exchanges in reverse as column exchanges to obtain
     :math:`A^{-1}=YP` without forming a permutation matrix.
 
@@ -112,6 +121,26 @@ def lu_matrix_inverse(
         Positive matrix dimension.
     name : str, optional
         Graph name. Defaults to ``"LU matrix-inversion"``.
+    mode : {"eqs", "eqs_left", "mult"}, default: "eqs"
+        ``"eqs"`` inverts :math:`U` and solves :math:`YL=U^{-1}` from right
+        to left. ``"eqs_left"`` inverts :math:`L` and solves :math:`UY=L^{-1}`
+        from the bottom up. ``"mult"`` inverts both factors independently
+        and multiplies them, skipping structural zeros and the unit diagonal.
+    lower_method, upper_method : {"substitution", "backward", "recursive", "hybrid"}, optional
+        Choose separately for each explicitly inverted factor. ``"substitution"``
+        grows the leading inverse by rows of :math:`L` or columns of :math:`U`.
+        ``"backward"`` grows the trailing inverse by columns of :math:`L` or
+        rows of :math:`U`. The default is ``"substitution"`` except for
+        :math:`U` in ``"eqs"``, which defaults to ``"backward"``.
+        ``"recursive"`` and ``"hybrid"`` use :func:`triangular_matrix_inverse`
+        recurrences on :math:`L` or :math:`U^T`. Options for a factor that
+        is not explicitly inverted must be omitted.
+    lower_hybrid_split, upper_hybrid_split : int, optional
+        Leading block size for each hybrid inversion, from 1 to N inclusive.
+        Defaults to ``max(1, N // 2)``; substitution completes the remainder.
+    lower_merge_method, upper_merge_method : str, optional
+        Recursive or hybrid merge choices as in :func:`triangular_matrix_inverse`.
+        Supply A (default), B or D per level, root first, repeating the last.
     pivoting : {"tournament", "index", "none"}, default: "tournament"
         Use the largest magnitude in each active column, breaking ties by
         first current row. Tournament routing may reorder nonwinning rows;
@@ -140,19 +169,47 @@ def lu_matrix_inverse(
         optional single status output.
     """
     _validate_pivot_arguments(N, pe, pivoting, singular_output)
+    _validate_choice(mode, "mode", ("eqs", "eqs_left", "mult"))
+    lower_options = _lu_factor_options(
+        N, mode, "lower", lower_method, lower_hybrid_split, lower_merge_method
+    )
+    upper_options = _lu_factor_options(
+        N, mode, "upper", upper_method, upper_hybrid_split, upper_merge_method
+    )
+
     a = _MatrixArithmetic(data_type, multiplication_method, pe)
     matrix = _general_matrix_input(N, a, mem)
     lu, reciprocals, routes, singular = _lu_factorization(
         matrix, a, pivoting, singular_output, for_inverse=True
     )
-    inverse = _qr_upper_inverse(lu, a, reciprocals)
-    # L has unit diagonal. Start below U^-1 with an implicit zero.
-    for row_index, row in enumerate(inverse):
-        for j in range(N - 2, -1, -1):
-            value = row[j] if j >= row_index else None
-            for k in range(N - 1, j, -1):
-                value = _qr_mac(a, value, row[k], lu[k][j], False)
-            row[j] = value
+    if mode == "eqs":
+        # L has unit diagonal. Start below U^-1 with an implicit zero.
+        inverse = _lu_factor_inverse(lu, a, upper_options, reciprocals=reciprocals)
+        for i, row in enumerate(inverse):
+            for j in range(N - 2, -1, -1):
+                value = row[j] if j >= i else None
+                for k in range(N - 1, j, -1):
+                    value = _qr_mac(a, value, row[k], lu[k][j], False)
+                row[j] = value
+    elif mode == "eqs_left":
+        inverse = _lu_factor_inverse(lu, a, lower_options)
+        for i in range(N - 1, -1, -1):
+            for j in range(N):
+                value = inverse[i][j] if j <= i else None
+                for k in range(i + 1, N):
+                    value = _qr_mac(a, value, lu[i][k], inverse[k][j], False)
+                inverse[i][j] = _qr_mac(a, None, value, reciprocals[i])
+    else:
+        lower = _lu_factor_inverse(lu, a, lower_options)
+        upper = _lu_factor_inverse(lu, a, upper_options, reciprocals=reciprocals)
+        inverse = [[None] * N for _ in range(N)]
+        for i in range(N):
+            for j in range(N):
+                # The k=j term, when present, multiplies by a literal one.
+                value = upper[i][j] if i <= j else None
+                for k in range(max(i, j + 1), N):
+                    value = _qr_mac(a, value, upper[i][k], lower[k][j])
+                inverse[i][j] = value
 
     columns = list(zip(*inverse, strict=True))
     for k in reversed(range(len(routes))):
@@ -161,6 +218,57 @@ def lu_matrix_inverse(
     return _general_inverse_graph(
         rows, a, mem, singular, "LU matrix-inversion" if name is None else name
     )
+
+
+def _lu_factor_options(n, mode, side, method, hybrid_split, merge_method):
+    """Resolve one factor's options before constructing the factorization."""
+    if (mode == "eqs" and side == "lower") or (mode == "eqs_left" and side == "upper"):
+        if method is not None or hybrid_split is not None or merge_method is not None:
+            raise ValueError(
+                f"{side}_method, {side}_hybrid_split and {side}_merge_method "
+                f'are not used in mode="{mode}"'
+            )
+        return None
+    if method is None:
+        method = "backward" if mode == "eqs" else "substitution"
+    _validate_choice(
+        method,
+        f"{side}_method",
+        ("substitution", "backward", "recursive", "hybrid"),
+    )
+    split = _resolve_hybrid_split(n, method, hybrid_split)
+    merge = _resolve_merge_method(method, merge_method)
+    return method, split, merge
+
+
+def _lu_factor_inverse(lu, a, options, *, reciprocals=None):
+    """Invert one packed LU factor, using a plain transpose to change orientation."""
+    method, split, merge = options
+    n = len(lu)
+    lower = reciprocals is None
+    diagonal = [a.constant(1)] * n if lower else reciprocals
+    # Back substitution expects an upper triangle; all other methods use lower.
+    expects_lower = method != "backward"
+    transpose = lower != expects_lower
+    matrix = list(zip(*lu, strict=True)) if transpose else lu
+    if method == "backward":
+        inverse = _qr_upper_inverse(matrix, a, diagonal)
+    else:
+        inverse = [[None] * n for _ in range(n)]
+        for i in range(n):
+            inverse[i][i] = diagonal[i]
+        # A one-entry leading block leaves all off-diagonals to substitution.
+        _recursive_triangular_inverse(
+            matrix,
+            inverse,
+            a,
+            unit_diagonal=lower,
+            hybrid_split=1 if method == "substitution" else split,
+            merge_method=merge,
+        )
+    if transpose:
+        return [list(row) for row in zip(*inverse, strict=True)]
+    return inverse
 
 
 def gauss_jordan_matrix_inverse(

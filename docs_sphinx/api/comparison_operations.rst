@@ -42,6 +42,11 @@ to expose ordinary ``Select`` operations. The constant variants produce one
 selector with explicit constant branches. A swap produces two selectors
 with the same control and opposite data ordering.
 
+``graph.rewrite(Select, ConditionalSwap)`` performs the same expansion for swaps.
+In the other direction, ``graph.rewrite(ConditionalSwap, Select)`` replaces each
+selector with one swap, keeping the input order. Output 1 carries the selected
+value and a ``Sink`` consumes output 0.
+
 ``graph.constant_propagation(Select)`` absorbs one or two constant data
 branches into ``ConstantSemiSelect`` or ``ConstantSelect``, respectively.
 Unrestricted ``graph.constant_propagation()`` also folds upstream constant
