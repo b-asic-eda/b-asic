@@ -1334,6 +1334,82 @@ class TestFigureGeneration:
             schedule.get_y_location("add0") == schedule.get_y_location("cmul0")
         ) == shares_row
 
+    @pytest.mark.parametrize(
+        "sort",
+        [
+            Schedule.sort_y_locations_on_start_times,
+            Schedule.sort_y_locations_on_connections,
+        ],
+    )
+    @pytest.mark.parametrize("cyclic", [False, True])
+    @pytest.mark.parametrize("source_type", [Input, Constant, DontCare])
+    def test_packed_io_share_adjacent_operation_row(self, sort, cyclic, source_type):
+        a, b = Input(), source_type()
+        add = Addition(a, b, latency=1)
+        first = ConstantMultiplication(2, add, latency=1)
+        last = ConstantMultiplication(3, first, latency=1)
+        inputs = [a, b] if source_type is Input else [a]
+        schedule = Schedule(SFG(inputs, [Output(last)]), cyclic=cyclic)
+        lower_source_id = (
+            "in1" if source_type is Input else f"{source_type.type_name()}0"
+        )
+        times = schedule.start_times.copy()
+        laps = schedule.laps.copy()
+
+        sort(schedule, pack_rows=True)
+
+        # The lower source ends at 0, cmul0 spans [1, 2], and the output
+        # starts at 3. Both one-unit gaps fit exactly.
+        assert schedule._y_locations == {
+            "in0": 0,
+            "add0": 1,
+            "cmul1": 1,
+            lower_source_id: 2,
+            "cmul0": 2,
+            "out0": 2,
+        }
+        assert schedule.start_times == times
+        assert schedule.laps == laps
+
+    @pytest.mark.parametrize(
+        "sort",
+        [
+            Schedule.sort_y_locations_on_start_times,
+            Schedule.sort_y_locations_on_connections,
+        ],
+    )
+    def test_packed_io_keep_gap_between_outlines(self, sort):
+        a, b = Input(), Input()
+        add = Addition(a, b, latency=1)
+        product = ConstantMultiplication(2, add, latency=1, execution_time=2)
+        last = ConstantMultiplication(3, product, latency=1)
+        schedule = Schedule(SFG([a, b], [Output(last)]))
+        sort(schedule, pack_rows=True)
+
+        # The execution outline extends to 3, leaving no gap to the output.
+        row = schedule.get_y_location
+        assert row("in0") == row("add0") - 1
+        assert row("in1") == row("out0") == row("add0") + 1
+        assert row("cmul0") != row("out0")
+
+    @pytest.mark.parametrize("execution_time", [2, 3])
+    def test_packed_input_checks_wrapped_execution_outline(self, execution_time):
+        a, b = Input(), Input()
+        add = Addition(a, b, latency=1)
+        product = ConstantMultiplication(
+            2, add, latency=1, execution_time=execution_time
+        )
+        schedule = Schedule(
+            SFG([a, b], [Output(product)]), schedule_time=3, cyclic=True
+        )
+        schedule.sort_y_locations_on_start_times(pack_rows=True)
+
+        # cmul0 starts at 1. Ending exactly at the boundary is fine, but a
+        # wrapped fragment at 0 would touch the input on the left edge.
+        row = schedule.get_y_location
+        assert row("in1") == row("add0") + 1
+        assert (row("in1") == row("cmul0")) == (execution_time == 2)
+
     @pytest.mark.parametrize("port_index", [0, 1])
     @pytest.mark.parametrize("lap", [0, 1])
     def test_connections_prefer_input_port_side(self, port_index, lap):
