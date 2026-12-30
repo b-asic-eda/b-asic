@@ -80,6 +80,24 @@ and replays column exchanges in reverse as row exchanges, returning
 :math:`A^{-1}=PR^{-1}Q^H`. Pivoted graphs restore row order before
 packing and do not output a separate permutation.
 
+Only ``mode="mult"`` and ``mode="implicitq"`` explicitly invert :math:`R`.
+By default, ``upper_method="backward"`` starts at the last diagonal entry
+and works up by rows. With ``upper_method="substitution"``, the first columns
+of the inverse can be computed while QR is still producing later columns.
+Recursive and hybrid inversion use the same merge rules on :math:`R^T` as
+on :math:`U^T` in LU. For example, invert the leading four columns recursively
+with merge B and finish the remaining columns by substitution::
+
+    from b_asic.sfg_generators import qr_matrix_inverse
+
+    graph = qr_matrix_inverse(
+        8, structure="general", mode="implicitq",
+        upper_method="hybrid", upper_hybrid_split=4, upper_merge_method="B",
+    )
+
+Omit these options for ``"eqs"`` and ``"implicitq_eqs"``, which solve triangular
+systems directly.
+
 Gram-Schmidt (``"cgs"``, ``"cgs2"``, ``"mgs"`` and ``"mgs2"``) also supports
 column pivoting. Choose ``mode="eqs"`` or ``mode="mult"``: these methods
 construct the basis directly and have no implicit rotations or reflectors
@@ -273,7 +291,9 @@ to override either at a particular terminal block::
 
 An inherited method also inherits global leaf options, with local options taking
 precedence. An explicitly selected method starts with that method's defaults.
-QR leaves accept ``method``, ``pivoting`` and ``mode``; LDLT and Cholesky accept ``mode``
+QR leaves accept ``method``, ``pivoting``, ``mode`` and, when forming :math:`R^{-1}`,
+``upper_method``, ``upper_merge_method`` and ``upper_hybrid_split``.
+LDLT and Cholesky accept ``mode``
 and the corresponding ``merge_method`` and ``hybrid_split`` options,
 including ``leaf_options={"mode": "hybrid", "hybrid_split": 2}`` for triangular
 inversion inside each leaf. The split must fit each affected leaf. Omit

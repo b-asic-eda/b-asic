@@ -86,7 +86,7 @@ from b_asic.sfg_generators.matrix_decomposition import (
 )
 from b_asic.special_operations import MemoryWrite, Output
 
-_LUFactorMethod = Literal["substitution", "backward", "recursive", "hybrid"]
+_FactorMethod = Literal["substitution", "backward", "recursive", "hybrid"]
 
 
 def lu_matrix_inverse(
@@ -94,8 +94,8 @@ def lu_matrix_inverse(
     name: str | None = None,
     *,
     mode: Literal["eqs", "eqs_left", "mult"] = "eqs",
-    lower_method: _LUFactorMethod | None = None,
-    upper_method: _LUFactorMethod | None = None,
+    lower_method: _FactorMethod | None = None,
+    upper_method: _FactorMethod | None = None,
     lower_hybrid_split: int | None = None,
     upper_hybrid_split: int | None = None,
     lower_merge_method: str | None = None,
@@ -170,11 +170,23 @@ def lu_matrix_inverse(
     """
     _validate_pivot_arguments(N, pe, pivoting, singular_output)
     _validate_choice(mode, "mode", ("eqs", "eqs_left", "mult"))
-    lower_options = _lu_factor_options(
-        N, mode, "lower", lower_method, lower_hybrid_split, lower_merge_method
+    lower_options = _factor_options(
+        N,
+        mode,
+        "lower",
+        lower_method,
+        lower_hybrid_split,
+        lower_merge_method,
+        default=None if mode == "eqs" else "substitution",
     )
-    upper_options = _lu_factor_options(
-        N, mode, "upper", upper_method, upper_hybrid_split, upper_merge_method
+    upper_options = _factor_options(
+        N,
+        mode,
+        "upper",
+        upper_method,
+        upper_hybrid_split,
+        upper_merge_method,
+        default={"eqs": "backward", "mult": "substitution"}.get(mode),
     )
 
     a = _MatrixArithmetic(data_type, multiplication_method, pe)
@@ -184,7 +196,7 @@ def lu_matrix_inverse(
     )
     if mode == "eqs":
         # L has unit diagonal. Start below U^-1 with an implicit zero.
-        inverse = _lu_factor_inverse(lu, a, upper_options, reciprocals=reciprocals)
+        inverse = _factor_inverse(lu, a, upper_options, reciprocals=reciprocals)
         for i, row in enumerate(inverse):
             for j in range(N - 2, -1, -1):
                 value = row[j] if j >= i else None
@@ -192,7 +204,7 @@ def lu_matrix_inverse(
                     value = _qr_mac(a, value, row[k], lu[k][j], False)
                 row[j] = value
     elif mode == "eqs_left":
-        inverse = _lu_factor_inverse(lu, a, lower_options)
+        inverse = _factor_inverse(lu, a, lower_options)
         for i in range(N - 1, -1, -1):
             for j in range(N):
                 value = inverse[i][j] if j <= i else None
@@ -200,8 +212,8 @@ def lu_matrix_inverse(
                     value = _qr_mac(a, value, lu[i][k], inverse[k][j], False)
                 inverse[i][j] = _qr_mac(a, None, value, reciprocals[i])
     else:
-        lower = _lu_factor_inverse(lu, a, lower_options)
-        upper = _lu_factor_inverse(lu, a, upper_options, reciprocals=reciprocals)
+        lower = _factor_inverse(lu, a, lower_options)
+        upper = _factor_inverse(lu, a, upper_options, reciprocals=reciprocals)
         inverse = [[None] * N for _ in range(N)]
         for i in range(N):
             for j in range(N):
@@ -220,9 +232,9 @@ def lu_matrix_inverse(
     )
 
 
-def _lu_factor_options(n, mode, side, method, hybrid_split, merge_method):
-    """Resolve one factor's options before constructing the factorization."""
-    if (mode == "eqs" and side == "lower") or (mode == "eqs_left" and side == "upper"):
+def _factor_options(n, mode, side, method, hybrid_split, merge_method, *, default):
+    """Resolve inversion options; no default means the factor is solved instead."""
+    if default is None:
         if method is not None or hybrid_split is not None or merge_method is not None:
             raise ValueError(
                 f"{side}_method, {side}_hybrid_split and {side}_merge_method "
@@ -230,7 +242,7 @@ def _lu_factor_options(n, mode, side, method, hybrid_split, merge_method):
             )
         return None
     if method is None:
-        method = "backward" if mode == "eqs" else "substitution"
+        method = default
     _validate_choice(
         method,
         f"{side}_method",
@@ -241,20 +253,22 @@ def _lu_factor_options(n, mode, side, method, hybrid_split, merge_method):
     return method, split, merge
 
 
-def _lu_factor_inverse(lu, a, options, *, reciprocals=None):
-    """Invert one packed LU factor, using a plain transpose to change orientation."""
+def _factor_inverse(factor, a, options, *, reciprocals=None):
+    """Invert unit lower L or upper U/R using the factorization's reciprocals."""
     method, split, merge = options
-    n = len(lu)
+    n = len(factor)
     lower = reciprocals is None
     diagonal = [a.constant(1)] * n if lower else reciprocals
     # Back substitution expects an upper triangle; all other methods use lower.
     expects_lower = method != "backward"
     transpose = lower != expects_lower
-    matrix = list(zip(*lu, strict=True)) if transpose else lu
+    matrix = list(zip(*factor, strict=True)) if transpose else factor
     if method == "backward":
         inverse = _qr_upper_inverse(matrix, a, diagonal)
     else:
-        inverse = [[None] * n for _ in range(n)]
+        # Implicit Q updates read the entire inverse, including structural zeros.
+        zero = a.constant(0)
+        inverse = [[zero] * n for _ in range(n)]
         for i in range(n):
             inverse[i][i] = diagonal[i]
         # A one-entry leading block leaves all off-diagonals to substitution.
@@ -846,9 +860,7 @@ def block_toeplitz_matrix_inverse(
         Hermitian structure; Cholesky requires real symmetric or Hermitian
         positive definite matrices.
     leaf_options : mapping, optional
-        Block inverse options, as for :func:`schur_matrix_inverse`. QR accepts
-        ``method`` and ``mode``; LDLT and Cholesky accept ``mode``.
-        Analytical inversion accepts no options.
+        Block inverse options as in :class:`Leaf`, relative to the block size.
     pe : {"addsub", "mads", None}, optional
         Arithmetic selection, propagated to all block operations and inverses.
     mem : bool, default: False
@@ -1046,9 +1058,7 @@ def block_tridiagonal_matrix_inverse(
         LDLT requires symmetric or Hermitian matrices; Cholesky requires
         real symmetric or Hermitian positive definite matrices.
     leaf_options : mapping, optional
-        Block inverse options, as for :func:`schur_matrix_inverse`. QR accepts
-        ``method`` and ``mode``; LDLT and Cholesky accept ``mode``.
-        Analytical inversion accepts no options.
+        Block inverse options as in :class:`Leaf`, relative to the block size.
     pe : {"addsub", "mads", None}, optional
         Arithmetic selection, propagated to all block operations and inverses.
     mem : bool, default: False
@@ -1195,6 +1205,7 @@ def _matrix_inverse_leaf(matrix, arithmetic, leaf, structure):
                 leaf.options["mode"],
                 lower_only=structured,
                 pivoting=leaf.options["pivoting"],
+                upper_options=_qr_leaf_options(leaf.size, leaf.options),
             )
         )
     if leaf.method == "ldlt":
@@ -1836,11 +1847,23 @@ def vandermonde_matrix_inverse(
     )
 
 
-def _validate_qr_inverse_mode(method, mode):
-    if mode in ("eqs", "mult"):
-        return
-    if method in _CHOLESKY_QR_METHODS or method in _GRAM_SCHMIDT_METHODS:
+def _qr_inverse_options(
+    n, method, mode, upper_method=None, upper_hybrid_split=None, upper_merge_method=None
+):
+    """Validate QR recovery and resolve the explicit R inverse, if needed."""
+    if mode not in ("eqs", "mult") and (
+        method in _CHOLESKY_QR_METHODS or method in _GRAM_SCHMIDT_METHODS
+    ):
         raise ValueError(f'{_QR_METHODS[method]} QR requires mode="eqs" or "mult"')
+    return _factor_options(
+        n,
+        mode,
+        "upper",
+        upper_method,
+        upper_hybrid_split,
+        upper_merge_method,
+        default="backward" if mode in ("mult", "implicitq") else None,
+    )
 
 
 def qr_matrix_inverse(
@@ -1862,6 +1885,9 @@ def qr_matrix_inverse(
         "mgs2",
     ]
     | None = None,
+    upper_method: _FactorMethod | None = None,
+    upper_hybrid_split: int | None = None,
+    upper_merge_method: str | None = None,
     pivoting: Literal["none", "index", "tournament"] = "none",
     pe: Literal["addsub", "mads", "givens"] | None = None,
     mem: bool = False,
@@ -1912,6 +1938,18 @@ def qr_matrix_inverse(
         Gram-Schmidt (``"cgs"``, ``"cgs2"``, ``"mgs"``, ``"mgs2"``) also
         requires ``"eqs"`` or ``"mult"`` but supports column pivoting.
         The two-pass variants reorthogonalize before normalization.
+    upper_method : {"backward", "substitution", "recursive", "hybrid"}, optional
+        Choose how to form :math:`R^{-1}` in ``"mult"`` and ``"implicitq"`` only.
+        ``"backward"`` (default) grows the trailing inverse by rows.
+        ``"substitution"`` grows the leading inverse by columns. ``"recursive"``
+        and ``"hybrid"`` use the recurrences of :func:`triangular_matrix_inverse`
+        on :math:`R^T`. All methods reuse the same diagonal reciprocals.
+    upper_hybrid_split : int, optional
+        Leading block size for hybrid inversion, from 1 to N inclusive.
+        Defaults to ``max(1, N // 2)``; substitution completes the remaining columns.
+    upper_merge_method : str, optional
+        Recursive or hybrid merges on :math:`R^T`: A (default), B or D per
+        level, starting at the root and repeating the last choice.
     pivoting : {"none", "index", "tournament"}, default: "none"
         Optional largest-norm column pivoting as in :func:`qr_decomposition`.
         Both pivoted modes restore the inverse row order before packing.
@@ -1944,14 +1982,22 @@ def qr_matrix_inverse(
     method = _validate_qr_arguments(N, method, pe, pivoting)
     _validate_choice(structure, "structure", ("general", "symmetric", "hermitian"))
     _validate_choice(mode, "mode", ("eqs", "mult", "implicitq", "implicitq_eqs"))
-    _validate_qr_inverse_mode(method, mode)
+    upper_options = _qr_inverse_options(
+        N, method, mode, upper_method, upper_hybrid_split, upper_merge_method
+    )
     arithmetic = _MatrixArithmetic(data_type, multiplication_method, pe)
     if name is None:
         name = f"{_QR_METHODS[method]} QR matrix-inversion"
     if structure == "general":
         matrix = _general_matrix_input(N, arithmetic, mem)
         inverse = _qr_inverse(
-            matrix, arithmetic, method, mode, lower_only=False, pivoting=pivoting
+            matrix,
+            arithmetic,
+            method,
+            mode,
+            lower_only=False,
+            pivoting=pivoting,
+            upper_options=upper_options,
         )
         return _general_inverse_graph(inverse, arithmetic, mem, None, name)
 
@@ -1969,7 +2015,9 @@ def qr_matrix_inverse(
         ]
     else:
         matrix = _complete_inverse_matrix(lower, arithmetic, structure)
-    inverse = _qr_inverse(matrix, arithmetic, method, mode, pivoting=pivoting)
+    inverse = _qr_inverse(
+        matrix, arithmetic, method, mode, pivoting=pivoting, upper_options=upper_options
+    )
 
     return arithmetic.graph(
         [
@@ -1989,7 +2037,16 @@ def qr_matrix_inverse(
     )
 
 
-def _qr_inverse(matrix, arithmetic, method, mode, *, lower_only=True, pivoting="none"):
+def _qr_inverse(
+    matrix,
+    arithmetic,
+    method,
+    mode,
+    *,
+    lower_only=True,
+    pivoting="none",
+    upper_options=None,
+):
     """Invert matrix sources, optionally retaining the full inverse."""
     N = len(matrix)
     R, QH, transformations, pivot_inverses, routes = _qr_factorization(
@@ -2045,7 +2102,9 @@ def _qr_inverse(matrix, arithmetic, method, mode, *, lower_only=True, pivoting="
                     value = _qr_mac(arithmetic, value, R[i][k], inverse[k][j], False)
                 inverse[i][j] = _qr_mac(arithmetic, None, value, pivot_inverses[i])
     else:
-        triangular_inverse = _qr_upper_inverse(R, arithmetic, pivot_inverses)
+        triangular_inverse = _factor_inverse(
+            R, arithmetic, upper_options, reciprocals=pivot_inverses
+        )
         if mode == "mult":
             inverse = [[None] * N for _ in range(N)]
             for i in range(N):
@@ -4045,7 +4104,8 @@ class Leaf:
     options : mapping, optional
         Algorithm-specific keyword arguments. With an inherited method, these
         override the generator's ``leaf_options``. QR accepts ``method``,
-        ``pivoting`` and ``mode`` as in :func:`qr_matrix_inverse`.
+        ``pivoting``, ``mode`` and the three ``upper_*`` options as in
+        :func:`qr_matrix_inverse`, with the hybrid split relative to the leaf.
         LDLT and Cholesky accept ``mode`` ("eqs", "mult",
         "recursive" or "hybrid"), ``merge_method`` for recursive or hybrid
         inversion and, in hybrid mode, ``hybrid_split`` relative to the leaf
@@ -4058,6 +4118,18 @@ class Leaf:
 
 
 type _SchurPartition = int | Leaf | tuple[_SchurPartition, _SchurPartition] | list[int]
+
+
+def _qr_leaf_options(size, options):
+    """Resolve the triangular inversion relative to this QR leaf."""
+    return _qr_inverse_options(
+        size,
+        options["method"],
+        options["mode"],
+        options.get("upper_method"),
+        options.get("upper_hybrid_split"),
+        options.get("upper_merge_method"),
+    )
 
 
 def _schur_partition(
@@ -4073,7 +4145,14 @@ def _schur_partition(
             raise TypeError("leaf options must be a mapping")
         options = dict(options or {})
         allowed = (
-            {"mode", "method", "pivoting"}
+            {
+                "mode",
+                "method",
+                "pivoting",
+                "upper_method",
+                "upper_hybrid_split",
+                "upper_merge_method",
+            }
             if method == "qr"
             else {"mode", "hybrid_split", "merge_method"}
             if method != "analytical"
@@ -4097,7 +4176,7 @@ def _schur_partition(
             _validate_qr_method(
                 options["method"], options["pivoting"], prefix="QR leaf "
             )
-            _validate_qr_inverse_mode(options["method"], options["mode"])
+            _qr_leaf_options(size, options)
         elif method in ("ldlt", "cholesky"):
             if "merge_method" in options:
                 options["merge_method"] = _resolve_merge_method(

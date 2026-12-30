@@ -210,6 +210,18 @@ def test_terminal_and_remainder_blocks(size, structure, data_type):
     _check(graph, _matrix(size, structure, data_type), structure, data_type)
 
 
+def test_qr_upper_hybrid_split_per_leaf():
+    options = {"mode": "implicitq", "upper_method": "hybrid", "upper_hybrid_split": 3}
+    graph = schur_matrix_inverse(
+        7, partition=(4, 3), leaf_method="qr", leaf_options=options
+    )
+    _check(graph, _matrix(7, "hermitian", "real"), "hermitian", "real")
+    with pytest.raises(ValueError, match="hybrid_split"):
+        schur_matrix_inverse(
+            7, partition=(5, 2), leaf_method="qr", leaf_options=options
+        )
+
+
 def test_hybrid_split_per_leaf():
     options = {"mode": "hybrid", "hybrid_split": 3, "merge_method": "BA"}
     graph = schur_matrix_inverse(

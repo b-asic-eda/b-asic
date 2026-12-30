@@ -400,6 +400,100 @@ def test_qr_variant_inverse(method, pivoting, pe, mode, structure, data_type, pr
     )
 
 
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"upper_method": "substitution"},
+        {"upper_method": "backward"},
+        {"upper_method": "recursive", "upper_merge_method": "DB"},
+        {"upper_method": "hybrid", "upper_hybrid_split": 3, "upper_merge_method": "B"},
+    ],
+)
+@pytest.mark.parametrize(
+    ("mode", "method", "structure", "data_type", "pivoting", "pe"),
+    [
+        ("mult", "cholesky2", "general", "real", "none", None),
+        ("mult", "mgs", "symmetric", "complex", "index", "addsub"),
+        ("implicitq", "householder", "hermitian", "split", "none", "mads"),
+        ("implicitq", "tree_givens", "general", "complex", "tournament", "givens"),
+    ],
+)
+def test_qr_upper_inverse(options, mode, method, structure, data_type, pivoting, pe):
+    n = 5
+    rng = np.random.default_rng(42)
+    matrix = rng.normal(size=(n, n)) + 6 * np.eye(n)
+    if data_type != "real":
+        matrix = matrix + 1j * rng.normal(size=(n, n))
+    if structure != "general":
+        matrix += matrix.conj().T if structure == "hermitian" else matrix.T
+    indices = np.tril_indices(n) if structure != "general" else np.s_[:, :]
+    graph = qr_matrix_inverse(
+        n,
+        mode=mode,
+        method=method,
+        structure=structure,
+        data_type=data_type,
+        pivoting=pivoting,
+        pe=pe,
+        **options,
+    )
+    graph.validate_signal_types()
+    np.testing.assert_allclose(
+        graph.evaluate_outputs(_pack(matrix[indices], data_type)),
+        _pack(np.linalg.inv(matrix)[indices], data_type),
+        atol=1e-12,
+    )
+
+
+@pytest.mark.parametrize("mode", ["mult", "implicitq"])
+def test_qr_upper_dependencies(mode):
+    n = 6
+
+    def profile(**options):
+        graph = qr_matrix_inverse(n, structure="general", mode=mode, **options)
+        # One reciprocal per reflector and one per diagonal entry of R.
+        assert len(graph.find_by_type(Reciprocal)) == 2 * n - 1
+        return tuple(len(step) for step in graph.get_precedence_list())
+
+    backward = profile(upper_method="backward")
+    assert profile() == backward
+    substitution = profile(upper_method="substitution")
+    recursive = profile(upper_method="recursive")
+    assert len({backward, substitution, recursive}) == 3
+    assert profile(upper_method="hybrid", upper_hybrid_split=1) == substitution
+    assert profile(upper_method="hybrid", upper_hybrid_split=n) == recursive
+    assert profile(upper_method="recursive", upper_merge_method="D") != recursive
+
+
+@pytest.mark.parametrize("mode", ["eqs", "implicitq_eqs"])
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"upper_method": "backward"},
+        {"upper_hybrid_split": 2},
+        {"upper_merge_method": "A"},
+    ],
+)
+def test_qr_solve_rejects_upper_options(mode, options):
+    with pytest.raises(ValueError, match="not used"):
+        qr_matrix_inverse(3, mode=mode, **options)
+
+
+@pytest.mark.parametrize(
+    ("options", "error"),
+    [
+        ({"upper_method": "unknown"}, "upper_method"),
+        ({"upper_method": "hybrid", "upper_hybrid_split": 4}, "hybrid_split"),
+        ({"upper_method": "recursive", "upper_hybrid_split": 2}, "hybrid_split"),
+        ({"upper_method": "recursive", "upper_merge_method": "C"}, "merge_method"),
+        ({"upper_method": "substitution", "upper_merge_method": "A"}, "merge_method"),
+    ],
+)
+def test_invalid_qr_upper_options(options, error):
+    with pytest.raises(ValueError, match=error):
+        qr_matrix_inverse(3, mode="mult", **options)
+
+
 def test_tree_schedule():
     assert list(_givens_pairs(0, 8, tree=True)) == [
         (0, 1, False),
