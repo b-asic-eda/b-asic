@@ -127,9 +127,9 @@ class SymmetricTwoportAdaptor(_Adaptor):
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         """Construct a SymmetricTwoportAdaptor operation."""
         super().__init__(
@@ -257,9 +257,9 @@ class SeriesTwoportAdaptor(_SeriesParallelAdaptor):
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ):
         """Construct a SeriesTwoportAdaptor operation."""
         super().__init__(
@@ -354,9 +354,9 @@ class ParallelTwoportAdaptor(_SeriesParallelAdaptor):
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ):
         """Construct a ParallelTwoportAdaptor operation."""
         super().__init__(
@@ -447,9 +447,9 @@ class SeriesThreeportAdaptor(_SeriesParallelAdaptor):
         in1: SignalSourceProvider | None = None,
         in2: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ):
         """Construct a SeriesThreeportAdaptor operation."""
         super().__init__(
@@ -536,9 +536,9 @@ class ReflectionFreeSeriesThreeportAdaptor(_SeriesParallelAdaptor):
         in1: SignalSourceProvider | None = None,
         in2: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ):
         """Construct a ReflectionFreeSeriesThreeportAdaptor operation."""
         super().__init__(
@@ -628,9 +628,9 @@ class ParallelThreePortAdaptor(_SeriesParallelAdaptor):
         in1: SignalSourceProvider | None = None,
         in2: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ):
         """Construct a ParallelThreePortAdaptor operation."""
         super().__init__(
@@ -716,9 +716,9 @@ class ReflectionFreeParallelThreePortAdaptor(_SeriesParallelAdaptor):
         in1: SignalSourceProvider | None = None,
         in2: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ):
         """Construct a ReflectionFreeParallelThreePortAdaptor operation."""
         super().__init__(
@@ -783,9 +783,9 @@ class _FourPortAdaptor(_SeriesParallelAdaptor):
         in2: SignalSourceProvider | None = None,
         in3: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ):
         super().__init__(
             input_count=4,

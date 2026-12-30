@@ -11,8 +11,10 @@ from b_asic import (
     AbsNeg,
     Absolute,
     Addition,
+    And,
     Constant,
     ConstantMultiplication,
+    Delay,
     Division,
     LeftShift,
     Multiplication,
@@ -20,9 +22,11 @@ from b_asic import (
     Reciprocal,
     ReplaceZero,
     RightShift,
+    Select,
     Shift,
     SquareRoot,
     Subtraction,
+    SymmetricTwoportAdaptor,
 )
 
 
@@ -213,6 +217,31 @@ class TestToSfg:
 
 
 class TestLatency:
+    @pytest.mark.parametrize(
+        "operation",
+        [
+            Addition(),
+            And(),
+            Select(),
+            AbsNeg(),
+            R2Butterfly(),
+            SymmetricTwoportAdaptor(0.5),
+        ],
+    )
+    def test_default_timing(self, operation):
+        assert operation.latency == 1
+        assert operation.input_latency_offsets == [0] * operation.input_count
+        assert operation.output_latency_offsets == [1] * operation.output_count
+        assert operation.execution_time == 1
+
+    def test_default_timing_with_overrides(self):
+        bfly = R2Butterfly(latency_offsets={"in1": 2, "out0": 4}, execution_time=0)
+        assert bfly.input_latency_offsets == [0, 2]
+        assert bfly.output_latency_offsets == [4, 1]
+        assert bfly.execution_time == 0
+        assert Delay().latency == 0
+        assert Delay().execution_time == 1
+
     def test_latency_constructor(self):
         bfly = R2Butterfly(latency=5)
 
@@ -266,7 +295,8 @@ class TestLatency:
 
 class TestExecutionTime:
     def test_execution_time_constructor(self):
-        pass
+        assert Addition(latency=0).execution_time == 1
+        assert Addition(execution_time=None).execution_time is None
 
     def test_set_execution_time(self):
         bfly = R2Butterfly()
@@ -348,7 +378,7 @@ class TestIOCoordinates:
         assert bfly.get_output_coordinates() == ((5, 0.25), (10, 0.75))
 
     def test_io_coordinates_error(self):
-        bfly = R2Butterfly()
+        bfly = R2Butterfly(latency=None)
 
         bfly.set_latency_offsets({"in0": 3, "out1": 5})
         with pytest.raises(
@@ -379,8 +409,8 @@ class TestLatencyOffset:
 
         assert bfly.latency_offsets == {
             "in0": 3,
-            "in1": None,
-            "out0": None,
+            "in1": 0,
+            "out0": 1,
             "out1": 5,
         }
 

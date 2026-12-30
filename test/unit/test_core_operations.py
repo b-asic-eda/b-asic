@@ -641,8 +641,8 @@ class TestComparator:
         for operation_type in (Min, Max):
             (operation,) = rewritten.find_by_type(operation_type)
             assert operation.name == comparator.name
-            assert operation.execution_time is None
-            assert all(offset is None for offset in operation.latency_offsets.values())
+            assert operation.execution_time == 1
+            assert operation.latency_offsets == {"in0": 0, "in1": 0, "out0": 1}
         assert rewritten.evaluate_outputs([5, -3]) == [-3, 5]
 
 

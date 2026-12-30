@@ -843,9 +843,9 @@ class AbstractOperation(Operation, AbstractGraphComponent):
         output_count: int,
         name: Name = Name(""),
         input_sources: Sequence[SignalSourceProvider | None] | None = None,
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         """
         Construct an operation with the given input/output count.
@@ -854,7 +854,10 @@ class AbstractOperation(Operation, AbstractGraphComponent):
         to the input ports.
         If provided, the number of sources must match the number of inputs.
 
-        The latency offsets may also be specified to be initialized.
+        Latency and execution time default to one time unit each. Explicit
+        port offsets take precedence over the latency. Pass ``latency=None``
+        to leave unspecified offsets unset, or ``execution_time=None`` to
+        leave the execution time unset.
         """
         super().__init__(Name(name))
 

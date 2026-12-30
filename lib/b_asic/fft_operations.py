@@ -83,11 +83,11 @@ class Rotation(_SingleRotation):
         Signal to rotate.
     name : str, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Delay from input to output in time units.
     latency_offsets : dict[str, int], optional
         Latency offsets for the input and output ports.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Time before the operation can be reused.
 
     Notes
@@ -102,9 +102,9 @@ class Rotation(_SingleRotation):
         position: int,
         in0: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         """Construct a rotation."""
         super().__init__(
@@ -164,7 +164,7 @@ class R2Butterfly(AbstractOperation):
         The two signals to compute the 2-point DFT of.
     name : :data:`~b_asic.types.Name`, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency (delay from input to output in time units).
     latency_offsets : dict[str, int], optional
         Used if inputs have different arrival times or if the inputs should arrive
@@ -173,7 +173,7 @@ class R2Butterfly(AbstractOperation):
         unit later than the operator starts. If not provided and *latency* is provided,
         set to zero. Hence, the previous example can be written as ``{"in1": 1}``
         only.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Operation execution time (time units before operator can be reused).
     """
 
@@ -199,9 +199,9 @@ class R2Butterfly(AbstractOperation):
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         """Construct a R2Butterfly operation."""
         super().__init__(
@@ -290,7 +290,7 @@ class R2DIFButterfly(_SingleRotation):
         The two signals to compute the 2-point DFT of.
     name : :data:`~b_asic.types.Name`, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency (delay from input to output in time units).
     latency_offsets : dict[str, int], optional
         Used if inputs have different arrival times or if the inputs should arrive
@@ -299,7 +299,7 @@ class R2DIFButterfly(_SingleRotation):
         unit later than the operator starts. If not provided and *latency* is provided,
         set to zero. Hence, the previous example can be written as ``{"in1": 1}``
         only.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Operation execution time (time units before operator can be reused).
     """
 
@@ -325,9 +325,9 @@ class R2DIFButterfly(_SingleRotation):
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         """Construct a R2DIFButterfly operation."""
         super().__init__(
@@ -371,7 +371,7 @@ class R2DITButterfly(_SingleRotation):
         The two signals to compute the 2-point DFT of.
     name : :data:`~b_asic.types.Name`, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency (delay from input to output in time units).
     latency_offsets : dict[str, int], optional
         Used if inputs have different arrival times or if the inputs should arrive
@@ -380,7 +380,7 @@ class R2DITButterfly(_SingleRotation):
         unit later than the operator starts. If not provided and *latency* is provided,
         set to zero. Hence, the previous example can be written as ``{"in1": 1}``
         only.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Operation execution time (time units before operator can be reused).
     """
 
@@ -406,9 +406,9 @@ class R2DITButterfly(_SingleRotation):
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         """Construct a R2DITButterfly operation."""
         super().__init__(
@@ -453,7 +453,7 @@ class R2TFButterfly(_RotationBase):
         The two signals to compute the 2-point DFT of.
     name : :data:`~b_asic.types.Name`, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency (delay from input to output in time units).
     latency_offsets : dict[str, int], optional
         Used if inputs have different arrival times or if the inputs should arrive
@@ -462,7 +462,7 @@ class R2TFButterfly(_RotationBase):
         unit later than the operator starts. If not provided and *latency* is provided,
         set to zero. Hence, the previous example can be written as ``{"in1": 1}``
         only.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Operation execution time (time units before operator can be reused).
     """
 
@@ -489,9 +489,9 @@ class R2TFButterfly(_RotationBase):
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         """Construct a R2TFButterfly operation."""
         super().__init__(
@@ -566,7 +566,7 @@ class R4Butterfly(AbstractOperation):
         The four signals to compute the 4-point DFT of.
     name : :data:`~b_asic.types.Name`, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency (delay from input to output in time units).
     latency_offsets : dict[str, int], optional
         Used if inputs have different arrival times or if the inputs should arrive
@@ -575,7 +575,7 @@ class R4Butterfly(AbstractOperation):
         unit later than the operator starts. If not provided and *latency* is provided,
         set to zero. Hence, the previous example can be written as ``{"in1": 1}``
         only.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Operation execution time (time units before operator can be reused).
     """
 
@@ -607,9 +607,9 @@ class R4Butterfly(AbstractOperation):
         in2: SignalSourceProvider | None = None,
         in3: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         """Construct a R4Butterfly operation."""
         super().__init__(
@@ -666,7 +666,7 @@ class R3Winograd(AbstractOperation):
         The three signals to compute the 3-point DFT of.
     name : :data:`~b_asic.types.Name`, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency (delay from input to output in time units).
     latency_offsets : dict[str, int], optional
         Used if inputs have different arrival times or if the inputs should arrive
@@ -675,7 +675,7 @@ class R3Winograd(AbstractOperation):
         unit later than the operator starts. If not provided and *latency* is provided,
         set to zero. Hence, the previous example can be written as ``{"in1": 1}``
         only.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Operation execution time (time units before operator can be reused).
     """
 
@@ -704,9 +704,9 @@ class R3Winograd(AbstractOperation):
         in1: SignalSourceProvider | None = None,
         in2: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         """Construct a R3Winograd operation."""
         super().__init__(
@@ -754,7 +754,7 @@ class R5Winograd(AbstractOperation):
         The five signals to compute the 5-point DFT of.
     name : :data:`~b_asic.types.Name`, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency (delay from input to output in time units).
     latency_offsets : dict[str, int], optional
         Used if inputs have different arrival times or if the inputs should arrive
@@ -764,7 +764,7 @@ class R5Winograd(AbstractOperation):
         unit later than the operator starts. If not provided and *latency* is provided,
         set to zero. Hence, the previous example can be written as ``{"in1": 1}``
         only.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Operation execution time (time units before operator can be reused).
     """
 
@@ -799,9 +799,9 @@ class R5Winograd(AbstractOperation):
         in3: SignalSourceProvider | None = None,
         in4: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         """Construct a R5Winograd operation."""
         super().__init__(
@@ -885,7 +885,7 @@ class R7Winograd(AbstractOperation):
         The seven signals to compute the 7-point DFT of.
     name : :data:`~b_asic.types.Name`, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency (delay from input to output in time units).
     latency_offsets : dict[str, int], optional
         Used if inputs have different arrival times or if the inputs should arrive
@@ -895,7 +895,7 @@ class R7Winograd(AbstractOperation):
         unit later than the operator starts. If not provided and *latency* is provided,
         set to zero. Hence, the previous example can be written as ``{"in1": 1}``
         only.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Operation execution time (time units before operator can be reused).
     """
 
@@ -936,9 +936,9 @@ class R7Winograd(AbstractOperation):
         in5: SignalSourceProvider | None = None,
         in6: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         """Construct a R7Winograd operation."""
         super().__init__(

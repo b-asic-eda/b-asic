@@ -31,6 +31,8 @@ def schedule_two_inputs_two_outputs_independent_with_cmul_scaled(
 
 @pytest.fixture
 def secondorder_iir_schedule(precedence_sfg_delays):
+    precedence_sfg_delays.set_execution_time_of_type(Addition, None)
+    precedence_sfg_delays.set_execution_time_of_type(ConstantMultiplication, None)
     precedence_sfg_delays.set_latency_of_type_name(Addition.type_name(), 4)
     precedence_sfg_delays.set_latency_of_type_name(
         ConstantMultiplication.type_name(), 3

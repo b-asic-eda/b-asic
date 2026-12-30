@@ -398,13 +398,13 @@ class Negation(AbstractOperation):
         The signal to negate.
     name : :data:`~b_asic.types.Name`, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency (delay from input to output in time units).
     latency_offsets : dict[str, int], optional
         Used if input arrives later than when the operator starts, e.g.,
         ``{"in0": 1}`` which corresponds to *in0* arriving one time unit after the
         operator starts. If not provided and *latency* is provided, set to zero.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Operation execution time (time units before operator can be
         reused).
     """
@@ -425,9 +425,9 @@ class Negation(AbstractOperation):
         self,
         in0: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
         signal_type: SignalType | None = None,
     ) -> None:
         """
@@ -510,7 +510,7 @@ class Addition(AbstractOperation):
         The two signals to add.
     name : :data:`~b_asic.types.Name`, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency (delay from input to output in time units).
     latency_offsets : dict[str, int], optional
         Used if inputs have different arrival times, e.g.,
@@ -518,7 +518,7 @@ class Addition(AbstractOperation):
         time unit later than *in0*. If not provided and *latency* is
         provided, set to zero if not explicitly provided. So the previous
         example can be written as ``{"in1": 1}`` only.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Operation execution time (time units before operator can be
         reused).
     mul_j : bool, default: False
@@ -565,9 +565,9 @@ class Addition(AbstractOperation):
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
         mul_j: bool = False,
         out0_scale: int = 0,
         in0_scale: int = 0,
@@ -801,7 +801,7 @@ class Subtraction(AbstractOperation):
         The two signals to subtract.
     name : :data:`~b_asic.types.Name`, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency (delay from input to output in time units).
     latency_offsets : dict[str, int], optional
         Used if inputs have different arrival times, e.g.,
@@ -809,7 +809,7 @@ class Subtraction(AbstractOperation):
         time unit later than *in0*. If not provided and *latency* is
         provided, set to zero if not explicitly provided. So the previous
         example can be written as ``{"in1": 1}`` only.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Operation execution time (time units before operator can be
         reused).
     mul_j : bool, default: False
@@ -856,9 +856,9 @@ class Subtraction(AbstractOperation):
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
         mul_j: bool = False,
         out0_scale: int = 0,
         in0_scale: int = 0,
@@ -1201,7 +1201,7 @@ class AddSub(_ScaledBinaryOperation):
         The two signals to add or subtract.
     name : :data:`~b_asic.types.Name`, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency (delay from input to output in time units).
     latency_offsets : dict[str, int], optional
         Used if inputs have different arrival times, e.g.,
@@ -1209,7 +1209,7 @@ class AddSub(_ScaledBinaryOperation):
         time unit later than *in0*. If not provided and *latency* is
         provided, set to zero if not explicitly provided. So the previous
         example can be written as ``{"in1": 1}`` only.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Operation execution time (time units before operator can be
         reused).
     mul_j : bool, default: False
@@ -1257,9 +1257,9 @@ class AddSub(_ScaledBinaryOperation):
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
         mul_j: bool = False,
         out0_scale: int = 0,
         in0_scale: int = 0,
@@ -1415,7 +1415,7 @@ class Multiplication(AbstractOperation):
         The two signals to multiply.
     name : :data:`~b_asic.types.Name`, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency (delay from input to output in time units).
     latency_offsets : dict[str, int], optional
         Used if inputs have different arrival times or if the inputs should arrive
@@ -1424,7 +1424,7 @@ class Multiplication(AbstractOperation):
         unit later than the operator starts. If not provided and *latency* is provided,
         set to zero. Hence, the previous example can be written as ``{"in1": 1}``
         only.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Operation execution time (time units before operator can be reused).
 
     See Also
@@ -1454,9 +1454,9 @@ class Multiplication(AbstractOperation):
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         """Construct a Multiplication operation."""
         super().__init__(
@@ -1590,7 +1590,7 @@ class Division(_RealValuedOperation):
         The two signals to divide.
     name : :data:`~b_asic.types.Name`, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency (delay from input to output in time units).
     latency_offsets : dict[str, int], optional
         Used if inputs have different arrival times or if the inputs should arrive
@@ -1599,7 +1599,7 @@ class Division(_RealValuedOperation):
         unit later than the operator starts. If not provided and *latency* is provided,
         set to zero. Hence, the previous example can be written as ``{"in1": 1}``
         only.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Operation execution time (time units before operator can be reused).
     real_valued : bool or None, default: None
         Use only real input parts and assume a real result.
@@ -1629,9 +1629,9 @@ class Division(_RealValuedOperation):
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
         real_valued: bool | None = None,
     ) -> None:
         """Construct a Division operation."""
@@ -1753,7 +1753,7 @@ class Min(AbstractOperation):
         The two signals to determine the min of.
     name : :data:`~b_asic.types.Name`, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency (delay from input to output in time units).
     latency_offsets : dict[str, int], optional
         Used if inputs have different arrival times or if the inputs should arrive
@@ -1762,7 +1762,7 @@ class Min(AbstractOperation):
         unit later than the operator starts. If not provided and *latency* is provided,
         set to zero. Hence, the previous example can be written as ``{"in1": 1}``
         only.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Operation execution time (time units before operator can be reused).
 
     See Also
@@ -1792,9 +1792,9 @@ class Min(AbstractOperation):
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         """Construct a Min operation."""
         super().__init__(
@@ -1857,7 +1857,7 @@ class Max(AbstractOperation):
         The two signals to determine the min of.
     name : :data:`~b_asic.types.Name`, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency (delay from input to output in time units).
     latency_offsets : dict[str, int], optional
         Used if inputs have different arrival times or if the inputs should arrive
@@ -1866,7 +1866,7 @@ class Max(AbstractOperation):
         unit later than the operator starts. If not provided and *latency* is provided,
         set to zero. Hence, the previous example can be written as ``{"in1": 1}``
         only.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Operation execution time (time units before operator can be reused).
 
     See Also
@@ -1896,9 +1896,9 @@ class Max(AbstractOperation):
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         """Construct a Max operation."""
         super().__init__(
@@ -1964,7 +1964,7 @@ class Comparator(AbstractOperation):
         The two signals to compare.
     name : :data:`~b_asic.types.Name`, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency (delay from input to output in time units).
     latency_offsets : dict[str, int], optional
         Used if inputs have different arrival times or if the inputs should arrive
@@ -1973,7 +1973,7 @@ class Comparator(AbstractOperation):
         unit later than the operator starts. If not provided and *latency* is provided,
         set to zero. Hence, the previous example can be written as ``{"in1": 1}``
         only.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Operation execution time (time units before operator can be reused).
 
     See Also
@@ -2001,9 +2001,9 @@ class Comparator(AbstractOperation):
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         """Construct a Comparator operation."""
         super().__init__(
@@ -2074,11 +2074,11 @@ class CopySign(AbstractOperation):
         Magnitude and sign inputs, respectively.
     name : Name, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency.
     latency_offsets : dict[str, int], optional
         Input and output latency offsets.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Time before the operation can be reused.
     """
 
@@ -2087,9 +2087,9 @@ class CopySign(AbstractOperation):
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         """Construct a CopySign operation."""
         super().__init__(
@@ -2143,9 +2143,9 @@ class _EuclideanNorm(AbstractOperation):
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         """Construct a real two-input norm operation."""
         super().__init__(
@@ -2193,11 +2193,11 @@ class Hypot(_EuclideanNorm):
         The two components of the vector.
     name : Name, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency.
     latency_offsets : dict[str, int], optional
         Input and output latency offsets.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Time before the operation can be reused.
     """
 
@@ -2246,11 +2246,11 @@ class ReciprocalHypot(_EuclideanNorm):
         The two components of the vector.
     name : Name, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency.
     latency_offsets : dict[str, int], optional
         Input and output latency offsets.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Time before the operation can be reused.
     """
 
@@ -2400,11 +2400,11 @@ class GivensRotation(_GivensRotation):
         Cosine and sine coefficients, respectively.
     name : Name, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency.
     latency_offsets : dict[str, int], optional
         Input and output latency offsets.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Time before the operation can be reused.
 
     See Also
@@ -2419,9 +2419,9 @@ class GivensRotation(_GivensRotation):
         in2: SignalSourceProvider | None = None,
         in3: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         """Construct a four-input Givens rotation."""
         super().__init__(
@@ -2537,11 +2537,11 @@ class ConstantGivensRotation(_GivensRotation):
         Components of the vector to rotate.
     name : Name, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency.
     latency_offsets : dict[str, int], optional
         Input and output latency offsets.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Time before the operation can be reused.
     angle : float, optional
         Angle in radians, as an alternative to *value*.
@@ -2555,9 +2555,9 @@ class ConstantGivensRotation(_GivensRotation):
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
         *,
         angle: float | None = None,
     ) -> None:
@@ -2634,13 +2634,13 @@ class SquareRoot(_RealValuedOperation):
         The signal to compute the square root of.
     name : :data:`~b_asic.types.Name`, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency (delay from input to output in time units).
     latency_offsets : dict[str, int], optional
         Used if input arrives later than when the operator starts, e.g.,
         ``{"in0": 1}`` which corresponds to *in0* arriving one time unit after the
         operator starts. If not provided and *latency* is provided, set to zero.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Operation execution time (time units before operator can be reused).
     real_valued : bool or None, default: None
         Use only the real input part, which must be nonnegative.
@@ -2661,9 +2661,9 @@ class SquareRoot(_RealValuedOperation):
         self,
         in0: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
         real_valued: bool | None = None,
     ) -> None:
         """Construct a SquareRoot operation."""
@@ -2736,13 +2736,13 @@ class ComplexConjugate(AbstractOperation):
         The signal to compute the complex conjugate of.
     name : :data:`~b_asic.types.Name`, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency (delay from input to output in time units).
     latency_offsets : dict[str, int], optional
         Used if input arrives later than when the operator starts, e.g.,
         ``{"in0": 1}`` which corresponds to *in0* arriving one time unit after the
         operator starts. If not provided and *latency* is provided, set to zero.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Operation execution time (time units before operator can be reused).
     """
 
@@ -2757,9 +2757,9 @@ class ComplexConjugate(AbstractOperation):
         self,
         in0: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         """Construct a ComplexConjugate operation."""
         super().__init__(
@@ -2804,13 +2804,13 @@ class Absolute(_RealValuedOperation):
         The signal to compute the absolute value of.
     name : :data:`~b_asic.types.Name`, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency (delay from input to output in time units).
     latency_offsets : dict[str, int], optional
         Used if input arrives later than when the operator starts, e.g.,
         ``{"in0": 1}`` which corresponds to *in0* arriving one time unit after the
         operator starts. If not provided and *latency* is provided, set to zero.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Operation execution time (time units before operator can be reused).
     real_valued : bool or None, default: None
         Use only real input parts and assume a real result.
@@ -2827,9 +2827,9 @@ class Absolute(_RealValuedOperation):
         self,
         in0: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
         real_valued: bool | None = None,
     ) -> None:
         """Construct an Absolute operation."""
@@ -2928,13 +2928,13 @@ class ImaginaryMultiplication(AbstractOperation):
         The signal to multiply with the imaginary unit.
     name : :data:`~b_asic.types.Name`, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency (delay from input to output in time units).
     latency_offsets : dict[str, int], optional
         Used if input arrives later than when the operator starts, e.g.,
         ``{"in0": 1}`` which corresponds to *in0* arriving one time unit after the
         operator starts. If not provided and *latency* is provided, set to zero.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Operation execution time (time units before operator can be reused).
     """
 
@@ -2957,9 +2957,9 @@ class ImaginaryMultiplication(AbstractOperation):
         self,
         in0: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         """Construct an ImaginaryMultiplication operation."""
         super().__init__(
@@ -3053,13 +3053,13 @@ class ConstantMultiplication(AbstractOperation):
         The signal to multiply.
     name : :data:`~b_asic.types.Name`, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency (delay from input to output in time units).
     latency_offsets : dict[str, int], optional
         Used if input arrives later than when the operator starts, e.g.,
         ``{"in0": 1}`` which corresponds to *in0* arriving one time unit after the
         operator starts. If not provided and *latency* is provided, set to zero.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Operation execution time (time units before operator can be reused).
 
     See Also
@@ -3091,9 +3091,9 @@ class ConstantMultiplication(AbstractOperation):
         value: Num = 0,
         in0: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
         signal_type: SignalType | None = None,
     ) -> None:
         """Construct a ConstantMultiplication operation with the given value."""
@@ -3318,7 +3318,7 @@ class MAD(AbstractOperation):
         The three signals to determine the multiply-add operation of.
     name : :data:`~b_asic.types.Name`, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency (delay from input to output in time units).
     latency_offsets : dict[str, int], optional
         Used if inputs have different arrival times or if the inputs should arrive
@@ -3327,7 +3327,7 @@ class MAD(AbstractOperation):
         units later than *in0* and *in1*. If not provided and *latency* is provided,
         set to zero. Hence, the previous example can be written as ``{"in2": 2}``
         only.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Operation execution time (time units before operator can be reused).
     do_add : bool, default: True
         Whether to add *in2* to the product of *in0* and *in1*.
@@ -3366,9 +3366,9 @@ class MAD(AbstractOperation):
         in1: SignalSourceProvider | None = None,
         in2: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
         do_add: bool = True,
     ) -> None:
         """Construct a MAD operation."""
@@ -3503,9 +3503,9 @@ class MADS(AbstractOperation):
         in1: SignalSourceProvider | None = None,
         in2: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
         do_addsub: bool = True,
     ) -> None:
         """Construct a MADS operation."""
@@ -3633,13 +3633,13 @@ class Reciprocal(_RealValuedOperation):
         The signal to compute the reciprocal of.
     name : :data:`~b_asic.types.Name`, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency (delay from input to output in time units).
     latency_offsets : dict[str, int], optional
         Used if input arrives later than when the operator starts, e.g.,
         ``{"in0": 1}`` which corresponds to *in0* arriving one time unit after the
         operator starts. If not provided and *latency* is provided, set to zero.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Operation execution time (time units before operator can be reused).
     real_valued : bool or None, default: None
         Use only real input parts and assume a real result.
@@ -3660,9 +3660,9 @@ class Reciprocal(_RealValuedOperation):
         self,
         in0: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
         real_valued: bool | None = None,
     ) -> None:
         """Construct a Reciprocal operation."""
@@ -3734,13 +3734,13 @@ class ReciprocalSquareRoot(_RealValuedOperation):
         The signal to compute the reciprocal square root of.
     name : :data:`~b_asic.types.Name`, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency (delay from input to output in time units).
     latency_offsets : dict[str, int], optional
         Used if input arrives later than when the operator starts, e.g.,
         ``{"in0": 1}`` which corresponds to *in0* arriving one time unit after the
         operator starts. If not provided and *latency* is provided, set to zero.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Operation execution time (time units before operator can be reused).
     real_valued : bool or None, default: None
         Whether to use only the real part of a complex input. If False or None,
@@ -3770,9 +3770,9 @@ class ReciprocalSquareRoot(_RealValuedOperation):
         self,
         in0: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
         real_valued: bool | None = None,
     ) -> None:
         """Construct a ReciprocalSquareRoot operation."""
@@ -3837,13 +3837,13 @@ class RightShift(AbstractOperation):
         The signal to shift right.
     name : :data:`~b_asic.types.Name`, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency (delay from input to output in time units).
     latency_offsets : dict[str, int], optional
         Used if input arrives later than when the operator starts, e.g.,
         ``{"in0": 1}`` which corresponds to *in0* arriving one time unit after the
         operator starts. If not provided and *latency* is provided, set to zero.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Operation execution time (time units before operator can be reused).
 
     See Also
@@ -3874,9 +3874,9 @@ class RightShift(AbstractOperation):
         value: int = 0,
         in0: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         """Construct a RightShift operation with the given value."""
         super().__init__(
@@ -3963,13 +3963,13 @@ class LeftShift(AbstractOperation):
         The signal to shift left.
     name : :data:`~b_asic.types.Name`, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency (delay from input to output in time units).
     latency_offsets : dict[str, int], optional
         Used if input arrives later than when the operator starts, e.g.,
         ``{"in0": 1}`` which corresponds to *in0* arriving one time unit after the
         operator starts. If not provided and *latency* is provided, set to zero.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Operation execution time (time units before operator can be reused).
 
     See Also
@@ -4000,9 +4000,9 @@ class LeftShift(AbstractOperation):
         value: int = 0,
         in0: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         """Construct a RightShift operation with the given value."""
         super().__init__(
@@ -4091,13 +4091,13 @@ class Shift(AbstractOperation):
         The signal to shift.
     name : :data:`~b_asic.types.Name`, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency (delay from input to output in time units).
     latency_offsets : dict[str, int], optional
         Used if input arrives later than when the operator starts, e.g.,
         ``{"in0": 1}`` which corresponds to *in0* arriving one time unit after the
         operator starts. If not provided and *latency* is provided, set to zero.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Operation execution time (time units before operator can be reused).
 
     See Also
@@ -4128,9 +4128,9 @@ class Shift(AbstractOperation):
         value: int = 0,
         in0: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         """Construct a Shift operation with the given value."""
         super().__init__(

@@ -90,9 +90,9 @@ class Comparison(AbstractOperation):
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = "",
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         super().__init__(
             2,
@@ -190,9 +190,9 @@ class _FixedComparison(Comparison):
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = "",
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         super().__init__(
             self._predicate, in0, in1, name, latency, latency_offsets, execution_time
@@ -346,9 +346,9 @@ class Select(_Selector):
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = "",
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         super().__init__(
             3,
@@ -399,9 +399,9 @@ class ConstantSelect(_Selector):
         value1: Num = 0,
         condition: SignalSourceProvider | None = None,
         name: Name = "",
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
         signal_type: SignalType | None = None,
     ) -> None:
         super().__init__(
@@ -461,9 +461,9 @@ class ConstantSemiSelect(_Selector):
         *,
         constant_on_true: bool = True,
         name: Name = "",
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
         signal_type: SignalType | None = None,
     ) -> None:
         super().__init__(
@@ -521,9 +521,9 @@ class ConditionalSwap(_Selector):
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = "",
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         super().__init__(
             3,
@@ -599,11 +599,11 @@ class ReplaceZero(_RealValuedOperation):
         Input signal.
     name : Name, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency.
     latency_offsets : dict[str, int], optional
         Input and output latency offsets.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Time before the operation can be reused.
     real_valued : bool or None, default: None
         Use only the real input part. The replacement must then be real.
@@ -614,9 +614,9 @@ class ReplaceZero(_RealValuedOperation):
         value: Num = 1,
         in0: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
         real_valued: bool | None = None,
     ) -> None:
         """Construct a ReplaceZero operation."""
