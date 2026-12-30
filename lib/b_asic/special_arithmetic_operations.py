@@ -74,9 +74,9 @@ class _ZeroGuard(_RealValuedOperation):
         self,
         in0: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
         real_valued: bool | None = None,
     ) -> None:
         super().__init__(
@@ -119,11 +119,11 @@ class ReplaceZeroWithIndicator(_ZeroGuard):
         Input signal. A complex input is zero only if both components are zero.
     name : Name, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency.
     latency_offsets : dict[str, int], optional
         Input and output latency offsets.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Time before the operation can be reused.
     real_valued : bool or None, default: None
         Use only the real input part for both outputs.
@@ -203,11 +203,11 @@ class SafeReciprocalWithIndicator(_ZeroGuard):
         Input signal. A complex input is zero only if both components are zero.
     name : Name, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency.
     latency_offsets : dict[str, int], optional
         Input and output latency offsets.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Time before the operation can be reused.
     real_valued : bool or None, default: None
         Use only the real input part for both outputs.
@@ -266,11 +266,11 @@ class ConditionalNegation(AbstractOperation):
         Value and sign control, respectively.
     name : Name, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency.
     latency_offsets : dict[str, int], optional
         Input and output latency offsets.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Time before the operation can be reused.
     zero_at_zero : bool, default: True
         Return zero for a zero control instead of using its sign bit.
@@ -281,9 +281,9 @@ class ConditionalNegation(AbstractOperation):
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
         *,
         zero_at_zero: bool = True,
     ) -> None:
@@ -406,11 +406,11 @@ class JacobiPivot(AbstractOperation):
         Real input signal.
     name : Name, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency.
     latency_offsets : dict[str, int], optional
         Independent port latency offsets.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Time before the operation can be reused.
     threshold : float, default: 0
         Finite, nonnegative magnitude threshold.
@@ -422,9 +422,9 @@ class JacobiPivot(AbstractOperation):
         self,
         in0: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
         *,
         threshold: float = 0.0,
         retain_small_pivots: bool = True,
@@ -547,11 +547,11 @@ class JacobiParameters(AbstractOperation):
         Diagonal difference and nonnegative pivot magnitude.
     name : Name, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency.
     latency_offsets : dict[str, int], optional
         Independent port offsets, e.g. for an earlier shift on ``out2``.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Time before the operation can be reused.
     eps_safe : float, default: 0
         Nonnegative absolute threshold. Zero skips only zero pivots.
@@ -562,9 +562,9 @@ class JacobiParameters(AbstractOperation):
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
         *,
         eps_safe: float = 0.0,
     ) -> None:
@@ -665,12 +665,12 @@ class JacobiPivotParams(AbstractOperation):
         Diagonal difference and signed pivot.
     name : Name, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency.
     latency_offsets : dict[str, int], optional
         Independent port offsets, for example an earlier retained pivot on
         ``out3``.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Time before the operation can be reused.
     threshold : float, default: 0
         Nonnegative pivot magnitude cutoff. Zero skips only zero pivots.
@@ -681,9 +681,9 @@ class JacobiPivotParams(AbstractOperation):
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
         *,
         threshold: float = 0.0,
     ) -> None:
@@ -784,11 +784,11 @@ class AbsNeg(_RealValuedOperation):
         Input signal.
     name : Name, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency.
     latency_offsets : dict[str, int], optional
         Input and output latency offsets.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Time before the operation can be reused.
     real_valued : bool or None, default: None
         Use only the real part of the input if True.
@@ -803,9 +803,9 @@ class AbsNeg(_RealValuedOperation):
         mode: AbsNegMode | Literal["neg", "abs", "negabs"] = AbsNegMode.ABS,
         in0: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
         real_valued: bool | None = None,
         signal_type: SignalType | None = None,
     ) -> None:
@@ -926,11 +926,11 @@ class AddSubMinMax(_ScaledBinaryOperation):
         Input signals, in operand order.
     name : Name, optional
         Operation name.
-    latency : int, optional
+    latency : int or None, default: 1
         Operation latency.
     latency_offsets : dict[str, int], optional
         Input and output latency offsets.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Time before the operation can be reused.
     out0_scale, in0_scale, in1_scale : int, default: 0
         Non-negative right shifts of the output and the two inputs.
@@ -945,9 +945,9 @@ class AddSubMinMax(_ScaledBinaryOperation):
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = Name(""),
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
         out0_scale: int = 0,
         in0_scale: int = 0,
         in1_scale: int = 0,

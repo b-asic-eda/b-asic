@@ -1441,6 +1441,7 @@ class TestFigureGeneration:
 
 class TestErrors:
     def test_no_latency(self, sfg_simple_filter):
+        sfg_simple_filter.find_by_id("cmul0").input(0).latency_offset = None
         with pytest.raises(
             ValueError,
             match=r"Input port 0 of operation cmul0 has no latency-offset.",
@@ -1450,7 +1451,9 @@ class TestErrors:
     def test_no_output_latency(self):
         in1 = Input()
         in2 = Input()
-        bfly = R2Butterfly(in1, in2, latency_offsets={"in0": 4, "in1": 2, "out0": 10})
+        bfly = R2Butterfly(
+            in1, in2, latency=None, latency_offsets={"in0": 4, "in1": 2, "out0": 10}
+        )
         out1 = Output(bfly.output(0))
         out2 = Output(bfly.output(1))
         sfg = SFG([in1, in2], [out1, out2])
@@ -1461,7 +1464,9 @@ class TestErrors:
             Schedule(sfg, scheduler=ASAPScheduler())
         in1 = Input()
         in2 = Input()
-        bfly1 = R2Butterfly(in1, in2, latency_offsets={"in0": 4, "in1": 2, "out1": 10})
+        bfly1 = R2Butterfly(
+            in1, in2, latency=None, latency_offsets={"in0": 4, "in1": 2, "out1": 10}
+        )
         bfly2 = R2Butterfly(
             bfly1.output(0),
             bfly1.output(1),

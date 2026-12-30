@@ -23,9 +23,9 @@ def richards(
     coefficients: float | Sequence[float],
     name: str | None = None,
     *,
-    latency: int | None = None,
+    latency: int | None = 1,
     latency_offsets: dict[str, int] | None = None,
-    execution_time: int | None = None,
+    execution_time: int | None = 1,
     adaptor_names: Sequence[str | None] | str | None = None,
 ) -> SFG:
     r"""
@@ -58,11 +58,11 @@ def richards(
         A scalar generates a first-order section.
     name : str, optional
         Graph name. Defaults to ``"Richards structure"``.
-    latency : int, optional
+    latency : int or None, default: 1
         Latency of the symmetric two-port adaptors.
     latency_offsets : optional
         Latency offsets of the symmetric two-port adaptors.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Execution time of the symmetric two-port adaptors.
     adaptor_names : sequence of str or None, or str, optional
         Names for each adaptor, parallel to ``coefficients``, or a string prefix
@@ -129,9 +129,9 @@ def wdf_allpass(
     coefficients: float | Sequence[float],
     name: str | None = None,
     *,
-    latency: int | None = None,
+    latency: int | None = 1,
     latency_offsets: dict[str, int] | None = None,
-    execution_time: int | None = None,
+    execution_time: int | None = 1,
     adaptor_names: Sequence[str | None] | str | None = None,
 ) -> SFG:
     r"""
@@ -153,11 +153,11 @@ def wdf_allpass(
         Adaptor coefficients, grouped into consecutive sections.
     name : str, optional
         Graph name. Defaults to ``"WDF allpass section"``.
-    latency : int, optional
+    latency : int or None, default: 1
         Latency of the symmetric two-port adaptors.
     latency_offsets : dict, optional
         Latency offsets of the symmetric two-port adaptors.
-    execution_time : int, optional
+    execution_time : int or None, default: 1
         Execution time of the symmetric two-port adaptors.
     adaptor_names : sequence of str or None, or str, optional
         Names parallel to ``coefficients``, or a prefix used to generate names

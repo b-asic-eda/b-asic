@@ -62,8 +62,8 @@ def test_addsub_rewrite_only_matching_mode(substitute, is_add):
 
     (replacement,) = result.find_by_type(substitute)
     assert replacement.name == matching.name
-    assert all(offset is None for offset in replacement.latency_offsets.values())
-    assert replacement.execution_time is None
+    assert replacement.latency_offsets == {"in0": 0, "in1": 0, "out0": 1}
+    assert replacement.execution_time == 1
     assert replacement.signal_type == matching.signal_type
     (remaining,) = result.find_by_type(AddSub)
     assert remaining.graph_id == original_other.graph_id
@@ -87,8 +87,8 @@ def test_mad_rewrite_to_mads(do_add):
     assert replacement.is_add
     assert replacement.do_addsub is do_add
     assert replacement.name == mad.name
-    assert replacement.execution_time is None
-    assert all(offset is None for offset in replacement.latency_offsets.values())
+    assert replacement.execution_time == 1
+    assert replacement.latency_offsets == {"in0": 0, "in1": 0, "in2": 0, "out0": 1}
     assert result.evaluate(2, -3, 5) == graph.evaluate(2, -3, 5)
 
 
@@ -120,8 +120,9 @@ def test_unary_rewrite(source, substitute, samples):
     assert not result.find_by_type(type(source))
     (replacement,) = result.find_by_type(substitute)
     assert replacement.name == source.name
-    assert replacement.execution_time is None
-    assert all(offset is None for offset in replacement.latency_offsets.values())
+    assert replacement.execution_time == 1
+    assert replacement.input_latency_offsets == [0] * replacement.input_count
+    assert replacement.output_latency_offsets == [1]
     if substitute is Multiplication:
         assert result.find_by_type(Constant)[0].value == source.value
     if substitute is Division:
@@ -247,6 +248,6 @@ def test_butterfly_rewrite():
         op = out.input(0).connected_source.operation
         assert op.is_add == (index == 0)
         assert op.name == butterfly.name
-        assert op.execution_time is None
-        assert all(offset is None for offset in op.latency_offsets.values())
+        assert op.execution_time == 1
+        assert op.latency_offsets == {"in0": 0, "in1": 0, "out0": 1}
     assert result.evaluate(2 + 3j, 5 - 1j) == [7 + 2j, -3 + 4j]

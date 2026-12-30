@@ -1676,6 +1676,7 @@ class TestListScheduler:
         sfg = direct_form_1_iir(b, a)
 
         sfg.set_latency_of_type_name(ConstantMultiplication.type_name(), 2)
+        sfg.set_latency_offsets_of_type(Addition, {"in0": None, "out0": None})
 
         resources = {
             Addition.type_name(): 1,

@@ -136,7 +136,7 @@ def test_rebalance_subtraction_preserves_replaced_operation_metadata():
     assert isinstance(replacement, Addition)
     assert replacement.execution_time == 3
     assert replacement.input(0).latency_offset == 1
-    assert replacement.input(1).latency_offset is None
+    assert replacement.input(1).latency_offset == 0
     assert replacement.output(0).latency_offset == 4
     assert replacement.param("custom") == [1, 2]
     assert replacement in transformed.find_by_type_name("add")
@@ -3037,6 +3037,7 @@ class TestResourceLowerBound:
 
     def test_accumulator(self, sfg_simple_accumulator):
         sfg_simple_accumulator.set_latency_of_type_name("add", 2)
+        sfg_simple_accumulator.set_execution_time_of_type_name("add", None)
 
         with pytest.raises(
             ValueError,
@@ -3145,6 +3146,7 @@ class TestIterationPeriodBound:
         assert sfg_simple_accumulator.iteration_period_bound() == 2
 
     def test_no_latency(self, sfg_simple_accumulator):
+        sfg_simple_accumulator.find_by_id("add0").output(0).latency_offset = None
         with pytest.raises(
             ValueError,
             match=r"All native offsets have to set to a non-negative value to",

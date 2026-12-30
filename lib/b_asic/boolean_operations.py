@@ -143,9 +143,9 @@ class Not(_BooleanOperation):
         self,
         in0: SignalSourceProvider | None = None,
         name: Name = "",
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         super().__init__(
             1,
@@ -171,9 +171,9 @@ class _BinaryGate(_BooleanOperation):
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = "",
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         super().__init__(
             2,
@@ -262,9 +262,9 @@ class TwoInputBoolean(_BinaryGate):
         in0: SignalSourceProvider | None = None,
         in1: SignalSourceProvider | None = None,
         name: Name = "",
-        latency: int | None = None,
+        latency: int | None = 1,
         latency_offsets: dict[str, int] | None = None,
-        execution_time: int | None = None,
+        execution_time: int | None = 1,
     ) -> None:
         mode = TwoInputBooleanMode(mode)
         if (
