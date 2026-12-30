@@ -67,9 +67,11 @@ def _mouse_move_with_left_button(view, pos):
     )
 
 
-def test_start(qtbot):
+def test_start(qtbot, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
     widget = ScheduleMainWindow()
     qtbot.addWidget(widget)
+    assert not widget.windowIcon().pixmap(16, 16).isNull()
 
     widget.exit_app()
 

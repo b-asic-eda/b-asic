@@ -17,10 +17,6 @@
     <verstretch>0</verstretch>
    </sizepolicy>
   </property>
-  <property name="windowIcon">
-   <iconset>
-    <normaloff>:/icons/basic/small_logo.png</normaloff>:/icons/basic/small_logo.png</iconset>
-  </property>
   <widget class="QWidget" name="centralwidget">
    <property name="sizePolicy">
     <sizepolicy hsizetype="Preferred" vsizetype="Preferred">
