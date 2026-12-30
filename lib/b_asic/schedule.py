@@ -1503,7 +1503,9 @@ class Schedule(_Checkpoint):
 
         With `pack_rows=True`, place each non-endpoint operation in the first
         available row in left-edge order, leaving at least one time unit free
-        between operation outlines. No gap is required at the cycle boundary.
+        between operation outlines. Inputs, constants, dontcares, and outputs
+        share the row immediately above or below their neighbor when the same
+        gap fits. No gap is required across the cycle boundary.
 
         See Also
         --------
@@ -1512,7 +1514,7 @@ class Schedule(_Checkpoint):
         """
         if pack_rows:
             rows = self._pack_operation_rows(self._row_operations())
-            self._apply_operation_rows(rows)
+            self._apply_operation_rows(rows, pack_rows=True)
             return
 
         def sort_key(graph_id):
@@ -1527,30 +1529,17 @@ class Schedule(_Checkpoint):
 
         self._position_endpoint_rows()
 
-    def _position_endpoint_rows(self) -> None:
-        """Insert source and destination endpoints next to their connected rows."""
+    def _position_endpoint_rows(self, *, pack_rows: bool = False) -> None:
+        """Place endpoints on the side selected by their connected port."""
+        io_neighbors: dict[GraphID, tuple[GraphID, bool]] = {}
         for graph_id in self._start_times:
             op = cast(Operation, self._sfg.find_by_id(graph_id))
             if isinstance(op, (Output, Probe, Sink)):
-                gen_op: Operation = op.preceding_operations[0]
-                if (
-                    gen_op.output_count == 1
-                    or op.input(0).signals[0].source.index >= gen_op.output_count / 2
-                ):
-                    # Single output operation generating or lower half of outputs
-                    # Put below
-                    self.move_y_location(
-                        graph_id,
-                        self.get_y_location(gen_op.graph_id) + 1,
-                        True,
-                    )
-                else:
-                    # Put above
-                    self.move_y_location(
-                        graph_id,
-                        self.get_y_location(gen_op.graph_id),
-                        True,
-                    )
+                neighbor = op.preceding_operations[0]
+                below = (
+                    neighbor.output_count == 1
+                    or op.input(0).signals[0].source.index >= neighbor.output_count / 2
+                )
             elif isinstance(op, (Constant, DontCare, Input)):
                 port = min(
                     (
@@ -1563,21 +1552,89 @@ class Schedule(_Checkpoint):
                 )
                 if port is None:
                     continue
-                dest_op = port.operation
-                if dest_op.input_count == 1 or port.index < dest_op.input_count / 2:
-                    # For single input operation consuming or upper half, position above
-                    self.move_y_location(
-                        graph_id,
-                        self.get_y_location(dest_op.graph_id),
-                        True,
-                    )
+                neighbor = port.operation
+                below = port.index >= neighbor.input_count / 2
+            else:
+                continue
+
+            if (
+                pack_rows
+                and isinstance(op, (Input, Constant, DontCare, Output))
+                and not isinstance(neighbor, (Input, Constant, DontCare, Output, Sink))
+            ):
+                io_neighbors[graph_id] = (neighbor.graph_id, below)
+            else:
+                self.move_y_location(
+                    graph_id, self.get_y_location(neighbor.graph_id) + int(below), True
+                )
+
+        if io_neighbors:
+            self._pack_io_rows(io_neighbors)
+
+    def _pack_io_rows(self, neighbors: dict[GraphID, tuple[GraphID, bool]]) -> None:
+        """Pack both sides of each gap between rows together to preserve adjacency."""
+        fixed: dict[int, list[GraphID]] = defaultdict(list)
+        for gid, row in self._y_locations.items():
+            if gid not in neighbors:
+                fixed[row].append(gid)
+        order = sorted(fixed)
+        rows = [fixed[row] for row in order]
+        indices = {row: i for i, row in enumerate(order)}
+        gaps: dict[int, list[tuple[GraphID, bool]]] = defaultdict(list)
+        for gid, (neighbor, below) in neighbors.items():
+            index = indices[self.get_y_location(neighbor)]
+            gaps[index + int(below)].append((gid, below))
+
+        spans = {}
+        period = self.schedule_time if self.cyclic else 0
+        for gid in self._start_times:
+            op = cast(Operation, self._sfg.find_by_id(gid))
+            start, end = self._plot_interval(op)
+            # Boundary I/O stays outside the axes, while a wrapped operation
+            # occupies space at both ends of the displayed period.
+            if period and end > period and not isinstance(op, (Output, Sink)):
+                spans[gid] = [(start, period), (0, end - period)]
+            else:
+                spans[gid] = [(start, end)]
+
+        def fits(gid: GraphID, row: list[GraphID]) -> bool:
+            return all(
+                end + 1 <= left or right + 1 <= start
+                for start, end in spans[gid]
+                for other in row
+                for left, right in spans[other]
+            )
+
+        # Work upwards so inserting rows does not change unprocessed indices.
+        for index in sorted(gaps, reverse=True):
+            endpoints = gaps[index]
+            # If one endpoint needs a new row, the others must also use the
+            # new space rather than sharing a now non-adjacent operation row.
+            targets: dict[int, list[GraphID]] = defaultdict(list)
+            for gid, below in endpoints:
+                target = index if below else index - 1
+                if not 0 <= target < len(rows) or not fits(
+                    gid, rows[target] + targets[target]
+                ):
+                    break
+                targets[target].append(gid)
+            else:
+                for target, additions in targets.items():
+                    rows[target].extend(additions)
+                continue
+
+            extra: list[list[GraphID]] = []
+            for gid, below in endpoints:
+                side = 0 if below else -1
+                if extra and fits(gid, extra[side]):
+                    extra[side].append(gid)
                 else:
-                    # Position below
-                    self.move_y_location(
-                        graph_id,
-                        self.get_y_location(dest_op.graph_id) + 1,
-                        True,
-                    )
+                    extra.insert(0 if below else len(extra), [gid])
+            rows[index:index] = extra
+
+        for index, row in enumerate(rows):
+            for gid in row:
+                self.set_y_location(gid, index)
 
     def _row_operations(self) -> list[Operation]:
         """Return operations whose rows are assigned before endpoint placement."""
@@ -1586,6 +1643,22 @@ class Schedule(_Checkpoint):
             for op in self._sfg.operations
             if not isinstance(op, (Constant, DontCare, Input, Output, Probe, Sink))
         ]
+
+    def _plot_interval(self, op: Operation) -> tuple[float, float]:
+        """Horizontal extent of the latency and execution outlines before splitting."""
+        xs = [x for polygon in op.get_plot_coordinates() for x, _ in polygon]
+        time = self._start_times[op.graph_id]
+        left = min(xs)
+        start = time + left
+        period = self.schedule_time if self.cyclic else 0
+        if period:
+            if time % period == 0 and isinstance(op, (Input, Constant, DontCare)):
+                start = left
+            elif time % period == 0 and isinstance(op, (Output, Sink)):
+                start = period + left
+            else:
+                start %= period
+        return start, start + (max(xs) - left)
 
     def _pack_operation_rows(
         self,
@@ -1596,11 +1669,8 @@ class Schedule(_Checkpoint):
         intervals = []
         period = self.schedule_time if self.cyclic else 0
         for op in operations:
-            xs = [x for polygon in op.get_plot_coordinates() for x, _ in polygon]
-            start = self._start_times[op.graph_id] + min(xs)
-            if period:
-                start %= period
-            intervals.append((start, -(max(xs) - min(xs)), op.graph_id))
+            start, end = self._plot_interval(op)
+            intervals.append((start, start - end, op.graph_id))
 
         rows: dict[GraphID, int] = {}
         # In left-edge order, only the last end and next cycle's first start
@@ -1648,7 +1718,8 @@ class Schedule(_Checkpoint):
         probes, and sinks are placed next to their neighbors after the swaps.
         With `pack_rows=True`, first pack operations in left-edge order, choosing
         the available row with the shortest total distance to already placed
-        neighbors. The same one-time-unit gap as in start-time packing applies.
+        neighbors. Inputs, constants, dontcares, and outputs can share adjacent
+        rows with the same one-time-unit gap as in start-time packing.
         """
         operations = self._row_operations()
         connections: dict[GraphID, list[tuple[GraphID, int]]] = {
@@ -1740,10 +1811,12 @@ class Schedule(_Checkpoint):
                 break
 
         self._apply_operation_rows(
-            {gid: positions[r] for gid, r in original_row.items()}
+            {gid: positions[r] for gid, r in original_row.items()}, pack_rows=pack_rows
         )
 
-    def _apply_operation_rows(self, rows: dict[GraphID, int]) -> None:
+    def _apply_operation_rows(
+        self, rows: dict[GraphID, int], *, pack_rows: bool
+    ) -> None:
         """Apply contiguous operation rows and insert the endpoints."""
         self.reset_y_locations()
         for graph_id, row in rows.items():
@@ -1755,7 +1828,7 @@ class Schedule(_Checkpoint):
             if graph_id not in rows:
                 self.set_y_location(graph_id, next_row)
                 next_row += 1
-        self._position_endpoint_rows()
+        self._position_endpoint_rows(pack_rows=pack_rows)
 
     def _plot_schedule(
         self,
@@ -1896,7 +1969,7 @@ class Schedule(_Checkpoint):
             _label_size = (
                 fontsize if fontsize is not None else 10 - (0.05 * len(operations))
             )
-            if isinstance(operation, Input):
+            if isinstance(operation, (Input, Constant)):
                 ax.annotate(
                     graph_id,
                     xy=(op_start_time - 0.48, y_pos + 0.7),

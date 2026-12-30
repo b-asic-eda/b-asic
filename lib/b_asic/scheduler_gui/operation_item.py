@@ -22,9 +22,9 @@ from qtpy.QtWidgets import (
     QMenu,
 )
 
-from b_asic.graph_component import GraphID
-
 # B-ASIC
+from b_asic.core_operations import Constant
+from b_asic.graph_component import GraphID
 from b_asic.gui_utils.icons import get_icon
 from b_asic.gui_utils.theme import BORDER_WIDTH, corner_radius, current_theme
 from b_asic.operation import Operation
@@ -411,7 +411,7 @@ class OperationItem(QGraphicsItemGroup):
             if radius:
                 path = QPainterPath()
                 path.addRoundedRect(bounds, radius, radius, Qt.AbsoluteSize)
-        elif not isinstance(self._operation, (Input, Output, DontCare, Sink)):
+        elif not isinstance(self._operation, (Input, Constant, DontCare, Output, Sink)):
             vertices = (
                 coordinates[:-1] if coordinates[-1] == coordinates[0] else coordinates
             )
@@ -551,7 +551,7 @@ class OperationItem(QGraphicsItemGroup):
         display_start = self._wrapped_start_time(start_time, period)
         offset = display_start - start_time
         preserve_boundary_shape = (
-            isinstance(self._operation, Input | DontCare)
+            isinstance(self._operation, Input | Constant | DontCare)
             and math.isclose(display_start, 0, abs_tol=1e-9)
         ) or (
             isinstance(self._operation, Output | Sink)

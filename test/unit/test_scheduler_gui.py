@@ -3,7 +3,12 @@ import itertools
 
 import pytest
 
-from b_asic.core_operations import Addition, ConstantMultiplication, Subtraction
+from b_asic.core_operations import (
+    Addition,
+    Constant,
+    ConstantMultiplication,
+    Subtraction,
+)
 from b_asic.schedule import Schedule
 from b_asic.scheduler import ASAPScheduler
 from b_asic.sfg import SFG
@@ -1697,7 +1702,7 @@ def test_cyclic_operation_item_label_centered_on_initial_wrapped_part(
     assert label_center.y() == pytest.approx(expected_center.y())
 
 
-@pytest.mark.parametrize("source_type", [Input, DontCare])
+@pytest.mark.parametrize("source_type", [Input, Constant, DontCare])
 @pytest.mark.parametrize("start_time", [0, 5])
 def test_input_like_boundary_shapes(qtbot, source_type, start_time):
     source = source_type()
