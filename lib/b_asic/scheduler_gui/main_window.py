@@ -1117,20 +1117,22 @@ class ScheduleMainWindow(QMainWindow, Ui_MainWindow):
         self._sync_scene_rect()
 
     def _sync_scene_rect(self) -> None:
-        """Set horizontal bounds from the schedule period and vertical item bounds."""
+        """Fit the scene to the schedule period and current axis height."""
         if self._graph is None:
             return
-        bounds = self._scene.itemsBoundingRect()
         assert self.schedule is not None
+        axes = self._graph.axes
+        assert axes is not None
+        # Item groups can retain their original bounds after rows are packed.
+        # Measure the live axes and their labels instead of the groups.
+        bounds = axes.mapRectToScene(axes.childrenBoundingRect())
         graph_x = self._graph.scenePos().x()
-        # Group bounds can retain the old height after rows have been packed.
-        bounds.setTop(self._graph.axes._y_axis.sceneBoundingRect().top())
-        bounds.setLeft(graph_x - self._graph.axes._width_padding)
+        bounds.setLeft(graph_x - axes._width_padding)
         bounds.setRight(
             graph_x
             + self._graph._x_axis_indent
             + self.schedule.schedule_time
-            + self._graph.axes._width_padding
+            + axes._width_padding
         )
         if bounds.isValid() and self._scene.sceneRect() != bounds:
             self._scene.setSceneRect(bounds)

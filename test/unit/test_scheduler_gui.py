@@ -1402,6 +1402,38 @@ def test_shorter_connections_reorder_menu(qtbot):
     assert "start time" in widget.statusBar().currentMessage()
 
 
+@pytest.mark.parametrize(
+    ("pack", "zoom"),
+    [
+        ("actionPackLeftEdge", "actionZoom_to_fit"),
+        ("actionPackConnections", "actionZoom_to_fit_ignore_aspect_ratio"),
+    ],
+)
+def test_zoom_to_fit_uses_packed_row_height(qtbot, pack, zoom):
+    source = Input()
+    product = source
+    for _ in range(10):
+        product = ConstantMultiplication(2, product, latency=1)
+    widget = ScheduleMainWindow()
+    qtbot.addWidget(widget)
+    widget.open(Schedule(SFG([source], [Output(product)])))
+    original = widget._scene.sceneRect()
+    axis_y = widget._graph.axes.scenePos().y()
+
+    getattr(widget, pack).trigger()
+    getattr(widget, zoom).trigger()
+    packed = widget._scene.sceneRect()
+    removed_height = axis_y - widget._graph.axes.scenePos().y()
+    assert removed_height > 0
+    assert packed.height() == pytest.approx(original.height() - removed_height)
+    assert packed.width() == pytest.approx(original.width())
+
+    widget.actionUndo.trigger()
+    assert widget._scene.sceneRect().height() == pytest.approx(original.height())
+    widget.actionRedo.trigger()
+    assert widget._scene.sceneRect().height() == pytest.approx(packed.height())
+
+
 def test_undo_redo_vertical_drag_and_reorder(qtbot):
     source = Input()
     product = ConstantMultiplication(0.5, source, latency=1)
