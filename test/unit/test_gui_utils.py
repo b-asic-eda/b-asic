@@ -1,7 +1,9 @@
+from unittest.mock import Mock
+
 import pytest
 
 try:
-    from qtpy.QtCore import QSettings
+    from qtpy.QtCore import QSettings, Qt
     from qtpy.QtGui import QColor, QPalette
 
     from b_asic.gui_utils.about_window import AboutWindow
@@ -63,10 +65,40 @@ def test_theme_modes_update_palette_and_read_settings(qapp, tmp_path):
         apply_theme(qapp, original_mode)
 
 
-def test_system_theme_uses_matching_shared_palette(qapp):
+def test_native_controls_and_palette_follow_theme_switches(qapp, monkeypatch):
+    if not hasattr(Qt, "ColorScheme"):
+        pytest.skip("Qt does not expose a native color scheme")
+
+    hints = Mock()
     original_mode = theme_mode()
     try:
-        system_colors = apply_theme(qapp, "system")
+        with monkeypatch.context() as patch:
+            patch.setattr(qapp, "styleHints", lambda: hints)
+            dark = apply_theme(qapp, "dark")
+            hints.setColorScheme.assert_called_with(Qt.ColorScheme.Dark)
+            light = apply_theme(qapp, "light")
+            hints.setColorScheme.assert_called_with(Qt.ColorScheme.Light)
+            assert qapp.palette().windowText().color() == light.text
+            assert light.text.lightness() < 128 < dark.text.lightness()
+
+            hints.colorScheme.return_value = Qt.ColorScheme.Dark
+            assert apply_theme(qapp, "system") == dark
+            hints.setColorScheme.assert_called_with(Qt.ColorScheme.Unknown)
+
+            apply_theme(qapp, "dark")
+            hints.colorScheme.return_value = Qt.ColorScheme.Light
+            assert apply_theme(qapp, "system") == light
+            hints.setColorScheme.assert_called_with(Qt.ColorScheme.Unknown)
+    finally:
+        apply_theme(qapp, original_mode)
+
+
+def test_system_theme_falls_back_to_standard_palette(qapp, monkeypatch):
+    original_mode = theme_mode()
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(qapp, "styleHints", lambda: None)
+            system_colors = apply_theme(qapp, "system")
         system_palette = qapp.style().standardPalette()
         expected_mode = (
             "dark"

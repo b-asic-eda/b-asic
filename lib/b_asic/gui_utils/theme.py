@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Literal
 
-from qtpy.QtCore import QSettings, Signal
+from qtpy.QtCore import QSettings, Qt, Signal
 from qtpy.QtGui import QColor, QPalette
 from qtpy.QtWidgets import QAction, QActionGroup, QApplication, QMenu, QWidget
 
@@ -129,32 +129,47 @@ def _palette(colors: ThemeColors) -> QPalette:
     palette.setColor(QPalette.ColorRole.ButtonText, colors.text)
     palette.setColor(QPalette.ColorRole.BrightText, colors.text)
     palette.setColor(QPalette.ColorRole.Highlight, colors.accent)
-    palette.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
+    # Both themes use the same bright cyan highlight.
+    palette.setColor(QPalette.ColorRole.HighlightedText, _LIGHT.text)
     palette.setColor(QPalette.ColorRole.Link, colors.accent)
     palette.setColor(QPalette.ColorRole.PlaceholderText, colors.text_muted)
     return palette
 
 
+def _resolve_theme(app: QApplication, mode: ThemeMode) -> ThemeColors:
+    # Native styles (notably Windows 11) paint some controls using the color
+    # scheme rather than the palette. Unknown releases a previous override.
+    hints = app.styleHints() if hasattr(app, "styleHints") else None
+    if hasattr(hints, "setColorScheme"):  # Qt 6.8+
+        hints.setColorScheme(
+            {
+                "system": Qt.ColorScheme.Unknown,
+                "light": Qt.ColorScheme.Light,
+                "dark": Qt.ColorScheme.Dark,
+            }[mode]
+        )
+    if mode != "system":
+        return _DARK if mode == "dark" else _LIGHT
+
+    if hasattr(hints, "colorScheme"):
+        scheme = hints.colorScheme()
+        if scheme != Qt.ColorScheme.Unknown:
+            return _DARK if scheme == Qt.ColorScheme.Dark else _LIGHT
+
+    style = app.style() if hasattr(app, "style") else None
+    palette = style.standardPalette() if style is not None else QPalette()
+    return _DARK if palette.window().color().lightness() < 128 else _LIGHT
+
+
 def apply_theme(app: QApplication, mode: ThemeMode) -> ThemeColors:
     """Apply a palette-first theme and shared component stylesheet."""
-    if mode == "system":
-        style = app.style() if hasattr(app, "style") else None
-        system_palette = style.standardPalette() if style is not None else QPalette()
-        system_is_dark = (
-            system_palette.color(QPalette.ColorRole.Window).lightness() < 128
-        )
-        colors = _DARK if system_is_dark else _LIGHT
-        palette = _palette(colors)
-    else:
-        colors = _DARK if mode == "dark" else _LIGHT
-        palette = _palette(colors)
-
+    colors = _resolve_theme(app, mode)
     if not hasattr(app, "setPalette"):
         return colors
     _state.mode = mode
     _state.colors = colors
     _state.rounded = saved_rounded_corners()
-    app.setPalette(palette)
+    app.setPalette(_palette(colors))
     app.setProperty("b-asic-theme", mode)
     app.setStyleSheet(
         f"""

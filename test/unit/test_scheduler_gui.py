@@ -74,6 +74,26 @@ def test_start(qtbot):
     widget.exit_app()
 
 
+def test_info_table_uses_theme_colors(qtbot, qapp):
+    from b_asic.gui_utils.theme import apply_theme, theme_mode
+
+    original_mode = theme_mode()
+    widget = ScheduleMainWindow()
+    qtbot.addWidget(widget)
+    table = widget.info_table
+    try:
+        table.ensurePolished()
+        for mode in ("dark", "light"):
+            colors = apply_theme(qapp, mode)
+            assert table.palette().base().color() == colors.canvas
+            assert table.palette().alternateBase().color() == colors.panel
+            assert table.palette().text().color() == colors.text
+            for row in (0, 1):
+                assert table.item(row, 0).data(Qt.ItemDataRole.ForegroundRole) is None
+    finally:
+        apply_theme(qapp, original_mode)
+
+
 def test_time_ticks_render_behind_operations():
     source = Input()
     operation = Addition(source, source, latency=1)
